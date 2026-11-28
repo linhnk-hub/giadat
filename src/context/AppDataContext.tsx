@@ -380,6 +380,19 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     void refreshServerDatasets();
   }, [isPublicRoute, refreshServerDatasets]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isPublicRoute || serverDatasetStatus !== 'offline') {
+      return;
+    }
+    const handleOnline = () => {
+      void refreshServerDatasets();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isPublicRoute, serverDatasetStatus, refreshServerDatasets]);
+
   // Real operational dossiers persisted in localStorage (legacy dossiers loaded intact without silent deletion)
   const [realDossiers, setRealDossiers] = useState<AppraisalDossier[]>(() => {
     const loaded = loadFromStorage<AppraisalDossier[]>(STORAGE_KEY_DOSSIERS, []);

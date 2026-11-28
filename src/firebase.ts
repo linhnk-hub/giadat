@@ -30,10 +30,21 @@ export const firebaseAuthDomain = firebaseConfig.authDomain;
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
 function createFirestoreInstance(): Firestore {
+  const isBrowser = typeof window !== 'undefined';
+  const transportSettings = isBrowser
+    ? {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 25,
+        },
+      }
+    : {};
+
   try {
     return initializeFirestore(
       app,
       {
+        ...transportSettings,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -41,7 +52,11 @@ function createFirestoreInstance(): Firestore {
       firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firestoreDatabaseId);
+    try {
+      return initializeFirestore(app, transportSettings, firestoreDatabaseId);
+    } catch {
+      return getFirestore(app, firestoreDatabaseId);
+    }
   }
 }
 
