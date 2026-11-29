@@ -7,7 +7,7 @@ import {
   findKhanhHoaDistrictPre2025,
   KHANH_HOA_ADMIN_UNITS_PRE_2025,
   resolveCanonicalWardPre2025,
-} from '../data/khanhHoaAdminUnitsPre2025';
+} from '../constants/khanhHoaAdminUnitsPre2025';
 
 export interface OcrCoordinateCandidate {
   latitude: number;

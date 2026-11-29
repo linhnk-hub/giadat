@@ -62,7 +62,7 @@ import {
   isWardInKhanhHoaDistrictPre2025,
   KHANH_HOA_DISTRICT_OPTIONS_PRE_2025,
   resolveCanonicalWardPre2025,
-} from '../../data/khanhHoaAdminUnitsPre2025';
+} from '../../constants/khanhHoaAdminUnitsPre2025';
 
 interface PhotoExifSummary {
   fileName: string;
