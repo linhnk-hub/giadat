@@ -24,17 +24,17 @@ import { stripAdminPrefix } from './geoLookup';
 import {
   classifyRoadProximity,
   computePolylineLengthMeters,
-  doesOsmWayMatchStreetName,
+  doesRoadWayMatchStreetName,
   evaluateNearestRoadsFromWays,
   haversineDistanceMeters,
   projectPointOntoPolyline,
   slicePolylineBetweenAnchors,
-  stitchOsmWaysIntoPolylines,
+  stitchWaysIntoPolylines,
   type LatLngPoint,
   type NearestRoadMatch,
-  type OsmRoadWay,
+  type RoadGeometryWay,
   type RoadProximityClass,
-} from './osmRoadGeometry';
+} from './googleRoadGeometry';
 
 export const UNMATCHED_SEGMENT_MESSAGE = 'Chưa xác định được đoạn đường trong bảng giá';
 
@@ -87,7 +87,7 @@ export interface PriceTableSegmentSummary {
 export interface MatchedSegmentCandidate {
   segment: PriceTableSegmentSummary;
   anchor: VerifiedSegmentAnchor;
-  geometrySource: 'osm_polyline' | 'verified_anchor_line';
+  geometrySource: 'google_road_polyline' | 'verified_anchor_line';
   segmentPolyline: LatLngPoint[];
   projectedPoint: LatLngPoint;
   perpendicularDistanceMeters: number;
@@ -115,8 +115,8 @@ export interface CoordinateSegmentMatchResult {
   status: SegmentMatchStatus;
   conclusionLabel: string;
   reasonDetail: string;
-  nearestOsmRoad: NearestRoadMatch | null;
-  nearestNamedOsmRoad: NearestRoadMatch | null;
+  nearestRoad: NearestRoadMatch | null;
+  nearestNamedRoad: NearestRoadMatch | null;
   roadProximityClass: RoadProximityClass;
   roadProximityLabel: string;
   /** Non-null ONLY when `status === 'matched_verified'` (single unambiguous verified segment) */
@@ -521,17 +521,17 @@ function matchesAdminAreaFilter(
 function buildGeometryForVerifiedSegment(
   segment: PriceTableSegmentSummary,
   anchor: VerifiedSegmentAnchor,
-  osmWays: OsmRoadWay[]
-): { polyline: LatLngPoint[]; geometrySource: 'osm_polyline' | 'verified_anchor_line' } {
+  roadWays: RoadGeometryWay[]
+): { polyline: LatLngPoint[]; geometrySource: 'google_road_polyline' | 'verified_anchor_line' } {
   const startPt: LatLngPoint = { lat: anchor.startLat, lng: anchor.startLng };
   const endPt: LatLngPoint = { lat: anchor.endLat, lng: anchor.endLng };
 
-  if (osmWays.length > 0 && segment.streetName && segment.streetName !== '-') {
-    const matchingWays = osmWays.filter(
-      (w) => w.name && doesOsmWayMatchStreetName(w.name, segment.streetName)
+  if (roadWays.length > 0 && segment.streetName && segment.streetName !== '-') {
+    const matchingWays = roadWays.filter(
+      (w) => w.name && doesRoadWayMatchStreetName(w.name, segment.streetName)
     );
     if (matchingWays.length > 0) {
-      const stitched = stitchOsmWaysIntoPolylines(matchingWays);
+      const stitched = stitchWaysIntoPolylines(matchingWays);
       let bestSlice: {
         subPolyline: LatLngPoint[];
         endpointErr: number;
@@ -542,7 +542,6 @@ function buildGeometryForVerifiedSegment(
         if (!sliced) continue;
         const endpointErr =
           sliced.startDistanceToRoadMeters + sliced.endDistanceToRoadMeters;
-        // Require both verified anchors to be within 65m of this stitched OSM street polyline
         if (
           sliced.startDistanceToRoadMeters <= 65 &&
           sliced.endDistanceToRoadMeters <= 65 &&
@@ -555,7 +554,7 @@ function buildGeometryForVerifiedSegment(
       if (bestSlice && bestSlice.subPolyline.length >= 2) {
         return {
           polyline: bestSlice.subPolyline,
-          geometrySource: 'osm_polyline',
+          geometrySource: 'google_road_polyline',
         };
       }
     }
@@ -568,16 +567,12 @@ function buildGeometryForVerifiedSegment(
 }
 
 /**
- * Projects a GPS coordinate onto Admin-verified road segments and matches price table rows
- * under strict safety rules (TASK 2, TASK 4, TASK 6):
- * - NEVER concludes from unverified segments or OCR street name alone.
- * - NEVER auto-picks min/max price when multiple candidate segments match.
- * - Preserves all land types when `selectedLandType` is empty ("Tất cả loại đất").
+ * Projects a GPS coordinate onto Admin-verified road segments and matches price table rows.
  */
 export function matchCoordinateToPriceSegments(params: {
   latitude: number;
   longitude: number;
-  osmWays: OsmRoadWay[];
+  roadWays: RoadGeometryWay[];
   stateRecords: StateLandPriceRecord[];
   ecovisRecords: EcovisRecord[];
   verifiedAnchors: VerifiedSegmentAnchor[];
@@ -592,7 +587,7 @@ export function matchCoordinateToPriceSegments(params: {
   const {
     latitude,
     longitude,
-    osmWays,
+    roadWays,
     stateRecords,
     ecovisRecords,
     verifiedAnchors,
@@ -608,8 +603,8 @@ export function matchCoordinateToPriceSegments(params: {
   const queryPt: LatLngPoint = { lat: latitude, lng: longitude };
   const showingAllLandTypes = !selectedLandType.trim();
 
-  // Step 1: Nearest OSM road analysis from actual OSM road geometry
-  const { nearestRoad, nearestNamedRoad } = evaluateNearestRoadsFromWays(queryPt, osmWays);
+  // Step 1: Nearest Google Maps road analysis
+  const { nearestRoad, nearestNamedRoad } = evaluateNearestRoadsFromWays(queryPt, roadWays);
   const nearestDist = nearestRoad?.projection.perpendicularDistanceMeters ?? null;
   const { proximityClass: roadProximityClass, proximityLabel: roadProximityLabel } =
     classifyRoadProximity(nearestDist);
@@ -620,16 +615,16 @@ export function matchCoordinateToPriceSegments(params: {
     (s) => s.status === 'verified' && s.verifiedAnchor !== null
   );
 
-  // Find reference street name from OSM geometry first, then form selection (never as final conclusion)
+  // Find reference street name from Google Maps road geometry first, then form selection
   const referenceStreetForHints =
-    nearestNamedOsmRoadName(nearestNamedRoad, nearestRoad) || selectedStreetName.trim();
+    nearestNamedRoadName(nearestNamedRoad, nearestRoad) || selectedStreetName.trim();
 
   const unverifiedStreetSegments = referenceStreetForHints
     ? allSegments.filter(
         (s) =>
           s.status !== 'verified' &&
           s.streetName !== '-' &&
-          doesOsmWayMatchStreetName(s.streetName, referenceStreetForHints) &&
+          doesRoadWayMatchStreetName(s.streetName, referenceStreetForHints) &&
           matchesAdminAreaFilter(
             s,
             selectedDistrict,
@@ -658,7 +653,7 @@ export function matchCoordinateToPriceSegments(params: {
     const { polyline, geometrySource } = buildGeometryForVerifiedSegment(
       segment,
       anchor,
-      osmWays
+      roadWays
     );
     const proj = projectPointOntoPolyline(queryPt, polyline);
     if (!proj) continue;
@@ -741,8 +736,8 @@ export function matchCoordinateToPriceSegments(params: {
       matchedLandTypes,
       matchedPositions,
       matchReason:
-        geometrySource === 'osm_polyline'
-          ? `Chiếu lên hình học OSM đoạn đã xác minh (cách tim đoạn ${proj.perpendicularDistanceMeters.toFixed(1)} m, cách điểm đầu ${Math.round(proj.distanceAlongPolylineMeters)} m / ${Math.round(segmentLengthMeters)} m).`
+        geometrySource === 'google_road_polyline'
+          ? `Chiếu lên tuyến đường Google Maps đoạn đã xác minh (cách tim đoạn ${proj.perpendicularDistanceMeters.toFixed(1)} m, cách điểm đầu ${Math.round(proj.distanceAlongPolylineMeters)} m / ${Math.round(segmentLengthMeters)} m).`
           : `Chiếu lên đoạn tuyến đã Admin xác minh (cách trục đoạn ${proj.perpendicularDistanceMeters.toFixed(1)} m, cách điểm đầu ${Math.round(proj.distanceAlongPolylineMeters)} m / ${Math.round(segmentLengthMeters)} m).`,
     });
   }
@@ -755,8 +750,6 @@ export function matchCoordinateToPriceSegments(params: {
     const second = candidates[1];
     const delta = second.perpendicularDistanceMeters - best.perpendicularDistanceMeters;
 
-    // If second candidate is within ambiguity tolerance (e.g. near intersection boundary or parallel overlap),
-    // NEVER auto-pick higher or lower price — require explicit user confirmation!
     if (
       delta <= boundaryAmbiguityToleranceMeters ||
       second.perpendicularDistanceMeters <= 30
@@ -770,8 +763,8 @@ export function matchCoordinateToPriceSegments(params: {
               `${c.segment.streetName} [${c.segment.roadSegment}] cách ${c.perpendicularDistanceMeters.toFixed(1)} m`
           )
           .join('; ')}). Hệ thống không tự động chọn giá cao hơn hoặc thấp hơn.`,
-        nearestOsmRoad: nearestRoad,
-        nearestNamedOsmRoad: nearestNamedRoad,
+        nearestRoad,
+        nearestNamedRoad,
         roadProximityClass,
         roadProximityLabel,
         concludedSegment: null,
@@ -782,13 +775,12 @@ export function matchCoordinateToPriceSegments(params: {
       };
     }
 
-    // One verified segment clearly dominates by > 35m and second is > 30m away
     return {
       status: 'matched_verified',
       conclusionLabel: `Khớp đoạn đường đã xác minh: ${best.segment.streetName} (${best.segment.roadSegment})`,
       reasonDetail: best.matchReason,
-      nearestOsmRoad: nearestRoad,
-      nearestNamedOsmRoad: nearestNamedRoad,
+      nearestRoad,
+      nearestNamedRoad,
       roadProximityClass,
       roadProximityLabel,
       concludedSegment: best,
@@ -806,8 +798,8 @@ export function matchCoordinateToPriceSegments(params: {
       status: 'matched_verified',
       conclusionLabel: `Khớp đoạn đường đã xác minh: ${only.segment.streetName} (${only.segment.roadSegment})`,
       reasonDetail: only.matchReason,
-      nearestOsmRoad: nearestRoad,
-      nearestNamedOsmRoad: nearestNamedRoad,
+      nearestRoad,
+      nearestNamedRoad,
       roadProximityClass,
       roadProximityLabel,
       concludedSegment: only,
@@ -827,8 +819,8 @@ export function matchCoordinateToPriceSegments(params: {
       reasonDetail: hasNeedsDataOnly
         ? `Các dòng bảng giá của tuyến "${referenceStreetForHints}" hiện thiếu mô tả điểm đầu – điểm cuối rõ ràng (thuộc danh sách "Cần bổ sung dữ liệu"), nên hệ thống không tự kết luận đoạn đường và mức giá.`
         : `Tuyến "${referenceStreetForHints}" có ${unverifiedStreetSegments.length} đoạn trong bảng giá nhưng chưa được Quản trị viên xác minh tọa độ điểm đầu – điểm cuối trên bản đồ. Hệ thống không tự động kết luận giá chỉ dựa trên tên đường.`,
-      nearestOsmRoad: nearestRoad,
-      nearestNamedOsmRoad: nearestNamedRoad,
+      nearestRoad,
+      nearestNamedRoad,
       roadProximityClass,
       roadProximityLabel,
       concludedSegment: null,
@@ -847,8 +839,8 @@ export function matchCoordinateToPriceSegments(params: {
         roadProximityClass === 'outside_road'
           ? `Tọa độ (${latitude.toFixed(6)}, ${longitude.toFixed(6)}) nằm ngoài phạm vi các tuyến/đoạn đường đã xác minh trong bảng giá (không nằm trong hành lang ${maxPerpendicularDistanceMeters} m của đoạn đã xác minh).`
           : `Tọa độ (${latitude.toFixed(6)}, ${longitude.toFixed(6)}) nằm ngoài khoảng điểm đầu – điểm cuối của các đoạn đường đã xác minh trên địa bàn này.`,
-      nearestOsmRoad: nearestRoad,
-      nearestNamedOsmRoad: nearestNamedRoad,
+      nearestRoad,
+      nearestNamedRoad,
       roadProximityClass,
       roadProximityLabel,
       concludedSegment: null,
@@ -864,8 +856,8 @@ export function matchCoordinateToPriceSegments(params: {
     conclusionLabel: UNMATCHED_SEGMENT_MESSAGE,
     reasonDetail:
       'Chưa có đoạn đường nào trong bảng giá được Quản trị viên xác minh tọa độ điểm đầu – điểm cuối cho khu vực này. Hệ thống chỉ đối chiếu tự động khi đoạn đường đã có tọa độ xác minh.',
-    nearestOsmRoad: nearestRoad,
-    nearestNamedOsmRoad: nearestNamedRoad,
+    nearestRoad,
+    nearestNamedRoad,
     roadProximityClass,
     roadProximityLabel,
     concludedSegment: null,
@@ -876,7 +868,7 @@ export function matchCoordinateToPriceSegments(params: {
   };
 }
 
-function nearestNamedOsmRoadName(
+function nearestNamedRoadName(
   nearestNamed: NearestRoadMatch | null,
   nearestAny: NearestRoadMatch | null
 ): string {

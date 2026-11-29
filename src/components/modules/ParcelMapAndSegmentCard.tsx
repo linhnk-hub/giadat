@@ -11,17 +11,17 @@ import {
 } from 'lucide-react';
 import { formatCurrencyVnd } from '../../utils/formatters';
 import { formatDistanceVi } from '../../utils/geoLookup';
-import type { OsmRoadsAroundResult } from '../../utils/osmRoadGeometry';
+import type { GoogleRoadsAroundResult } from '../../utils/googleRoadGeometry';
 import {
   UNMATCHED_SEGMENT_MESSAGE,
   type CoordinateSegmentMatchResult,
   type MatchedSegmentCandidate,
 } from '../../utils/roadSegmentMatcher';
 import {
-  OsmInteractiveMap,
-  type OsmMapMarkerOverlay,
-  type OsmMapPolylineOverlay,
-} from '../ui/OsmInteractiveMap';
+  GoogleInteractiveMap,
+  type GoogleMapMarkerOverlay,
+  type GoogleMapPolylineOverlay,
+} from '../ui/GoogleInteractiveMap';
 
 interface ParcelMapAndSegmentCardProps {
   latitude: number;
@@ -31,8 +31,8 @@ interface ParcelMapAndSegmentCardProps {
   districtCity: string;
   wardCommune: string;
   ocrStreetName?: string | null;
-  loadingOsm: boolean;
-  osmResult: OsmRoadsAroundResult | null;
+  loadingRoadData: boolean;
+  roadDataResult: GoogleRoadsAroundResult | null;
   segmentMatch: CoordinateSegmentMatchResult | null;
 }
 
@@ -50,8 +50,8 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   districtCity,
   wardCommune,
   ocrStreetName,
-  loadingOsm,
-  osmResult,
+  loadingRoadData,
+  roadDataResult,
   segmentMatch,
 }) => {
   // When multiple verified segments match (ambiguous boundary), allow user to select one explicitly
@@ -74,12 +74,11 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   }, [segmentMatch, userSelectedCandidateKey]);
 
   // Build map vector overlays: nearby roads, nearest road, matched segment & perpendicular projection line
-  const mapPolylines = useMemo<OsmMapPolylineOverlay[]>(() => {
-    const lines: OsmMapPolylineOverlay[] = [];
+  const mapPolylines = useMemo<GoogleMapPolylineOverlay[]>(() => {
+    const lines: GoogleMapPolylineOverlay[] = [];
 
-    if (osmResult?.ways) {
-      // Draw nearby named roads subtly for spatial context
-      for (const w of osmResult.ways.slice(0, 60)) {
+    if (roadDataResult?.ways) {
+      for (const w of roadDataResult.ways.slice(0, 60)) {
         if (!w.name) continue;
         lines.push({
           id: `bg_${w.id}`,
@@ -91,7 +90,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
       }
     }
 
-    const nearest = segmentMatch?.nearestNamedOsmRoad ?? segmentMatch?.nearestOsmRoad;
+    const nearest = segmentMatch?.nearestNamedRoad ?? segmentMatch?.nearestRoad;
     if (nearest && nearest.way.geometry.length >= 2) {
       lines.push({
         id: `nearest_${nearest.way.id}`,
@@ -101,7 +100,6 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
         opacity: 0.78,
       });
 
-      // Dashed line from parcel GPS to nearest road projection (if <= 300m)
       if (nearest.projection.perpendicularDistanceMeters <= 300) {
         lines.push({
           id: 'perp_nearest',
@@ -117,7 +115,6 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
       }
     }
 
-    // Highlight active verified segment (or all ambiguous candidates)
     const segmentsToDraw = activeDisplayCandidate
       ? [activeDisplayCandidate]
       : segmentMatch?.verifiedCandidates ?? [];
@@ -142,10 +139,10 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
     }
 
     return lines;
-  }, [osmResult, segmentMatch, activeDisplayCandidate, latitude, longitude]);
+  }, [roadDataResult, segmentMatch, activeDisplayCandidate, latitude, longitude]);
 
-  const mapMarkers = useMemo<OsmMapMarkerOverlay[]>(() => {
-    const out: OsmMapMarkerOverlay[] = [
+  const mapMarkers = useMemo<GoogleMapMarkerOverlay[]>(() => {
+    const out: GoogleMapMarkerOverlay[] = [
       {
         id: 'parcel_point',
         lat: latitude,
@@ -187,7 +184,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
     return out;
   }, [latitude, longitude, activeDisplayCandidate, segmentMatch]);
 
-  const nearestRoad = segmentMatch?.nearestNamedOsmRoad ?? segmentMatch?.nearestOsmRoad ?? null;
+  const nearestRoad = segmentMatch?.nearestNamedRoad ?? segmentMatch?.nearestRoad ?? null;
   const proximityClass = segmentMatch?.roadProximityClass ?? 'outside_road';
   const proximityLabel =
     segmentMatch?.roadProximityLabel ?? 'Chưa có dữ liệu khoảng cách tới tuyến đường';
@@ -227,12 +224,12 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
             </div>
 
             <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-              <div className="text-[11px] text-[#6B7280]">Tên đường theo hình học OSM</div>
+              <div className="text-[11px] text-[#6B7280]">Tên tuyến đường (Google Maps)</div>
               <div className="mt-0.5 font-semibold text-[#1F2429]">
-                {loadingOsm ? (
+                {loadingRoadData ? (
                   <span className="inline-flex items-center gap-1 text-[#4B5563] font-normal">
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    Đang đối chiếu OSM...
+                    Đang đối chiếu Google Maps...
                   </span>
                 ) : nearestRoad?.roadName ? (
                   nearestRoad.roadName
@@ -244,7 +241,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                 nearestRoad?.roadName &&
                 ocrStreetName.trim().toLowerCase() !== nearestRoad.roadName.trim().toLowerCase() && (
                   <div className="mt-0.5 text-[10px] text-[#B45309]">
-                    OCR đọc: "{ocrStreetName}" (khác tên đường OSM gần nhất)
+                    OCR đọc: "{ocrStreetName}" (khác tên đường Google Maps gần nhất)
                   </div>
                 )}
             </div>
@@ -253,13 +250,13 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               <div className="text-[11px] text-[#6B7280]">Khoảng cách tới tuyến đường gần nhất</div>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                 <span className="font-mono font-semibold text-[#1F2429]">
-                  {loadingOsm
+                  {loadingRoadData
                     ? '...'
                     : nearestRoad
                     ? formatDistanceVi(nearestRoad.projection.perpendicularDistanceMeters)
                     : 'Không xác định'}
                 </span>
-                {!loadingOsm && (
+                {!loadingRoadData && (
                   <span
                     className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                       proximityClass === 'on_road'
@@ -288,15 +285,15 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
             </div>
           </div>
 
-          {osmResult && !osmResult.available && osmResult.note && (
+          {roadDataResult && !roadDataResult.available && roadDataResult.note && (
             <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2 text-xs text-[#784A0A] flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
-              <span>{osmResult.note}</span>
+              <span>{roadDataResult.note}</span>
             </div>
           )}
 
-          {/* Interactive OpenStreetMap View + Google Maps Link */}
-          <OsmInteractiveMap
+          {/* Interactive Google Maps Platform View */}
+          <GoogleInteractiveMap
             centerLat={latitude}
             centerLng={longitude}
             initialZoom={17}
@@ -315,13 +312,13 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
         </div>
       </section>
 
-      {/* SECTION B: ĐỐI CHIẾU ĐOẠN ĐƯỜNG TRONG BẢNG GIÁ */}
+      {/* SECTION B: ĐỐI CHIẾU DỮ LIỆU */}
       <section className="banking-card overflow-hidden">
         <div className="px-4 py-3 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
           <div className="flex items-center gap-2">
             <Route className="h-4 w-4 text-[#0B5D3F] shrink-0" />
             <h3 className="text-[14px] font-bold uppercase tracking-wide text-[#1F2429]">
-              Đối chiếu đoạn đường trong bảng giá
+              Đối chiếu dữ liệu
             </h3>
           </div>
           {segmentMatch && (
@@ -352,10 +349,10 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
         </div>
 
         <div className="p-4 sm:p-5 space-y-3.5">
-          {loadingOsm && !segmentMatch ? (
+          {loadingRoadData && !segmentMatch ? (
             <div className="flex items-center gap-2 text-xs text-[#4B5563]">
               <Loader2 className="h-4 w-4 animate-spin text-[#0B5D3F]" />
-              <span>Đang chiếu tọa độ lô đất lên hình học tuyến đường và đối chiếu bảng giá...</span>
+              <span>Đang chiếu tọa độ lô đất lên tuyến đường Google Maps và đối chiếu dữ liệu...</span>
             </div>
           ) : !segmentMatch ? null : (
             <>

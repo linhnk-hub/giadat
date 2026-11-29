@@ -4,12 +4,10 @@ import {
   AlertCircle,
   AlertTriangle,
   Building2,
-  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ExternalLink,
-  FileSearch,
   Info,
   Landmark,
   Loader2,
@@ -76,9 +74,9 @@ import {
 } from '../../constants/khanhHoaAdminUnitsCurrent';
 import { buildGroupedLandTypeOptions } from '../../constants/vietnamLandTypes';
 import {
-  fetchOsmRoadsAroundPoint,
-  type OsmRoadsAroundResult,
-} from '../../utils/osmRoadGeometry';
+  fetchGoogleRoadContextAroundPoint,
+  type GoogleRoadsAroundResult,
+} from '../../utils/googleRoadGeometry';
 import {
   matchCoordinateToPriceSegments,
   type VerifiedSegmentAnchor,
@@ -139,7 +137,6 @@ export const QuickLookupModule: React.FC = () => {
     activeMarketListings,
     activeStateMeta,
     activeEcovisMeta,
-    activeMarketMeta,
     activeVersionPointers,
     hasLargeDatasetRequiringTargetedQuery,
     serverDatasetStatus,
@@ -165,7 +162,7 @@ export const QuickLookupModule: React.FC = () => {
   const [activeCoordSource, setActiveCoordSource] = useState<'exif' | 'ocr' | null>(null);
   const [ocrConfirmed, setOcrConfirmed] = useState(false);
 
-  // Reverse geocoding state (browser-only Nominatim)
+  // Reverse geocoding state (Google Maps Platform)
   const [geocoding, setGeocoding] = useState(false);
   const [reverseGeo, setReverseGeo] = useState<ReverseGeocodeResult | null>(null);
 
@@ -175,9 +172,9 @@ export const QuickLookupModule: React.FC = () => {
   // Admin-verified road segment anchors (loaded from Cloud Firestore without mutating 423 price rows)
   const [verifiedSegmentAnchors, setVerifiedSegmentAnchors] = useState<VerifiedSegmentAnchor[]>([]);
 
-  // Free OpenStreetMap road geometry around active GPS point
-  const [loadingOsmRoads, setLoadingOsmRoads] = useState(false);
-  const [osmRoadsResult, setOsmRoadsResult] = useState<OsmRoadsAroundResult | null>(null);
+  // Google Maps road context around active GPS point
+  const [loadingRoadData, setLoadingRoadData] = useState(false);
+  const [roadDataResult, setRoadDataResult] = useState<GoogleRoadsAroundResult | null>(null);
 
   // Query inputs (auto-populated from EXIF + reverse geocoding, editable by user)
   const [latInput, setLatInput] = useState('');
@@ -188,7 +185,7 @@ export const QuickLookupModule: React.FC = () => {
   const [streetName, setStreetName] = useState('');
   const [landType, setLandType] = useState('');
   const [radiusMeters, setRadiusMeters] = useState(1000);
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState(true);
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   // Targeted Firestore query results for datasets > 500 rows
   const [targetedRecords, setTargetedRecords] = useState<{
@@ -811,28 +808,28 @@ export const QuickLookupModule: React.FC = () => {
         streetName.trim()
     );
 
-  // Fetch free OpenStreetMap road geometry whenever a valid GPS point is active
+  // Fetch Google Maps road context whenever a valid GPS point is active
   useEffect(() => {
     if (!isValidCoordinatePair(parsedLat, parsedLng)) {
-      setOsmRoadsResult(null);
-      setLoadingOsmRoads(false);
+      setRoadDataResult(null);
+      setLoadingRoadData(false);
       return;
     }
 
     const controller = new AbortController();
     let active = true;
     const timer = window.setTimeout(async () => {
-      setLoadingOsmRoads(true);
+      setLoadingRoadData(true);
       try {
-        const res = await fetchOsmRoadsAroundPoint(parsedLat!, parsedLng!, 850, {
+        const res = await fetchGoogleRoadContextAroundPoint(parsedLat!, parsedLng!, {
           signal: controller.signal,
         });
         if (active && !controller.signal.aborted) {
-          setOsmRoadsResult(res);
+          setRoadDataResult(res);
         }
       } finally {
         if (active && !controller.signal.aborted) {
-          setLoadingOsmRoads(false);
+          setLoadingRoadData(false);
         }
       }
     }, 320);
@@ -850,7 +847,7 @@ export const QuickLookupModule: React.FC = () => {
     return matchCoordinateToPriceSegments({
       latitude: parsedLat!,
       longitude: parsedLng!,
-      osmWays: osmRoadsResult?.ways ?? [],
+      roadWays: roadDataResult?.ways ?? [],
       stateRecords: effectiveStateRecords,
       ecovisRecords: effectiveEcovisRecords,
       verifiedAnchors: verifiedSegmentAnchors,
@@ -863,7 +860,7 @@ export const QuickLookupModule: React.FC = () => {
   }, [
     parsedLat,
     parsedLng,
-    osmRoadsResult,
+    roadDataResult,
     effectiveStateRecords,
     effectiveEcovisRecords,
     verifiedSegmentAnchors,
@@ -961,8 +958,8 @@ export const QuickLookupModule: React.FC = () => {
     setActiveCoordSource(null);
     setOcrConfirmed(false);
     setReverseGeo(null);
-    setOsmRoadsResult(null);
-    setLoadingOsmRoads(false);
+    setRoadDataResult(null);
+    setLoadingRoadData(false);
     setLatInput('');
     setLngInput('');
     setCurrentAdminUnit('');
@@ -1027,21 +1024,13 @@ export const QuickLookupModule: React.FC = () => {
         </div>
       )}
 
-      {/* STEP 1: GeoSnapCam Photo Upload & GPS Extraction */}
+      {/* STEP 1: Data Initialization & Photo Upload */}
       <section className="banking-card overflow-visible">
         <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#E2E5E9] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#ECFDF5] border border-[#A7F3D0] text-[#09a463]">
-              <Camera className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold text-[#1F2429]">
-                1. Chụp hoặc tải ảnh GeoSnapCam có GPS
-              </h2>
-              <p className="text-xs text-[#6B7280]">
-                Ảnh được đọc GPS EXIF và nhận diện chữ (OCR) trực tiếp trên trình duyệt, không tải ảnh lên máy chủ.
-              </p>
-            </div>
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-[#1F2429]">
+              KHỞI TẠO DỮ LIỆU
+            </h2>
           </div>
 
           {(photo || hasAnyActiveInput) && (
@@ -1077,7 +1066,7 @@ export const QuickLookupModule: React.FC = () => {
               ) : (
                 <Upload className="h-4 w-4" />
               )}
-              <span>{photo ? 'Chọn ảnh GeoSnapCam khác' : 'Tải ảnh GeoSnapCam từ máy'}</span>
+              <span>{photo ? 'Chọn ảnh chụp vị trí đất khác' : 'Tải lên ảnh chụp vị trí đất'}</span>
             </button>
 
             <button
@@ -1086,11 +1075,7 @@ export const QuickLookupModule: React.FC = () => {
               className="banking-btn-secondary w-full !min-h-[48px]"
             >
               <Search className="h-4 w-4" />
-              <span>
-                {showAdvancedFilters
-                  ? 'Thu gọn nhập địa chỉ / tọa độ'
-                  : 'Hoặc nhập địa chỉ / tọa độ thủ công'}
-              </span>
+              <span>Nhập thủ công</span>
             </button>
           </div>
 
@@ -1643,47 +1628,9 @@ export const QuickLookupModule: React.FC = () => {
       )}
 
       {/* STEP 2: Three Independent Land Price Pillars */}
-      {!hasAnyActiveInput ? (
-        <section className="banking-card p-6 sm:p-8 text-center">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-md bg-[#F6F7F8] border border-[#E2E5E9] text-[#4B5563]">
-            <FileSearch className="h-5 w-5" />
-          </div>
-          <h2 className="mt-3 text-[15px] font-semibold text-[#1F2429]">
-            Sẵn sàng tra cứu giá đất Khánh Hòa
-          </h2>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-[#6B7280] max-w-lg mx-auto">
-            Tải ảnh chụp từ GeoSnapCam (có tọa độ GPS EXIF) hoặc nhập Huyện / Xã / Tên tuyến đường để đối chiếu độc lập 3 nhóm giá: Giá đất Nhà nước, Giá ECOVIS và Giá tham khảo thị trường.
-          </p>
-          <div className="mt-4 pt-4 border-t border-[#E2E5E9] grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs text-[#4B5563] max-w-2xl mx-auto">
-            <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-2">
-              <div className="font-semibold text-[#1F2429]">Bảng giá Nhà nước</div>
-              <div className="mt-0.5 font-mono">
-                {activeStateMeta
-                  ? `${activeStateMeta.rowCount.toLocaleString('vi-VN')} bản ghi`
-                  : 'Chưa nạp dữ liệu'}
-              </div>
-            </div>
-            <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-2">
-              <div className="font-semibold text-[#1F2429]">Khảo sát ECOVIS</div>
-              <div className="mt-0.5 font-mono">
-                {activeEcovisMeta
-                  ? `${activeEcovisMeta.rowCount.toLocaleString('vi-VN')} bản ghi`
-                  : 'Chưa nạp dữ liệu'}
-              </div>
-            </div>
-            <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-2">
-              <div className="font-semibold text-[#1F2429]">Tham khảo thị trường</div>
-              <div className="mt-0.5 font-mono">
-                {activeMarketMeta
-                  ? `${activeMarketMeta.rowCount.toLocaleString('vi-VN')} tin rao`
-                  : 'Chưa có số liệu'}
-              </div>
-            </div>
-          </div>
-        </section>
-      ) : (
+      {hasAnyActiveInput && (
         <div className="space-y-4">
-          {/* Interactive OpenStreetMap Parcel Location + Verified Road-Segment Price Comparison */}
+          {/* Interactive Google Maps Parcel Location + Verified Road-Segment Price Comparison */}
           {isValidCoordinatePair(parsedLat, parsedLng) && (
             <ParcelMapAndSegmentCard
               latitude={parsedLat!}
@@ -1693,8 +1640,8 @@ export const QuickLookupModule: React.FC = () => {
               districtCity={districtCity}
               wardCommune={wardCommune}
               ocrStreetName={ocrResult?.address.streetName ?? null}
-              loadingOsm={loadingOsmRoads}
-              osmResult={osmRoadsResult}
+              loadingRoadData={loadingRoadData}
+              roadDataResult={roadDataResult}
               segmentMatch={coordinateSegmentMatch}
             />
           )}
@@ -1992,24 +1939,6 @@ export const QuickLookupModule: React.FC = () => {
               ) : (
                 <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-4 py-3 text-sm font-medium text-[#1F2429]">
                   {EMPTY_MARKET_SURVEY_MESSAGE}
-                </div>
-              )}
-
-              {/* Thông báo minh bạch về hạn chế truy vấn tự động từ trình duyệt tới nguồn ngoài */}
-              {marketSearchResult.configuredSourceStatuses.length > 0 && (
-                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-2.5 text-[11px] leading-relaxed text-[#4B5563] space-y-1">
-                  <div className="font-semibold text-[#374151]">
-                    Trạng thái truy vấn tự động từ các nguồn cấu hình:
-                  </div>
-                  <ul className="list-disc pl-4 space-y-0.5">
-                    {marketSearchResult.configuredSourceStatuses.map((st) => (
-                      <li key={st.domain}>
-                        <strong className="text-[#1F2429]">{st.domain}</strong>
-                        {st.configuredCount > 1 ? ` (${st.configuredCount} đường dẫn)` : ''}:{' '}
-                        {st.reason}
-                      </li>
-                    ))}
-                  </ul>
                 </div>
               )}
             </div>

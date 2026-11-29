@@ -16,26 +16,26 @@ import {
   upsertVerifiedSegmentAnchor,
 } from '../../services/segmentAnchorStore';
 import {
-  doesOsmWayMatchStreetName,
-  fetchOsmRoadsAroundPoint,
-  findOsmLandmarkCandidates,
+  doesRoadWayMatchStreetName,
+  fetchGoogleRoadContextAroundPoint,
+  findGoogleLandmarkCandidates,
   haversineDistanceMeters,
-  searchNominatimKhanhHoaCandidates,
+  searchGoogleKhanhHoaCandidates,
   slicePolylineBetweenAnchors,
-  stitchOsmWaysIntoPolylines,
-  type OsmLandmarkCandidate,
-  type OsmRoadWay,
-} from '../../utils/osmRoadGeometry';
+  stitchWaysIntoPolylines,
+  type GoogleLandmarkCandidate,
+  type RoadGeometryWay,
+} from '../../utils/googleRoadGeometry';
 import {
   extractUniquePriceSegments,
   type PriceTableSegmentSummary,
   type VerifiedSegmentAnchor,
 } from '../../utils/roadSegmentMatcher';
 import {
-  OsmInteractiveMap,
-  type OsmMapMarkerOverlay,
-  type OsmMapPolylineOverlay,
-} from '../ui/OsmInteractiveMap';
+  GoogleInteractiveMap,
+  type GoogleMapMarkerOverlay,
+  type GoogleMapPolylineOverlay,
+} from '../ui/GoogleInteractiveMap';
 
 type FilterTab = 'all' | 'verified' | 'candidate_unverified' | 'needs_data';
 
@@ -64,9 +64,9 @@ export const RoadSegmentAdminPanel: React.FC = () => {
   const [pickMode, setPickMode] = useState<'start' | 'end' | null>(null);
 
   const [findingCandidates, setFindingCandidates] = useState(false);
-  const [localOsmWays, setLocalOsmWays] = useState<OsmRoadWay[]>([]);
-  const [startCandidates, setStartCandidates] = useState<OsmLandmarkCandidate[]>([]);
-  const [endCandidates, setEndCandidates] = useState<OsmLandmarkCandidate[]>([]);
+  const [localRoadWays, setLocalRoadWays] = useState<RoadGeometryWay[]>([]);
+  const [startCandidates, setStartCandidates] = useState<GoogleLandmarkCandidate[]>([]);
+  const [endCandidates, setEndCandidates] = useState<GoogleLandmarkCandidate[]>([]);
   const [savingAnchor, setSavingAnchor] = useState(false);
   const [panelFeedback, setPanelFeedback] = useState<{
     type: 'success' | 'error' | 'info';
@@ -134,7 +134,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
     setPanelFeedback(null);
     setStartCandidates([]);
     setEndCandidates([]);
-    setLocalOsmWays([]);
+    setLocalRoadWays([]);
     setPickMode(null);
 
     if (seg.verifiedAnchor) {
@@ -150,7 +150,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
     }
   };
 
-  const handleDiscoverOsmCandidates = async () => {
+  const handleDiscoverGoogleCandidates = async () => {
     if (!selectedSegment) return;
     setFindingCandidates(true);
     setPanelFeedback(null);
@@ -158,12 +158,12 @@ export const RoadSegmentAdminPanel: React.FC = () => {
     setEndCandidates([]);
 
     try {
-      // 1. Locate the street/ward center on Nominatim to know where to fetch Overpass ways
       const areaParts = [
         selectedSegment.streetName !== '-' ? selectedSegment.streetName : '',
         selectedSegment.canonicalWard || selectedSegment.wardCommune,
         selectedSegment.canonicalDistrict || selectedSegment.districtCity,
         'Khánh Hòa',
+        'Việt Nam',
       ]
         .map((s) => s.replace(/\(cũ\)/gi, '').replace(/^Địa bàn\s+/i, '').trim())
         .filter(Boolean);
@@ -172,16 +172,17 @@ export const RoadSegmentAdminPanel: React.FC = () => {
       let seedLng = parseNum(startLngInput) ?? parseNum(endLngInput);
 
       if (seedLat === null || seedLng === null) {
-        const streetHits = await searchNominatimKhanhHoaCandidates(areaParts.join(', '));
+        const streetHits = await searchGoogleKhanhHoaCandidates(areaParts.join(', '));
         if (streetHits.length > 0) {
           seedLat = streetHits[0].lat;
           seedLng = streetHits[0].lng;
         } else {
-          const wardHits = await searchNominatimKhanhHoaCandidates(
+          const wardHits = await searchGoogleKhanhHoaCandidates(
             [
               selectedSegment.canonicalWard || selectedSegment.wardCommune,
               selectedSegment.canonicalDistrict || selectedSegment.districtCity,
               'Khánh Hòa',
+              'Việt Nam',
             ]
               .filter(Boolean)
               .join(', ')
@@ -193,32 +194,32 @@ export const RoadSegmentAdminPanel: React.FC = () => {
         }
       }
 
-      let ways: OsmRoadWay[] = [];
+      let ways: RoadGeometryWay[] = [];
       if (seedLat !== null && seedLng !== null) {
-        const osmRes = await fetchOsmRoadsAroundPoint(seedLat, seedLng, 1200);
-        if (osmRes.available) {
-          ways = osmRes.ways;
-          setLocalOsmWays(ways);
+        const roadRes = await fetchGoogleRoadContextAroundPoint(seedLat, seedLng);
+        if (roadRes.available) {
+          ways = roadRes.ways;
+          setLocalRoadWays(ways);
         }
       }
 
       const [startHits, endHits] = await Promise.all([
         selectedSegment.startPoint
-          ? findOsmLandmarkCandidates({
+          ? findGoogleLandmarkCandidates({
               landmarkText: selectedSegment.startPoint,
               streetName: selectedSegment.streetName,
               wardCommune: selectedSegment.canonicalWard || selectedSegment.wardCommune,
               districtCity: selectedSegment.canonicalDistrict || selectedSegment.districtCity,
-              localOsmWays: ways,
+              localRoadWays: ways,
             })
           : Promise.resolve([]),
         selectedSegment.endPoint
-          ? findOsmLandmarkCandidates({
+          ? findGoogleLandmarkCandidates({
               landmarkText: selectedSegment.endPoint,
               streetName: selectedSegment.streetName,
               wardCommune: selectedSegment.canonicalWard || selectedSegment.wardCommune,
               districtCity: selectedSegment.canonicalDistrict || selectedSegment.districtCity,
-              localOsmWays: ways,
+              localRoadWays: ways,
             })
           : Promise.resolve([]),
       ]);
@@ -230,12 +231,12 @@ export const RoadSegmentAdminPanel: React.FC = () => {
         setPanelFeedback({
           type: 'info',
           message:
-            'OpenStreetMap chưa có sẵn mốc địa danh trùng tên cho điểm đầu/điểm cuối này. Quản trị viên vui lòng dùng nút "Chọn trên bản đồ" để chấm trực tiếp Điểm đầu (A) và Điểm cuối (B).',
+            'Google Maps chưa trả về sẵn mốc địa danh trùng tên cho điểm đầu/điểm cuối này (hoặc chưa cấu hình khóa API Google Maps). Quản trị viên vui lòng dùng nút "Chấm Điểm đầu (A) / Điểm cuối (B)" trực tiếp trên bản đồ hoặc nhập tọa độ.',
         });
       } else {
         setPanelFeedback({
           type: 'info',
-          message: `Đã tìm thấy ${startHits.length} ứng viên điểm đầu và ${endHits.length} ứng viên điểm cuối từ OpenStreetMap (trạng thái: chưa xác minh). Vui lòng kiểm tra trên bản đồ trước khi bấm xác nhận.`,
+          message: `Đã tìm thấy ${startHits.length} ứng viên điểm đầu và ${endHits.length} ứng viên điểm cuối từ Google Maps (trạng thái: chưa xác minh). Vui lòng kiểm tra trên bản đồ trước khi bấm xác nhận.`,
         });
       }
     } catch (err) {
@@ -244,7 +245,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
         message:
           err instanceof Error
             ? err.message
-            : 'Không tìm được ứng viên tọa độ từ OpenStreetMap.',
+            : 'Không tìm được ứng viên tọa độ từ Google Maps.',
       });
     } finally {
       setFindingCandidates(false);
@@ -371,15 +372,15 @@ export const RoadSegmentAdminPanel: React.FC = () => {
     endCandidates,
   ]);
 
-  const mapPolylines = useMemo<OsmMapPolylineOverlay[]>(() => {
-    const lines: OsmMapPolylineOverlay[] = [];
-    if (selectedSegment && localOsmWays.length > 0 && selectedSegment.streetName !== '-') {
-      const streetWays = localOsmWays.filter(
-        (w) => w.name && doesOsmWayMatchStreetName(w.name, selectedSegment.streetName)
+  const mapPolylines = useMemo<GoogleMapPolylineOverlay[]>(() => {
+    const lines: GoogleMapPolylineOverlay[] = [];
+    if (selectedSegment && localRoadWays.length > 0 && selectedSegment.streetName !== '-') {
+      const streetWays = localRoadWays.filter(
+        (w) => w.name && doesRoadWayMatchStreetName(w.name, selectedSegment.streetName)
       );
       for (const w of streetWays) {
         lines.push({
-          id: `osm_street_${w.id}`,
+          id: `gm_street_${w.id}`,
           points: w.geometry,
           color: '#2563EB',
           width: 4,
@@ -393,7 +394,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
         parsedEndLat !== null &&
         parsedEndLng !== null
       ) {
-        const stitched = stitchOsmWaysIntoPolylines(streetWays);
+        const stitched = stitchWaysIntoPolylines(streetWays);
         let slicedPoly: { lat: number; lng: number }[] | null = null;
         for (const poly of stitched) {
           const s = slicePolylineBetweenAnchors(
@@ -439,15 +440,15 @@ export const RoadSegmentAdminPanel: React.FC = () => {
     return lines;
   }, [
     selectedSegment,
-    localOsmWays,
+    localRoadWays,
     parsedStartLat,
     parsedStartLng,
     parsedEndLat,
     parsedEndLng,
   ]);
 
-  const mapMarkers = useMemo<OsmMapMarkerOverlay[]>(() => {
-    const out: OsmMapMarkerOverlay[] = [];
+  const mapMarkers = useMemo<GoogleMapMarkerOverlay[]>(() => {
+    const out: GoogleMapMarkerOverlay[] = [];
     if (parsedStartLat !== null && parsedStartLng !== null) {
       out.push({
         id: 'anchor_start',
@@ -492,7 +493,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
           </div>
           <div>
             <h2 className="text-[15px] font-semibold text-[#1F2429]">
-              Xác minh tọa độ đoạn đường bảng giá (GIS · OpenStreetMap)
+              Xác minh tọa độ đoạn đường bảng giá (Google Maps)
             </h2>
             <p className="text-xs text-[#6B7280]">
               Gắn mốc Điểm đầu – Điểm cuối cho các đoạn đường từ {activeStateRecords.length + activeEcovisRecords.length} dòng Nhà nước &amp; ECOVIS hiện hành (không sửa đổi dữ liệu gốc). Chỉ đoạn đã Admin xác minh mới được dùng để tự động kết luận giá.
@@ -646,7 +647,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
               <div className="py-16 text-center text-xs text-[#6B7280] space-y-1.5">
                 <MapPin className="h-5 w-5 mx-auto text-[#9CA3AF]" />
                 <div>
-                  Chọn một đoạn đường ở danh sách bên trái để kiểm tra ứng viên tọa độ OpenStreetMap và xác minh trên bản đồ.
+                  Chọn một đoạn đường ở danh sách bên trái để kiểm tra ứng viên tọa độ Google Maps và xác minh trên bản đồ.
                 </div>
               </div>
             ) : (
@@ -704,7 +705,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                   <button
                     type="button"
                     disabled={findingCandidates || selectedSegment.streetName === '-'}
-                    onClick={() => void handleDiscoverOsmCandidates()}
+                    onClick={() => void handleDiscoverGoogleCandidates()}
                     className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
                   >
                     {findingCandidates ? (
@@ -712,7 +713,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                     ) : (
                       <Search className="h-3.5 w-3.5" />
                     )}
-                    Tìm ứng viên tọa độ OSM
+                    Tìm ứng viên tọa độ Google Maps
                   </button>
 
                   <button
@@ -797,8 +798,8 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                   </div>
                 )}
 
-                {/* Interactive OSM Map */}
-                <OsmInteractiveMap
+                {/* Interactive Google Maps View */}
+                <GoogleInteractiveMap
                   centerLat={mapCenter.lat}
                   centerLng={mapCenter.lng}
                   initialZoom={16}

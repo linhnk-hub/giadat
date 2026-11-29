@@ -93,7 +93,7 @@ export interface FieldPhotoItem {
 
 export interface ReverseGeocodeResult {
   available: boolean;
-  source: 'nominatim_osm' | 'none';
+  source: 'google_maps' | 'none';
   resolvedAt: string;
   displayName: string;
   streetName: string;

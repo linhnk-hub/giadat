@@ -27,10 +27,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <div className="flex items-center min-w-0">
             <img
               src={logoGiadat}
-              alt="TRA CỨU GIÁ ĐẤT KHÁNH HÒA"
+              alt="TRA CỨU GIÁ ĐẤT"
               className="block h-[43px] sm:h-[48px] w-auto max-w-full object-contain select-none"
             />
-            <h1 className="sr-only">TRA CỨU GIÁ ĐẤT KHÁNH HÒA</h1>
+            <h1 className="sr-only">TRA CỨU GIÁ ĐẤT</h1>
           </div>
         </div>
       </header>

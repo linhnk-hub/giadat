@@ -676,7 +676,6 @@ function evaluateRecordMatch(params: {
     score += effectiveStreetMatch === 'exact' ? 80 : 65;
     if (wardMatch !== 'none') {
       score += 20;
-      reasons.push('Khớp tuyến đường & Xã/Phường');
     } else {
       reasons.push('Khớp tuyến đường');
     }
