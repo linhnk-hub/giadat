@@ -93,9 +93,9 @@ export const ParcelFormModule: React.FC = () => {
         </div>
 
         <div className="mt-4 flex items-start gap-2.5 rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-4 py-3 text-[13px] leading-relaxed text-[#4B5563]">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#9D1D26]" />
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#09a463]" />
           <span>
-            Hệ thống <strong className="text-[#1F2429]">không tự động xác định vị trí đất</strong> (VT1, VT2, VT3...) chỉ dựa vào địa chỉ hoặc tọa độ GPS. Các trường có dấu <span className="text-[#9D1D26] font-semibold">*</span> là thông tin bắt buộc; các trường để trống sẽ được ghi nhận là <strong className="text-[#1F2429]">“Chưa có thông tin”</strong> trong phân tích vị trí và báo cáo.
+            Hệ thống <strong className="text-[#1F2429]">không tự động xác định vị trí đất</strong> (VT1, VT2, VT3...) chỉ dựa vào địa chỉ hoặc tọa độ GPS. Các trường có dấu <span className="text-[#09a463] font-semibold">*</span> là thông tin bắt buộc; các trường để trống sẽ được ghi nhận là <strong className="text-[#1F2429]">“Chưa có thông tin”</strong> trong phân tích vị trí và báo cáo.
           </span>
         </div>
       </div>
@@ -111,14 +111,14 @@ export const ParcelFormModule: React.FC = () => {
                 Đã điền đủ 7/7 trường bắt buộc
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#9D1D26]">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#09a463]">
                 <AlertCircle className="h-4 w-4" />
                 Còn thiếu {missingRequired.length} trường bắt buộc
               </span>
             )}
           </div>
           {missingRequired.length > 0 && (
-            <p className="mt-2 text-[13px] text-[#7F151D]">
+            <p className="mt-2 text-[13px] text-[#078751]">
               Thiếu: {missingRequired.join(', ')}.
             </p>
           )}
@@ -182,7 +182,7 @@ export const ParcelFormModule: React.FC = () => {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="md:col-span-2">
             <label className="banking-label">
-              Địa chỉ thửa đất theo Giấy chứng nhận <span className="text-[#9D1D26]">*</span>
+              Địa chỉ thửa đất theo Giấy chứng nhận <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="text"
@@ -212,7 +212,7 @@ export const ParcelFormModule: React.FC = () => {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div>
             <label className="banking-label">
-              Xã / Phường / Thị trấn <span className="text-[#9D1D26]">*</span>
+              Xã / Phường / Thị trấn <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="text"
@@ -224,7 +224,7 @@ export const ParcelFormModule: React.FC = () => {
           </div>
           <div>
             <label className="banking-label">
-              Tuyến đường chính liên quan <span className="text-[#9D1D26]">*</span>
+              Tuyến đường chính liên quan <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="text"
@@ -249,7 +249,7 @@ export const ParcelFormModule: React.FC = () => {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="banking-label">
-              Số thửa <span className="text-[#9D1D26]">*</span>
+              Số thửa <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="text"
@@ -261,7 +261,7 @@ export const ParcelFormModule: React.FC = () => {
           </div>
           <div>
             <label className="banking-label">
-              Tờ bản đồ số <span className="text-[#9D1D26]">*</span>
+              Tờ bản đồ số <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="text"
@@ -273,7 +273,7 @@ export const ParcelFormModule: React.FC = () => {
           </div>
           <div>
             <label className="banking-label">
-              Loại đất theo Giấy chứng nhận <span className="text-[#9D1D26]">*</span>
+              Loại đất theo Giấy chứng nhận <span className="text-[#09a463]">*</span>
             </label>
             <select
               value={parcel.landTypeCertificate}
@@ -290,7 +290,7 @@ export const ParcelFormModule: React.FC = () => {
           </div>
           <div>
             <label className="banking-label">
-              Diện tích theo GCN (m²) <span className="text-[#9D1D26]">*</span>
+              Diện tích theo GCN (m²) <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="number"
@@ -422,7 +422,7 @@ export const ParcelFormModule: React.FC = () => {
             placeholder="Ghi nhận hiện trạng thực tế, lộ giới quy hoạch trên sổ, diện tích không công nhận (nếu có)..."
             value={parcel.additionalNotes}
             onChange={(e) => updateParcelInfo({ additionalNotes: e.target.value })}
-            className="w-full rounded-md border border-[#CBD2D9] bg-white px-3 py-2.5 text-sm text-[#1F2429] placeholder:text-[#6B7280] focus:border-[#9D1D26] focus:outline-none"
+            className="w-full rounded-md border border-[#CBD2D9] bg-white px-3 py-2.5 text-sm text-[#1F2429] placeholder:text-[#6B7280] focus:border-[#09a463] focus:outline-none"
           />
         </div>
 
@@ -435,7 +435,7 @@ export const ParcelFormModule: React.FC = () => {
               onChange={(e) =>
                 updateParcelInfo({ officerConfirmedParcelInfo: e.target.checked })
               }
-              className="mt-1 h-4 w-4 rounded border-[#CBD2D9] accent-[#9D1D26]"
+              className="mt-1 h-4 w-4 rounded border-[#CBD2D9] accent-[#09a463]"
             />
             <span>
               <strong>Cán bộ xác nhận</strong> thông tin thửa đất đã đối chiếu đúng với Giấy chứng nhận và ghi nhận thực tế ban đầu.

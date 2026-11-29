@@ -17,13 +17,13 @@ export const AdminLoginPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F6F7F8] flex flex-col">
-      <div className="h-[3px] w-full bg-[#9D1D26]" aria-hidden="true" />
+      <div className="h-[3px] w-full bg-[#09a463]" aria-hidden="true" />
       <div className="flex flex-1 flex-col justify-center px-4 py-10 sm:px-6 lg:px-8">
         <div className="mx-auto w-full max-w-md">
           <button
             type="button"
             onClick={() => navigateToPath('/')}
-            className="mb-5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4B5563] hover:text-[#9D1D26] transition-colors cursor-pointer"
+            className="mb-5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4B5563] hover:text-[#09a463] transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
             Quay lại ứng dụng tra cứu
@@ -31,7 +31,7 @@ export const AdminLoginPage: React.FC = () => {
 
           <div className="banking-card overflow-hidden">
             {/* Institutional Header */}
-            <div className="bg-[#9D1D26] px-6 py-5 text-white border-b-2 border-[#0B5D3F]">
+            <div className="bg-[#09a463] px-6 py-5 text-white border-b-2 border-[#0B5D3F]">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-white/15 border border-white/20 text-white">
                   <ShieldCheck className="h-5 w-5" />
@@ -55,9 +55,9 @@ export const AdminLoginPage: React.FC = () => {
               {errorMessage && (
                 <div
                   role="alert"
-                  className="mt-5 flex items-start gap-2.5 rounded-md border border-[#E8B8BC] bg-[#FDF2F3] p-3.5 text-[13px] text-[#641016]"
+                  className="mt-5 flex items-start gap-2.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 text-[13px] text-[#05633B]"
                 >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#9D1D26]" />
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#09a463]" />
                   <div className="flex-1 leading-relaxed">{errorMessage}</div>
                 </div>
               )}
@@ -94,7 +94,7 @@ export const AdminLoginPage: React.FC = () => {
                         clearError();
                         setShowEmailForm((prev) => !prev);
                       }}
-                      className="bg-white px-2.5 text-[#4B5563] hover:text-[#9D1D26] font-medium cursor-pointer"
+                      className="bg-white px-2.5 text-[#4B5563] hover:text-[#09a463] font-medium cursor-pointer"
                     >
                       {showEmailForm
                         ? 'Ẩn đăng nhập Email / Mật khẩu'

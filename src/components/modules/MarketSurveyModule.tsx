@@ -264,7 +264,7 @@ export const MarketSurveyModule: React.FC = () => {
                   const removed = removeDuplicateMarketListings();
                   setDedupBanner(`Đã loại bỏ ${removed} tin rao trùng lặp (trùng đường dẫn hoặc trùng địa chỉ + diện tích + giá rao).`);
                 }}
-                className="text-xs font-semibold text-[#9D1D26] hover:text-[#7F151D] underline cursor-pointer"
+                className="text-xs font-semibold text-[#09a463] hover:text-[#078751] underline cursor-pointer"
               >
                 Loại bỏ {duplicateCount} tin trùng
               </button>
@@ -289,12 +289,12 @@ export const MarketSurveyModule: React.FC = () => {
       )}
 
       {attachError && (
-        <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-4 py-3 text-[13px] text-[#641016] flex items-center justify-between gap-2">
+        <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 text-[13px] text-[#05633B] flex items-center justify-between gap-2">
           <span>{attachError}</span>
           <button
             type="button"
             onClick={() => setAttachError(null)}
-            className="font-semibold text-[#9D1D26] underline shrink-0 cursor-pointer"
+            className="font-semibold text-[#09a463] underline shrink-0 cursor-pointer"
           >
             Đóng
           </button>
@@ -329,9 +329,9 @@ export const MarketSurveyModule: React.FC = () => {
               className="banking-btn-secondary whitespace-nowrap shrink-0"
             >
               {inspectingUrl ? (
-                <Loader2 className="h-4 w-4 animate-spin text-[#9D1D26]" />
+                <Loader2 className="h-4 w-4 animate-spin text-[#09a463]" />
               ) : (
-                <Globe className="h-4 w-4 text-[#9D1D26]" />
+                <Globe className="h-4 w-4 text-[#09a463]" />
               )}
               Kiểm tra truy cập nguồn
             </button>
@@ -363,7 +363,7 @@ export const MarketSurveyModule: React.FC = () => {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="banking-label">
-              Nguồn tin <span className="text-[#9D1D26]">*</span>
+              Nguồn tin <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="text"
@@ -406,7 +406,7 @@ export const MarketSurveyModule: React.FC = () => {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <div className="lg:col-span-5">
             <label className="banking-label">
-              Địa chỉ bất động sản rao bán <span className="text-[#9D1D26]">*</span>
+              Địa chỉ bất động sản rao bán <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="text"
@@ -418,7 +418,7 @@ export const MarketSurveyModule: React.FC = () => {
           </div>
           <div className="lg:col-span-2">
             <label className="banking-label">
-              Diện tích (m²) <span className="text-[#9D1D26]">*</span>
+              Diện tích (m²) <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="number"
@@ -432,7 +432,7 @@ export const MarketSurveyModule: React.FC = () => {
           </div>
           <div className="lg:col-span-3">
             <label className="banking-label">
-              Giá rao bán (VNĐ) <span className="text-[#9D1D26]">*</span>
+              Giá rao bán (VNĐ) <span className="text-[#09a463]">*</span>
             </label>
             <input
               type="number"
@@ -446,7 +446,7 @@ export const MarketSurveyModule: React.FC = () => {
           </div>
           <div className="lg:col-span-2">
             <label className="banking-label">Đơn giá/m² tự tính</label>
-            <div className="flex min-h-[40px] items-center rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-2 text-[13px] font-mono font-bold text-[#9D1D26] tabular-nums">
+            <div className="flex min-h-[40px] items-center rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-2 text-[13px] font-mono font-bold text-[#09a463] tabular-nums">
               {previewUnitPrice !== null ? formatCurrencyVnd(previewUnitPrice) : 'Chưa đủ dữ liệu'}
             </div>
           </div>
@@ -476,7 +476,7 @@ export const MarketSurveyModule: React.FC = () => {
         </div>
 
         {formError && (
-          <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3.5 py-2.5 text-[13px] text-[#641016]">
+          <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[13px] text-[#05633B]">
             {formError}
           </div>
         )}
@@ -499,7 +499,7 @@ export const MarketSurveyModule: React.FC = () => {
       <div className="banking-card overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-[#E2E5E9] bg-[#F8F9FA] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2429]">
-            <Filter className="h-4 w-4 text-[#9D1D26]" />
+            <Filter className="h-4 w-4 text-[#09a463]" />
             <span>Danh sách tin rao khảo sát ({filteredListings.length})</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -551,7 +551,7 @@ export const MarketSurveyModule: React.FC = () => {
                   return (
                     <tr
                       key={item.id}
-                      className={`align-top ${item.isDuplicate ? 'bg-[#FDF2F3]/50' : 'hover:bg-[#F9FAFB]'}`}
+                      className={`align-top ${item.isDuplicate ? 'bg-[#ECFDF5]/50' : 'hover:bg-[#F9FAFB]'}`}
                     >
                       <td className="px-4 py-3.5 max-w-xs">
                         <div className="font-semibold text-[#1F2429]">{item.address}</div>
@@ -572,13 +572,13 @@ export const MarketSurveyModule: React.FC = () => {
                               href={safeHref}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline"
+                              className="inline-flex items-center gap-1 font-medium text-[#09a463] hover:underline"
                             >
                               Mở tin gốc <ExternalLink className="h-3 w-3" />
                             </a>
                           )}
                           {item.isDuplicate && (
-                            <span className="font-semibold text-[#9D1D26]">· Nghi trùng lặp</span>
+                            <span className="font-semibold text-[#09a463]">· Nghi trùng lặp</span>
                           )}
                         </div>
                       </td>
@@ -627,7 +627,7 @@ export const MarketSurveyModule: React.FC = () => {
                             className={`inline-flex min-h-[34px] items-center gap-1 rounded-md px-3 py-1.5 text-[13px] font-semibold cursor-pointer ${
                               isAttached
                                 ? 'bg-[#ECF7F2] text-[#0B5D3F] border border-[#B8DEC9]'
-                                : 'bg-[#FDF2F3] text-[#9D1D26] border border-[#E8B8BC] hover:bg-[#F9E3E5]'
+                                : 'bg-[#ECFDF5] text-[#09a463] border border-[#A7F3D0] hover:bg-[#D1FAE5]'
                             }`}
                           >
                             {isAttached ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
@@ -637,7 +637,7 @@ export const MarketSurveyModule: React.FC = () => {
                             type="button"
                             onClick={() => removeMarketListing(item.id)}
                             aria-label="Xóa tin rao"
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#FDF2F3] hover:text-[#9D1D26] cursor-pointer"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#ECFDF5] hover:text-[#09a463] cursor-pointer"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>

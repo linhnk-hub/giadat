@@ -412,7 +412,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
             { lat: parsedStartLat, lng: parsedStartLng },
             { lat: parsedEndLat, lng: parsedEndLng },
           ],
-          color: '#9D1D26',
+          color: '#09a463',
           width: 6,
           dashed: !slicedPoly,
           opacity: 0.95,
@@ -430,7 +430,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
           { lat: parsedStartLat, lng: parsedStartLng },
           { lat: parsedEndLat, lng: parsedEndLng },
         ],
-        color: '#9D1D26',
+        color: '#09a463',
         width: 5,
         dashed: true,
         opacity: 0.9,
@@ -560,12 +560,12 @@ export const RoadSegmentAdminPanel: React.FC = () => {
             onClick={() => setFilterTab('needs_data')}
             className={`rounded-md border p-3 text-left cursor-pointer transition-colors ${
               filterTab === 'needs_data'
-                ? 'border-[#9D1D26] bg-[#FDF2F3]'
+                ? 'border-[#09a463] bg-[#ECFDF5]'
                 : 'border-[#E2E5E9] bg-white hover:bg-[#F8F9FA]'
             }`}
           >
-            <div className="text-[#9D1D26] font-medium">Cần bổ sung dữ liệu</div>
-            <div className="mt-1 font-mono text-base font-bold text-[#9D1D26]">
+            <div className="text-[#09a463] font-medium">Cần bổ sung dữ liệu</div>
+            <div className="mt-1 font-mono text-base font-bold text-[#09a463]">
               {counts.needsData}
             </div>
           </button>
@@ -600,7 +600,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                     type="button"
                     onClick={() => handleSelectSegment(seg)}
                     className={`w-full text-left p-3 transition-colors cursor-pointer space-y-1 ${
-                      isSelected ? 'bg-[#FDF2F3]' : 'hover:bg-[#F8F9FA]'
+                      isSelected ? 'bg-[#ECFDF5]' : 'hover:bg-[#F8F9FA]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -617,7 +617,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                           Chưa xác minh
                         </span>
                       ) : (
-                        <span className="shrink-0 rounded bg-[#FEE2E2] px-1.5 py-0.5 text-[10px] font-semibold text-[#9D1D26]">
+                        <span className="shrink-0 rounded bg-[#DCFCE7] px-1.5 py-0.5 text-[10px] font-semibold text-[#09a463]">
                           Cần bổ sung
                         </span>
                       )}
@@ -690,8 +690,8 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                 </div>
 
                 {selectedSegment.status === 'needs_data' && selectedSegment.needsDataReason && (
-                  <div className="rounded border border-[#E8B8BC] bg-[#FDF2F3] px-3 py-2 text-xs text-[#641016] flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#9D1D26]" />
+                  <div className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs text-[#05633B] flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
                     <span>
                       <strong>Thuộc danh sách "Cần bổ sung dữ liệu":</strong>{' '}
                       {selectedSegment.needsDataReason} Hệ thống không tự động kết luận giá cho các dòng này trừ khi Quản trị viên xác minh rõ phạm vi.
@@ -869,7 +869,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                       panelFeedback.type === 'success'
                         ? 'border-[#D4E4DC] bg-[#F2F8F5] text-[#0B5D3F]'
                         : panelFeedback.type === 'error'
-                        ? 'border-[#E8B8BC] bg-[#FDF2F3] text-[#641016]'
+                        ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#05633B]'
                         : 'border-[#E5D3A8] bg-[#FFFBEB] text-[#784A0A]'
                     }`}
                   >
@@ -898,7 +898,7 @@ export const RoadSegmentAdminPanel: React.FC = () => {
                       type="button"
                       disabled={savingAnchor}
                       onClick={() => void handleRemoveVerifiedAnchor()}
-                      className="inline-flex items-center gap-1 rounded border border-[#E8B8BC] bg-white px-3 py-2 text-xs font-medium text-[#9D1D26] hover:bg-[#FDF2F3] cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-white px-3 py-2 text-xs font-medium text-[#09a463] hover:bg-[#ECFDF5] cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       Hủy xác minh đoạn này

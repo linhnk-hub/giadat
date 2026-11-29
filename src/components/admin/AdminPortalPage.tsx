@@ -5,8 +5,8 @@ import {
   Database,
   LogOut,
   RefreshCw,
-  ShieldCheck,
 } from 'lucide-react';
+import logoGiadat from '../../assets/logo_giadat.png';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { DataManagementModule } from '../modules/DataManagementModule';
 import { formatDateTimeVi } from '../../utils/formatters';
@@ -39,19 +39,17 @@ export const AdminPortalPage: React.FC = () => {
     <div className="min-h-screen bg-[#F6F7F8] text-[#1F2429]">
       {/* Institutional Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-[#E2E5E9] bg-white">
-        <div className="h-[3px] w-full bg-[#9D1D26]" aria-hidden="true" />
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
+        <div className="h-[3px] w-full bg-[#09a463]" aria-hidden="true" />
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#9D1D26] text-white">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold tracking-tight text-[#1F2429] truncate">
-                TRA CỨU GIÁ ĐẤT KHÁNH HÒA
-              </div>
-              <div className="text-xs text-[#6B7280]">
-                Khu vực Quản trị (Admin Portal) · Cloud Firestore ({firestoreDatabaseId})
-              </div>
+            <img
+              src={logoGiadat}
+              alt="TRA CỨU GIÁ ĐẤT KHÁNH HÒA"
+              className="block h-[38px] sm:h-[43px] w-auto shrink-0 object-contain select-none"
+            />
+            <div className="hidden sm:block h-6 w-px bg-[#E2E5E9] shrink-0" aria-hidden="true" />
+            <div className="text-xs text-[#6B7280] truncate">
+              Khu vực Quản trị (Admin Portal) · Cloud Firestore ({firestoreDatabaseId})
             </div>
           </div>
 

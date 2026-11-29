@@ -987,7 +987,7 @@ export const QuickLookupModule: React.FC = () => {
       {/* Firestore Connection Loading / Error / Empty Banner */}
       {serverDatasetStatus === 'loading' && (
         <div className="banking-card px-4 py-3 flex items-center gap-2.5 text-sm text-[#4B5563]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#9D1D26] shrink-0" />
+          <Loader2 className="h-4 w-4 animate-spin text-[#09a463] shrink-0" />
           <span>Đang tải dữ liệu giá đất chính thức từ Cloud Firestore...</span>
         </div>
       )}
@@ -995,10 +995,10 @@ export const QuickLookupModule: React.FC = () => {
       {serverDatasetStatus === 'offline' && (
         <div
           role="alert"
-          className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-4 py-3.5 text-sm text-[#641016] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3.5 text-sm text-[#05633B] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
         >
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 text-[#9D1D26] shrink-0 mt-0.5" />
+            <AlertCircle className="h-4 w-4 text-[#09a463] shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <div className="font-semibold">Không thể tải dữ liệu từ Cloud Firestore</div>
               <div className="text-[13px] leading-relaxed">
@@ -1031,7 +1031,7 @@ export const QuickLookupModule: React.FC = () => {
       <section className="banking-card overflow-visible">
         <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#E2E5E9] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#FDF2F3] border border-[#E8B8BC] text-[#9D1D26]">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#ECFDF5] border border-[#A7F3D0] text-[#09a463]">
               <Camera className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -1048,7 +1048,7 @@ export const QuickLookupModule: React.FC = () => {
             <button
               type="button"
               onClick={handleResetLookup}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#9D1D26] px-2.5 py-2 rounded-md border border-[#E2E5E9] bg-white cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#09a463] px-2.5 py-2 rounded-md border border-[#E2E5E9] bg-white cursor-pointer shrink-0"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Làm mới
@@ -1126,7 +1126,7 @@ export const QuickLookupModule: React.FC = () => {
                           href={buildGoogleMapsUrl(photo.latitude, photo.longitude)!}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-[#09a463] hover:underline"
                         >
                           Mở Google Maps
                           <ExternalLink className="h-3 w-3" />
@@ -1144,7 +1144,7 @@ export const QuickLookupModule: React.FC = () => {
                 {ocrRunning && (
                   <div className="rounded border border-[#E2E5E9] bg-white px-3 py-2 space-y-1.5">
                     <div className="flex items-center gap-2 text-xs text-[#374151]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#9D1D26] shrink-0" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#09a463] shrink-0" />
                       <span>
                         {ocrProgress?.stage || 'Đang nhận diện chữ trên ảnh...'}
                         {ocrProgress && ocrProgress.progress > 0 ? ` (${ocrProgress.progress}%)` : ''}
@@ -1152,7 +1152,7 @@ export const QuickLookupModule: React.FC = () => {
                     </div>
                     <div className="h-1.5 w-full rounded bg-[#E5E7EB] overflow-hidden">
                       <div
-                        className="h-full bg-[#9D1D26] transition-all duration-200"
+                        className="h-full bg-[#09a463] transition-all duration-200"
                         style={{ width: `${Math.max(8, ocrProgress?.progress || 10)}%` }}
                       />
                     </div>
@@ -1181,7 +1181,7 @@ export const QuickLookupModule: React.FC = () => {
                             href={buildGoogleMapsUrl(ocrResult.latitude, ocrResult.longitude)!}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline"
+                            className="inline-flex items-center gap-1 font-medium text-[#09a463] hover:underline"
                           >
                             Mở Google Maps
                             <ExternalLink className="h-3 w-3" />
@@ -1346,7 +1346,7 @@ export const QuickLookupModule: React.FC = () => {
                     <div
                       className={`rounded border px-3 py-2 text-xs flex flex-col gap-1.5 ${
                         exifOcrComparison.status === 'conflict'
-                          ? 'border-[#E8B8BC] bg-[#FDF2F3] text-[#641016]'
+                          ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#05633B]'
                           : exifOcrComparison.status === 'minor_drift'
                           ? 'border-[#E5D3A8] bg-[#FFFBEB] text-[#784A0A]'
                           : 'border-[#D4E4DC] bg-[#F2F8F5] text-[#174632]'
@@ -1359,7 +1359,7 @@ export const QuickLookupModule: React.FC = () => {
                           <AlertTriangle
                             className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
                               exifOcrComparison.status === 'conflict'
-                                ? 'text-[#9D1D26]'
+                                ? 'text-[#09a463]'
                                 : 'text-[#B45309]'
                             }`}
                           />
@@ -1458,8 +1458,8 @@ export const QuickLookupModule: React.FC = () => {
           )}
 
           {coordValidation.status === 'outside_khanh_hoa' && (
-            <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3.5 py-2.5 text-[13px] text-[#641016] flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#9D1D26]" />
+            <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[13px] text-[#05633B] flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
               <span>{coordValidation.message}</span>
             </div>
           )}
@@ -1637,7 +1637,7 @@ export const QuickLookupModule: React.FC = () => {
       )}
 
       {targetedQueryError && (
-        <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-4 py-3 text-[13px] text-[#641016]">
+        <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 text-[13px] text-[#05633B]">
           {targetedQueryError}
         </div>
       )}
@@ -1716,7 +1716,7 @@ export const QuickLookupModule: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             {/* Summary 1: State Price */}
             <div className="banking-card p-4">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#9D1D26]">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#09a463]">
                 <span className="inline-flex items-center gap-1.5">
                   <Landmark className="h-3.5 w-3.5" />
                   1. GIÁ ĐẤT NHÀ NƯỚC
@@ -1817,7 +1817,7 @@ export const QuickLookupModule: React.FC = () => {
           <section className="banking-card overflow-hidden">
             <div className="px-4 py-3.5 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
               <div className="flex items-center gap-2">
-                <Landmark className="h-4 w-4 text-[#9D1D26]" />
+                <Landmark className="h-4 w-4 text-[#09a463]" />
                 <h3 className="text-[15px] font-semibold text-[#1F2429]">
                   Bảng giá đất Nhà nước
                 </h3>
@@ -1848,7 +1848,7 @@ export const QuickLookupModule: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setExpandStateNearby((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#9D1D26] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#09a463] hover:underline cursor-pointer"
                   >
                     {expandStateNearby ? (
                       <ChevronUp className="h-4 w-4" />
@@ -2047,7 +2047,7 @@ const StatePriceRow: React.FC<{ item: MatchedLookupItem<StateLandPriceRecord> }>
         )}
       </div>
       <div className="sm:text-right shrink-0">
-        <div className="banking-figure text-base font-bold text-[#9D1D26]">
+        <div className="banking-figure text-base font-bold text-[#09a463]">
           {formatCurrencyVnd(record.unitPrice)}
         </div>
         <div className="text-[11px] text-[#6B7280]">{record.unit || 'đ/m²'}</div>
@@ -2104,7 +2104,7 @@ const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ i
               href={safeUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-0.5 text-xs font-medium text-[#9D1D26] hover:underline whitespace-nowrap"
+              className="inline-flex items-center gap-0.5 text-xs font-medium text-[#09a463] hover:underline whitespace-nowrap"
             >
               (Nguồn)
               <ExternalLink className="h-3 w-3" />

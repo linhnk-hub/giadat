@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Landmark } from 'lucide-react';
+import logoGiadat from '../assets/logo_giadat.png';
 import { navigateToPath } from '../utils/navigation';
 
 /**
@@ -22,15 +22,15 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F7F8] text-[#1F2429]">
       <header className="sticky top-0 z-30 border-b border-[#E2E5E9] bg-white">
-        <div className="h-[3px] w-full bg-[#9D1D26]" aria-hidden="true" />
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#9D1D26] text-white">
-              <Landmark className="h-4 w-4" />
-            </div>
-            <h1 className="text-[14px] sm:text-[15px] font-bold tracking-tight text-[#1F2429] truncate">
-              TRA CỨU GIÁ ĐẤT KHÁNH HÒA
-            </h1>
+        <div className="h-[3px] w-full bg-[#09a463]" aria-hidden="true" />
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+          <div className="flex items-center min-w-0">
+            <img
+              src={logoGiadat}
+              alt="TRA CỨU GIÁ ĐẤT KHÁNH HÒA"
+              className="block h-[43px] sm:h-[48px] w-auto max-w-full object-contain select-none"
+            />
+            <h1 className="sr-only">TRA CỨU GIÁ ĐẤT KHÁNH HÒA</h1>
           </div>
         </div>
       </header>
@@ -42,8 +42,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </main>
 
       <footer className="border-t border-[#E2E5E9] bg-white">
-        <div className="mx-auto max-w-5xl px-4 py-3 sm:px-6 text-[11px] leading-relaxed text-[#6B7280] flex items-center justify-center sm:justify-start">
-          <span>© 2026</span>
+        <div className="mx-auto max-w-5xl px-4 py-3 sm:px-6 text-[11px] leading-relaxed text-[#6B7280] flex items-center justify-center text-center">
+          <span>© 2026 giadat.online</span>
         </div>
       </footer>
     </div>

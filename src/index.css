@@ -5,17 +5,17 @@
   --font-sans: "Roboto", Arial, sans-serif;
   --font-mono: "Roboto Mono", "Roboto", Arial, monospace;
 
-  /* Agribank-inspired Institutional Banking Palette */
-  --color-brand-red: #9D1D26;
-  --color-brand-red-dark: #7F151D;
-  --color-brand-red-deeper: #641016;
-  --color-brand-red-soft: #FDF2F3;
-  --color-brand-red-border: #E8B8BC;
+  /* Primary Brand Palette (#09a463) */
+  --color-brand-red: #09a463;
+  --color-brand-red-dark: #078751;
+  --color-brand-red-deeper: #05633B;
+  --color-brand-red-soft: #ECFDF5;
+  --color-brand-red-border: #A7F3D0;
 
-  --color-brand-green: #0B5D3F;
-  --color-brand-green-dark: #084730;
-  --color-brand-green-soft: #ECF7F2;
-  --color-brand-green-border: #B8DEC9;
+  --color-brand-green: #09a463;
+  --color-brand-green-dark: #078751;
+  --color-brand-green-soft: #ECFDF5;
+  --color-brand-green-border: #A7F3D0;
 
   --color-banking-canvas: #F6F7F8;
   --color-banking-surface: #FFFFFF;

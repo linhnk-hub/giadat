@@ -316,8 +316,8 @@ export const OsmInteractiveMap: React.FC<OsmInteractiveMapProps> = ({
             if (m.variant === 'parcel') {
               return (
                 <g key={m.id} transform={`translate(${s.x}, ${s.y})`}>
-                  <circle r={14} fill="#9D1D26" opacity={0.18} />
-                  <circle r={7} fill="#9D1D26" stroke="#FFFFFF" strokeWidth={2.5} />
+                  <circle r={14} fill="#09a463" opacity={0.18} />
+                  <circle r={7} fill="#09a463" stroke="#FFFFFF" strokeWidth={2.5} />
                   <rect
                     x={11}
                     y={-12}
@@ -392,7 +392,7 @@ export const OsmInteractiveMap: React.FC<OsmInteractiveMapProps> = ({
             type="button"
             onClick={() => setViewCenter({ lat: centerLat, lng: centerLng })}
             title="Về lại tâm tọa độ"
-            className="flex h-8 w-8 items-center justify-center rounded border border-[#CBD2D9] bg-white/95 text-[#9D1D26] shadow-sm hover:bg-[#FDF2F3] cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded border border-[#CBD2D9] bg-white/95 text-[#09a463] shadow-sm hover:bg-[#ECFDF5] cursor-pointer"
           >
             <Crosshair className="h-4 w-4" />
           </button>
@@ -420,7 +420,7 @@ export const OsmInteractiveMap: React.FC<OsmInteractiveMapProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#4B5563]">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#9D1D26]" />
+            <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#09a463]" />
             Điểm GPS lô đất
           </span>
           <span className="inline-flex items-center gap-1">
@@ -437,7 +437,7 @@ export const OsmInteractiveMap: React.FC<OsmInteractiveMapProps> = ({
             href={gMapsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-semibold text-[#9D1D26] hover:underline"
+            className="inline-flex items-center gap-1 font-semibold text-[#09a463] hover:underline"
           >
             Mở điểm trên Google Maps
             <ExternalLink className="h-3 w-3" />

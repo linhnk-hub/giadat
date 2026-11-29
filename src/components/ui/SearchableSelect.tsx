@@ -142,12 +142,12 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
         onClick={() => handleSelect(opt)}
         className={`w-full px-3 py-2.5 text-left text-[13px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
           selected
-            ? 'bg-[#FDF2F3] text-[#9D1D26] font-semibold'
+            ? 'bg-[#ECFDF5] text-[#09a463] font-semibold'
             : 'text-[#1F2429] hover:bg-[#F6F7F8]'
         }`}
       >
         <span className="truncate">{opt}</span>
-        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[#9D1D26]" />}
+        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[#09a463]" />}
       </button>
     );
   };

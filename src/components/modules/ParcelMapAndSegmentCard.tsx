@@ -126,7 +126,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
       lines.push({
         id: `seg_${cand.segment.anchorHash}`,
         points: cand.segmentPolyline,
-        color: '#9D1D26',
+        color: '#09a463',
         width: 6,
         dashed: cand.geometrySource === 'verified_anchor_line',
         opacity: 0.92,
@@ -134,7 +134,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
       lines.push({
         id: `perp_seg_${cand.segment.anchorHash}`,
         points: [{ lat: latitude, lng: longitude }, cand.projectedPoint],
-        color: '#9D1D26',
+        color: '#09a463',
         width: 2.5,
         dashed: true,
         opacity: 0.9,
@@ -205,13 +205,13 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
       <section className="banking-card overflow-hidden">
         <div className="px-4 py-3 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
           <div className="flex items-center gap-2">
-            <Compass className="h-4 w-4 text-[#9D1D26] shrink-0" />
+            <Compass className="h-4 w-4 text-[#09a463] shrink-0" />
             <h3 className="text-[14px] font-bold uppercase tracking-wide text-[#1F2429]">
               Vị trí lô đất trên bản đồ
             </h3>
           </div>
           <span className="inline-flex items-center gap-1 rounded border border-[#E2E5E9] bg-[#F8F9FA] px-2 py-0.5 text-[11px] font-medium text-[#374151]">
-            <MapPin className="h-3 w-3 text-[#9D1D26]" />
+            <MapPin className="h-3 w-3 text-[#09a463]" />
             {getCoordSourceLabel(coordSource)}
           </span>
         </div>
@@ -266,7 +266,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                         ? 'bg-[#E8F5EE] text-[#0B5D3F]'
                         : proximityClass === 'near_road'
                         ? 'bg-[#FEF3C7] text-[#92400E]'
-                        : 'bg-[#FEE2E2] text-[#9D1D26]'
+                        : 'bg-[#DCFCE7] text-[#09a463]'
                     }`}
                   >
                     {proximityLabel}
@@ -422,8 +422,8 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               {!activeDisplayCandidate &&
                 segmentMatch.status !== 'ambiguous_multiple_segments' && (
                   <div className="space-y-3">
-                    <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3.5 py-3 text-xs text-[#641016] flex items-start gap-2.5">
-                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#9D1D26]" />
+                    <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#05633B] flex items-start gap-2.5">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
                       <div className="space-y-1">
                         <div className="font-bold text-[13px]">
                           {UNMATCHED_SEGMENT_MESSAGE}
@@ -541,7 +541,7 @@ const VerifiedSegmentDetails: React.FC<{
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* State Price rows on this segment */}
         <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
-          <div className="px-3 py-2 bg-[#FDF2F3] border-b border-[#E8B8BC] text-xs font-semibold text-[#9D1D26] flex items-center justify-between">
+          <div className="px-3 py-2 bg-[#ECFDF5] border-b border-[#A7F3D0] text-xs font-semibold text-[#09a463] flex items-center justify-between">
             <span>Bảng giá Nhà nước ({candidate.matchedStateRecords.length} dòng)</span>
             <span className="text-[10px] font-normal">Độc lập theo vị trí</span>
           </div>
@@ -555,11 +555,11 @@ const VerifiedSegmentDetails: React.FC<{
                 <div key={r.id} className="p-2.5 flex items-start justify-between gap-2 text-xs">
                   <div className="min-w-0">
                     <div className="font-semibold text-[#1F2429]">
-                      {r.landType} · <span className="text-[#9D1D26]">{r.position}</span>
+                      {r.landType} · <span className="text-[#09a463]">{r.position}</span>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className="font-mono font-bold text-[#9D1D26]">
+                    <div className="font-mono font-bold text-[#09a463]">
                       {formatCurrencyVnd(r.unitPrice)}
                     </div>
                     <div className="text-[10px] text-[#6B7280]">{r.unit || 'đ/m²'}</div>

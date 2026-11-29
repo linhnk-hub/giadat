@@ -30,9 +30,9 @@ const ALERT_STYLES: Record<
     titleColor: 'text-[#6E4200]',
   },
   error: {
-    box: 'border-[#E8B8BC] bg-[#FDF2F3] text-[#641016]',
-    iconColor: 'text-[#9D1D26]',
-    titleColor: 'text-[#7F151D]',
+    box: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#05633B]',
+    iconColor: 'text-[#09a463]',
+    titleColor: 'text-[#078751]',
   },
   neutral: {
     box: 'border-[#E2E5E9] bg-[#F9FAFB] text-[#4B5563]',

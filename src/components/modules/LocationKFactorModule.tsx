@@ -236,7 +236,7 @@ export const LocationKFactorModule: React.FC = () => {
               Module 7 · Phân tích vị trí thửa đất & Hệ số điều chỉnh K
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#4B5563]">
-              Hệ thống chỉ tính hệ số K khi đã có đầy đủ: <strong className="text-[#1F2429]">giá trị, công thức, điều kiện áp dụng, nguồn tài liệu, trang tham chiếu, dữ liệu đầu vào</strong> và được <strong className="text-[#1F2429]">cán bộ xác minh</strong>. Khi thiếu bất kỳ căn cứ nào, hệ thống bắt buộc hiển thị <strong className="text-[#9D1D26]">“CHƯA ĐỦ CƠ SỞ TÍNH TOÁN”</strong>.
+              Hệ thống chỉ tính hệ số K khi đã có đầy đủ: <strong className="text-[#1F2429]">giá trị, công thức, điều kiện áp dụng, nguồn tài liệu, trang tham chiếu, dữ liệu đầu vào</strong> và được <strong className="text-[#1F2429]">cán bộ xác minh</strong>. Khi thiếu bất kỳ căn cứ nào, hệ thống bắt buộc hiển thị <strong className="text-[#09a463]">“CHƯA ĐỦ CƠ SỞ TÍNH TOÁN”</strong>.
             </p>
           </div>
           <button
@@ -323,7 +323,7 @@ export const LocationKFactorModule: React.FC = () => {
             onChange={(e) =>
               updateLocationAnalysis({ otherDocumentedFactors: e.target.value })
             }
-            className="w-full rounded-md border border-[#CBD2D9] bg-white px-3 py-2.5 text-sm text-[#1F2429] placeholder:text-[#6B7280] focus:border-[#9D1D26] focus:outline-none"
+            className="w-full rounded-md border border-[#CBD2D9] bg-white px-3 py-2.5 text-sm text-[#1F2429] placeholder:text-[#6B7280] focus:border-[#09a463] focus:outline-none"
           />
         </div>
 
@@ -335,7 +335,7 @@ export const LocationKFactorModule: React.FC = () => {
             onChange={(e) =>
               updateLocationAnalysis({ statePositionVerified: e.target.checked })
             }
-            className="h-4 w-4 rounded border-[#CBD2D9] accent-[#9D1D26]"
+            className="h-4 w-4 rounded border-[#CBD2D9] accent-[#09a463]"
           />
           <span>
             <strong>Cán bộ xác nhận</strong> phân loại vị trí đất trên đã đối chiếu đúng văn bản pháp lý và thực địa.
@@ -359,7 +359,7 @@ export const LocationKFactorModule: React.FC = () => {
             className={`rounded-md border px-4 py-2.5 text-right shrink-0 ${
               combinedKProduct !== null
                 ? 'border-[#B8DEC9] bg-[#ECF7F2]'
-                : 'border-[#E8B8BC] bg-[#FDF2F3]'
+                : 'border-[#A7F3D0] bg-[#ECFDF5]'
             }`}
           >
             <div className="text-xs text-[#4B5563]">Kết quả tổng hợp hệ số K đủ điều kiện</div>
@@ -368,7 +368,7 @@ export const LocationKFactorModule: React.FC = () => {
                 K tổng hợp = {formatNumberVi(combinedKProduct, 4)} ({verifiedKItems.length} hệ số đã xác minh)
               </div>
             ) : (
-              <div className="font-mono text-[13px] font-bold text-[#9D1D26] mt-0.5">
+              <div className="font-mono text-[13px] font-bold text-[#09a463] mt-0.5">
                 CHƯA ĐỦ CƠ SỞ TÍNH TOÁN
               </div>
             )}
@@ -397,7 +397,7 @@ export const LocationKFactorModule: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => navigateToPath('/admin')}
-                  className="inline-flex items-center gap-1.5 font-semibold text-[#9D1D26] hover:text-[#7F151D] hover:underline whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 font-semibold text-[#09a463] hover:text-[#078751] hover:underline whitespace-nowrap cursor-pointer"
                 >
                   <Database className="h-4 w-4" />
                   Cổng Quản trị (/admin)
@@ -429,12 +429,12 @@ export const LocationKFactorModule: React.FC = () => {
         </div>
 
         {attachError && (
-          <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-4 py-3 text-[13px] text-[#641016] flex items-center justify-between gap-2">
+          <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 text-[13px] text-[#05633B] flex items-center justify-between gap-2">
             <span>{attachError}</span>
             <button
               type="button"
               onClick={() => setAttachError(null)}
-              className="font-semibold text-[#9D1D26] underline shrink-0 cursor-pointer"
+              className="font-semibold text-[#09a463] underline shrink-0 cursor-pointer"
             >
               Đóng
             </button>
@@ -453,7 +453,7 @@ export const LocationKFactorModule: React.FC = () => {
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
               <div className="sm:col-span-2">
                 <label className="banking-label">
-                  Tên hệ số K <span className="text-[#9D1D26]">*</span>
+                  Tên hệ số K <span className="text-[#09a463]">*</span>
                 </label>
                 <input
                   type="text"
@@ -529,7 +529,7 @@ export const LocationKFactorModule: React.FC = () => {
                 />
               </div>
             </div>
-            {customError && <div className="text-[13px] font-medium text-[#9D1D26]">{customError}</div>}
+            {customError && <div className="text-[13px] font-medium text-[#09a463]">{customError}</div>}
             <div className="flex items-center gap-2">
               <button
                 type="submit"
@@ -544,8 +544,8 @@ export const LocationKFactorModule: React.FC = () => {
         {/* Applied K-Factor Items List */}
         {locationAnalysis.appliedKFactors.length === 0 ? (
           <div className="rounded-md border border-dashed border-[#CBD2D9] p-8 text-center">
-            <Scale className="mx-auto h-8 w-8 text-[#9D1D26]" />
-            <div className="mt-2.5 font-mono text-sm font-bold text-[#9D1D26]">
+            <Scale className="mx-auto h-8 w-8 text-[#09a463]" />
+            <div className="mt-2.5 font-mono text-sm font-bold text-[#09a463]">
               CHƯA ĐỦ CƠ SỞ TÍNH TOÁN
             </div>
             <p className="mt-1.5 text-[13px] text-[#4B5563] max-w-md mx-auto leading-relaxed">
@@ -566,7 +566,7 @@ export const LocationKFactorModule: React.FC = () => {
                 <div
                   key={item.id}
                   className={`rounded-md border p-4 space-y-3 ${
-                    isContaminatedInReal ? 'border-[#E8B8BC] bg-[#FDF2F3]/50' : 'border-[#E2E5E9] bg-white'
+                    isContaminatedInReal ? 'border-[#A7F3D0] bg-[#ECFDF5]/50' : 'border-[#E2E5E9] bg-white'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -574,7 +574,7 @@ export const LocationKFactorModule: React.FC = () => {
                       <div className="text-[15px] font-semibold text-[#1F2429]">
                         {item.factorName}
                         {isContaminatedInReal && (
-                          <span className="ml-2 font-mono text-xs font-bold text-[#9D1D26]">
+                          <span className="ml-2 font-mono text-xs font-bold text-[#09a463]">
                             [NHIỄM DỮ LIỆU DEMO – CẦN GỠ BỎ]
                           </span>
                         )}
@@ -592,7 +592,7 @@ export const LocationKFactorModule: React.FC = () => {
                             K = {formatNumberVi(item.value, 4)}
                           </div>
                         ) : (
-                          <div className="font-mono text-xs font-bold text-[#9D1D26]">
+                          <div className="font-mono text-xs font-bold text-[#09a463]">
                             CHƯA ĐỦ CƠ SỞ TÍNH TOÁN
                           </div>
                         )}
@@ -601,7 +601,7 @@ export const LocationKFactorModule: React.FC = () => {
                         type="button"
                         onClick={() => removeAppliedKFactor(item.id)}
                         aria-label="Xóa hệ số K"
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#FDF2F3] hover:text-[#9D1D26] cursor-pointer"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#ECFDF5] hover:text-[#09a463] cursor-pointer"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -624,8 +624,8 @@ export const LocationKFactorModule: React.FC = () => {
                   </div>
 
                   {!item.hasSufficientBasis && item.missingBasisReasons.length > 0 && (
-                    <div className="rounded-md bg-[#FDF2F3] border border-[#E8B8BC] px-3.5 py-2.5 text-[13px] text-[#641016] flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#9D1D26]" />
+                    <div className="rounded-md bg-[#ECFDF5] border border-[#A7F3D0] px-3.5 py-2.5 text-[13px] text-[#05633B] flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
                       <div>
                         <strong>Thiếu cơ sở tính toán:</strong> {item.missingBasisReasons.join('; ')}.
                       </div>
@@ -643,7 +643,7 @@ export const LocationKFactorModule: React.FC = () => {
                             verificationStatus: e.target.checked ? 'da_xac_minh' : 'chua_xac_minh',
                           })
                         }
-                        className="h-4 w-4 rounded border-[#CBD2D9] accent-[#9D1D26]"
+                        className="h-4 w-4 rounded border-[#CBD2D9] accent-[#09a463]"
                       />
                       <span>
                         Cán bộ xác minh dữ liệu đầu vào và điều kiện áp dụng hệ số K này

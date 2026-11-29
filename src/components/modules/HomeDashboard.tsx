@@ -142,7 +142,7 @@ export const HomeDashboard: React.FC = () => {
       <section className="banking-card p-6 sm:p-7">
         <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
           <div className="max-w-2xl">
-            <div className="text-xs sm:text-[13px] font-medium text-[#9D1D26]">
+            <div className="text-xs sm:text-[13px] font-medium text-[#09a463]">
               Hệ thống nghiệp vụ hỗ trợ thẩm định tài sản bảo đảm · Tỉnh Khánh Hòa
             </div>
             <h2 className="mt-1.5 banking-page-title">
@@ -167,7 +167,7 @@ export const HomeDashboard: React.FC = () => {
               onClick={() => setActiveModule('parcel')}
               className="banking-btn-secondary"
             >
-              <MapPin className="h-4 w-4 text-[#9D1D26]" />
+              <MapPin className="h-4 w-4 text-[#09a463]" />
               <span>Nhập hồ sơ thửa đất</span>
             </button>
           </div>
@@ -290,7 +290,7 @@ export const HomeDashboard: React.FC = () => {
                           navigateToPath('/admin');
                         }
                       }}
-                      className="text-[13px] font-semibold text-[#9D1D26] hover:text-[#7F151D] hover:underline whitespace-nowrap cursor-pointer"
+                      className="text-[13px] font-semibold text-[#09a463] hover:text-[#078751] hover:underline whitespace-nowrap cursor-pointer"
                     >
                       {row.ready ? 'Mở tra cứu' : 'Quản trị (/admin)'}
                     </button>
@@ -314,7 +314,7 @@ export const HomeDashboard: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveModule('ecovis')}
-            className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#9D1D26] hover:text-[#7F151D] hover:underline cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#09a463] hover:text-[#078751] hover:underline cursor-pointer"
           >
             <Building2 className="h-4 w-4" />
             Tra cứu nhanh ECOVIS
@@ -331,7 +331,7 @@ export const HomeDashboard: React.FC = () => {
               >
                 <div>
                   <div className="flex items-center justify-between text-xs text-[#6B7280]">
-                    <span className="font-mono font-semibold text-[#9D1D26]">Mục {item.step}</span>
+                    <span className="font-mono font-semibold text-[#09a463]">Mục {item.step}</span>
                     <Icon className="h-4 w-4 text-[#6B7280]" />
                   </div>
                   <h4 className="mt-3 text-base font-semibold text-[#1F2429] leading-snug">
@@ -346,7 +346,7 @@ export const HomeDashboard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setActiveModule(item.id)}
-                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#9D1D26] hover:text-[#7F151D] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#09a463] hover:text-[#078751] cursor-pointer"
                   >
                     <span>{item.actionLabel}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -361,7 +361,7 @@ export const HomeDashboard: React.FC = () => {
       {/* Governance & Compliance Reminder */}
       <section className="banking-card p-5 sm:p-6">
         <div className="flex items-start gap-3">
-          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#9D1D26]" />
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#09a463]" />
           <div className="space-y-1.5 text-[13px] sm:text-sm leading-relaxed text-[#4B5563]">
             <div className="text-[15px] font-semibold text-[#1F2429]">
               Nguyên tắc kiểm soát dữ liệu và giới hạn trách nhiệm nghiệp vụ

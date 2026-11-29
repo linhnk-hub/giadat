@@ -301,7 +301,7 @@ export const PhotoGpsModule: React.FC = () => {
       {/* Empty State */}
       {activeDossier.photos.length === 0 ? (
         <div className="rounded-lg border border-dashed border-[#CBD2D9] bg-white px-6 py-12 text-center">
-          <Camera className="mx-auto h-9 w-9 text-[#9D1D26]" />
+          <Camera className="mx-auto h-9 w-9 text-[#09a463]" />
           <h3 className="mt-3 text-base font-semibold text-[#1F2429]">
             Chưa có ảnh khảo sát thực địa cho hồ sơ {activeDossier.parcel.dossierCode}
           </h3>
@@ -323,10 +323,10 @@ export const PhotoGpsModule: React.FC = () => {
             const dispersion = detectMultiPhotoDispersion(activeDossier.photos);
             if (!dispersion.hasConflict || !dispersion.message) return null;
             return (
-              <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-4 py-3 text-[13px] text-[#641016] flex items-start gap-2.5">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-[#9D1D26] mt-0.5" />
+              <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 text-[13px] text-[#05633B] flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#09a463] mt-0.5" />
                 <span>
-                  <strong className="text-[#7F151D]">Cảnh báo sai lệch giữa nhiều ảnh thực địa:</strong> {dispersion.message}
+                  <strong className="text-[#078751]">Cảnh báo sai lệch giữa nhiều ảnh thực địa:</strong> {dispersion.message}
                 </span>
               </div>
             );
@@ -406,7 +406,7 @@ export const PhotoGpsModule: React.FC = () => {
                             href={mapsUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3 py-1.5 text-[13px] font-semibold text-[#9D1D26] hover:bg-[#F9E3E5] whitespace-nowrap"
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-[13px] font-semibold text-[#09a463] hover:bg-[#D1FAE5] whitespace-nowrap"
                           >
                             <MapPin className="h-3.5 w-3.5" />
                             Mở Google Maps
@@ -420,9 +420,9 @@ export const PhotoGpsModule: React.FC = () => {
                           className="banking-btn-secondary !min-h-[36px] !px-3 !py-1.5 !text-[13px] whitespace-nowrap"
                         >
                           {isOcrRunning ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#9D1D26]" />
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#09a463]" />
                           ) : (
-                            <ScanText className="h-3.5 w-3.5 text-[#9D1D26]" />
+                            <ScanText className="h-3.5 w-3.5 text-[#09a463]" />
                           )}
                           Đọc tọa độ in trên ảnh (AI OCR)
                         </button>
@@ -430,7 +430,7 @@ export const PhotoGpsModule: React.FC = () => {
                           type="button"
                           onClick={() => removeFieldPhoto(photo.id)}
                           aria-label="Xóa ảnh"
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E5E9] text-[#6B7280] hover:border-[#E8B8BC] hover:bg-[#FDF2F3] hover:text-[#9D1D26] cursor-pointer"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E5E9] text-[#6B7280] hover:border-[#A7F3D0] hover:bg-[#ECFDF5] hover:text-[#09a463] cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -438,7 +438,7 @@ export const PhotoGpsModule: React.FC = () => {
                     </div>
 
                     {ocrErr && (
-                      <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3.5 py-2.5 text-[13px] text-[#641016]">
+                      <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[13px] text-[#05633B]">
                         {ocrErr}
                       </div>
                     )}
@@ -447,7 +447,7 @@ export const PhotoGpsModule: React.FC = () => {
                       <div
                         className={`rounded-md border px-3.5 py-2.5 text-[13px] ${
                           conflictReport.status === 'conflict'
-                            ? 'border-[#E8B8BC] bg-[#FDF2F3] text-[#641016] font-medium'
+                            ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#05633B] font-medium'
                             : 'border-[#EAD196] bg-[#FEF7E6] text-[#6E4200]'
                         }`}
                       >
@@ -456,7 +456,7 @@ export const PhotoGpsModule: React.FC = () => {
                     )}
 
                     {boundsReport.status === 'outside_khanh_hoa' && (
-                      <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3.5 py-2.5 text-[13px] text-[#641016]">
+                      <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[13px] text-[#05633B]">
                         {boundsReport.message}
                       </div>
                     )}
@@ -479,7 +479,7 @@ export const PhotoGpsModule: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => useExifCoords(photo)}
-                              className="text-[#9D1D26] font-semibold hover:text-[#7F151D] hover:underline cursor-pointer"
+                              className="text-[#09a463] font-semibold hover:text-[#078751] hover:underline cursor-pointer"
                             >
                               Áp dụng tọa độ EXIF này
                             </button>
@@ -512,7 +512,7 @@ export const PhotoGpsModule: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => useOcrCoords(photo)}
-                                className="text-[#9D1D26] font-semibold hover:text-[#7F151D] hover:underline cursor-pointer"
+                                className="text-[#09a463] font-semibold hover:text-[#078751] hover:underline cursor-pointer"
                               >
                                 Áp dụng tọa độ OCR này
                               </button>
@@ -528,7 +528,7 @@ export const PhotoGpsModule: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => startManualEdit(photo)}
-                          className="text-[13px] font-semibold text-[#9D1D26] hover:text-[#7F151D] hover:underline cursor-pointer"
+                          className="text-[13px] font-semibold text-[#09a463] hover:text-[#078751] hover:underline cursor-pointer"
                         >
                           Chỉnh sửa / Nhập tọa độ thủ công và phân loại nguồn
                         </button>
@@ -627,7 +627,7 @@ export const PhotoGpsModule: React.FC = () => {
                                 officerConfirmedCoordinates: e.target.checked,
                               })
                             }
-                            className="h-4 w-4 rounded border-[#CBD2D9] accent-[#9D1D26]"
+                            className="h-4 w-4 rounded border-[#CBD2D9] accent-[#09a463]"
                           />
                           <span>Cán bộ xác nhận tọa độ GPS hợp lệ</span>
                         </label>
@@ -641,7 +641,7 @@ export const PhotoGpsModule: React.FC = () => {
                                 officerConfirmedAtParcel: e.target.checked,
                               })
                             }
-                            className="h-4 w-4 rounded border-[#CBD2D9] accent-[#9D1D26]"
+                            className="h-4 w-4 rounded border-[#CBD2D9] accent-[#09a463]"
                           />
                           <span>Cán bộ xác nhận ảnh chụp đúng tại thửa đất thẩm định</span>
                         </label>

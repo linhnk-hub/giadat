@@ -109,7 +109,7 @@ export const StatePriceModule: React.FC = () => {
               onClick={() => navigateToPath('/admin')}
               className="banking-btn-secondary whitespace-nowrap"
             >
-              <Database className="h-4 w-4 text-[#9D1D26]" />
+              <Database className="h-4 w-4 text-[#09a463]" />
               Cổng Quản trị (/admin)
             </button>
           </div>
@@ -200,12 +200,12 @@ export const StatePriceModule: React.FC = () => {
       </div>
 
       {attachError && (
-        <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-4 py-3 text-[13px] text-[#641016] flex items-center justify-between gap-2">
+        <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 text-[13px] text-[#05633B] flex items-center justify-between gap-2">
           <span>{attachError}</span>
           <button
             type="button"
             onClick={() => setAttachError(null)}
-            className="font-semibold text-[#9D1D26] underline shrink-0 cursor-pointer"
+            className="font-semibold text-[#09a463] underline shrink-0 cursor-pointer"
           >
             Đóng
           </button>
@@ -215,7 +215,7 @@ export const StatePriceModule: React.FC = () => {
       {/* Results Table or Empty State */}
       {activeStateRecords.length === 0 ? (
         <div className="rounded-lg border border-dashed border-[#CBD2D9] bg-white px-6 py-12 text-center">
-          <Landmark className="mx-auto h-9 w-9 text-[#9D1D26]" />
+          <Landmark className="mx-auto h-9 w-9 text-[#09a463]" />
           <h3 className="mt-3 text-base font-semibold text-[#1F2429]">
             Chưa có dữ liệu Bảng giá đất Nhà nước trong kho dữ liệu thật
           </h3>
@@ -327,7 +327,7 @@ export const StatePriceModule: React.FC = () => {
                                 const res = attachStateReference(rec);
                                 if (!res.ok) setAttachError(res.error || 'Không thể gắn bản ghi này.');
                               }}
-                              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3 py-1.5 text-[13px] font-semibold text-[#9D1D26] hover:bg-[#F9E3E5] cursor-pointer"
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-[13px] font-semibold text-[#09a463] hover:bg-[#D1FAE5] cursor-pointer"
                             >
                               <Plus className="h-3.5 w-3.5" />
                               Gắn hồ sơ
@@ -359,17 +359,17 @@ export const StatePriceModule: React.FC = () => {
               <div
                 key={ref.record.id}
                 className={`py-3.5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between ${
-                  isContaminated ? 'bg-[#FDF2F3] px-3 -mx-3 rounded-md' : ''
+                  isContaminated ? 'bg-[#ECFDF5] px-3 -mx-3 rounded-md' : ''
                 }`}
               >
                 <div className="text-[13px] space-y-0.5">
                   <div className="font-semibold text-[#1F2429]">
                     {ref.record.streetName} · {ref.record.position} ·{' '}
-                    <span className="font-mono font-bold text-[#9D1D26] tabular-nums">
+                    <span className="font-mono font-bold text-[#09a463] tabular-nums">
                       {formatCurrencyVnd(ref.record.unitPrice)}
                     </span>
                     {isContaminated && (
-                      <span className="ml-2 font-mono font-bold text-[#9D1D26]">
+                      <span className="ml-2 font-mono font-bold text-[#09a463]">
                         [NHIỄM DỮ LIỆU DEMO – CẦN GỠ BỎ]
                       </span>
                     )}
@@ -389,14 +389,14 @@ export const StatePriceModule: React.FC = () => {
                           officerConfirmedMatch: e.target.checked,
                         })
                       }
-                      className="h-4 w-4 rounded border-[#CBD2D9] accent-[#9D1D26]"
+                      className="h-4 w-4 rounded border-[#CBD2D9] accent-[#09a463]"
                     />
                     <span>Cán bộ xác nhận khớp tuyến/đoạn đường</span>
                   </label>
                   <button
                     type="button"
                     onClick={() => removeAttachedStateRef(ref.record.id)}
-                    className="inline-flex items-center gap-1 text-[#9D1D26] hover:text-[#7F151D] font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[#09a463] hover:text-[#078751] font-semibold cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Gỡ bỏ

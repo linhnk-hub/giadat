@@ -126,7 +126,7 @@ export const ReportModule: React.FC = () => {
       return <span className="text-[#0B5D3F] font-semibold">Dữ liệu thật</span>;
     }
     if (!activeDossier.isDemoDossier) {
-      return <span className="text-[#9D1D26] font-bold">NHIỄM DEMO</span>;
+      return <span className="text-[#09a463] font-bold">NHIỄM DEMO</span>;
     }
     return <span className="text-[#8A5300] font-semibold">DEMO (Minh họa)</span>;
   };
@@ -137,7 +137,7 @@ export const ReportModule: React.FC = () => {
     if (status === 'chua_gan') return <span className="text-[#6B7280]">Chưa gắn dữ liệu</span>;
     if (status === 'du_lieu_that') return <span className="text-[#0B5D3F] font-semibold">Dữ liệu thật</span>;
     if (status === 'du_lieu_demo') return <span className="text-[#8A5300] font-semibold">DEMO (Minh họa tách biệt)</span>;
-    return <span className="text-[#9D1D26] font-bold">NHIỄM DỮ LIỆU DEMO – CẦN GỠ BỎ</span>;
+    return <span className="text-[#09a463] font-bold">NHIỄM DỮ LIỆU DEMO – CẦN GỠ BỎ</span>;
   };
 
   return (
@@ -193,28 +193,28 @@ export const ReportModule: React.FC = () => {
         </div>
 
         {exportError && (
-          <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-4 py-3 text-[13px] font-medium text-[#641016]">
+          <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 text-[13px] font-medium text-[#05633B]">
             {exportError}
           </div>
         )}
 
         {/* Contamination Inspection & Manual Remediation Panel (Never auto-deletes legacy data) */}
         {activeDossierIntegrity.isContaminatedRealDossier && (
-          <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] p-4 space-y-3">
-            <div className="flex items-start gap-2.5 text-[13px] text-[#641016]">
-              <ShieldAlert className="h-5 w-5 shrink-0 text-[#9D1D26] mt-0.5" />
+          <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] p-4 space-y-3">
+            <div className="flex items-start gap-2.5 text-[13px] text-[#05633B]">
+              <ShieldAlert className="h-5 w-5 shrink-0 text-[#09a463] mt-0.5" />
               <div className="space-y-1">
-                <div className="font-bold text-[#7F151D]">
+                <div className="font-bold text-[#078751]">
                   PHÁT HIỆN DỮ LIỆU DEMO TRONG HỒ SƠ THẬT ({activeDossierIntegrity.contaminatedItems.length} bản ghi) – ĐÃ CHẶN XUẤT BÁO CÁO THẬT
                 </div>
-                <p className="text-[#641016] leading-relaxed">
+                <p className="text-[#05633B] leading-relaxed">
                   Hệ thống phát hiện các bản ghi mang nguồn DEMO đang tồn tại trong hồ sơ thật{' '}
                   <strong className="font-mono">{parcel.dossierCode}</strong> (có thể đã được lưu từ phiên trước). Hệ thống <strong>không tự động xóa ngầm</strong> và <strong>không chuyển thành dữ liệu thật</strong> — cán bộ vui lòng kiểm tra và chủ động gỡ bỏ từng bản ghi DEMO dưới đây:
                 </p>
               </div>
             </div>
 
-            <div className="divide-y divide-[#E8B8BC] rounded-md border border-[#E8B8BC] bg-white">
+            <div className="divide-y divide-[#A7F3D0] rounded-md border border-[#A7F3D0] bg-white">
               {activeDossierIntegrity.contaminatedItems.map((item) => (
                 <div
                   key={`${item.category}-${item.id}`}
@@ -224,12 +224,12 @@ export const ReportModule: React.FC = () => {
                     <div className="font-semibold text-[#1F2429]">
                       [{item.categoryLabel}] {item.label}
                     </div>
-                    <div className="text-xs text-[#9D1D26]">{item.reason}</div>
+                    <div className="text-xs text-[#09a463]">{item.reason}</div>
                   </div>
                   <button
                     type="button"
                     onClick={() => removeContaminatedItem(item)}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3 py-1.5 text-xs font-semibold text-[#9D1D26] hover:bg-[#F9E3E5] whitespace-nowrap cursor-pointer"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-xs font-semibold text-[#09a463] hover:bg-[#D1FAE5] whitespace-nowrap cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Gỡ bản ghi DEMO này
@@ -244,10 +244,10 @@ export const ReportModule: React.FC = () => {
       {/* Printable Institutional Report Document */}
       <div className="print-container banking-card p-6 sm:p-8 space-y-8">
         {/* Report Title Block */}
-        <div className="border-b-2 border-[#9D1D26] pb-5">
+        <div className="border-b-2 border-[#09a463] pb-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <div className="text-xs font-bold tracking-wide text-[#9D1D26] uppercase">
+              <div className="text-xs font-bold tracking-wide text-[#09a463] uppercase">
                 PHIẾU TỔNG HỢP TRA CỨU THAM KHẢO GIÁ ĐẤT – TỈNH KHÁNH HÒA
               </div>
               <h3 className="mt-1 text-xl sm:text-2xl font-bold text-[#1F2429]">
@@ -263,11 +263,11 @@ export const ReportModule: React.FC = () => {
             </div>
             <div className="text-xs sm:text-right max-w-xs">
               {activeDossierIntegrity.isContaminatedRealDossier ? (
-                <div className="font-bold text-[#9D1D26]">
+                <div className="font-bold text-[#09a463]">
                   [HỒ SƠ THẬT BỊ NHIỄM DỮ LIỆU DEMO – BỊ CHẶN XUẤT BÁO CÁO THẬT]
                 </div>
               ) : isDemoReport ? (
-                <div className="font-bold text-[#9D1D26]">
+                <div className="font-bold text-[#09a463]">
                   [BÁO CÁO CHẾ ĐỘ DEMO – KHÔNG DÙNG THẨM ĐỊNH]
                 </div>
               ) : (
@@ -300,7 +300,7 @@ export const ReportModule: React.FC = () => {
                 {activeDossierIntegrity.componentOrigins.map((row) => (
                   <tr
                     key={row.component}
-                    className={row.originStatus === 'nhiem_demo' ? 'bg-[#FDF2F3]/70' : undefined}
+                    className={row.originStatus === 'nhiem_demo' ? 'bg-[#ECFDF5]/70' : undefined}
                   >
                     <td className="px-3.5 py-2.5 font-medium text-[#1F2429]">{row.component}</td>
                     <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-[#1F2429]">
@@ -425,7 +425,7 @@ export const ReportModule: React.FC = () => {
                               href={mapsUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 font-semibold text-[#9D1D26] hover:underline"
+                              className="inline-flex items-center gap-1 font-semibold text-[#09a463] hover:underline"
                             >
                               Mở vị trí trên Google Maps <ExternalLink className="h-3 w-3" />
                             </a>
@@ -548,7 +548,7 @@ export const ReportModule: React.FC = () => {
                     return (
                       <tr
                         key={ref.record.id}
-                        className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#FDF2F3]/70' : undefined}
+                        className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#ECFDF5]/70' : undefined}
                       >
                         <td className="px-3.5 py-2.5">
                           <div className="font-semibold text-[#1F2429]">{ref.record.streetName}</div>
@@ -620,7 +620,7 @@ export const ReportModule: React.FC = () => {
                     return (
                       <tr
                         key={ref.record.id}
-                        className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#FDF2F3]/70' : undefined}
+                        className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#ECFDF5]/70' : undefined}
                       >
                         <td className="px-3.5 py-2.5">
                           <div className="font-semibold text-[#1F2429]">{ref.record.streetName}</div>
@@ -698,7 +698,7 @@ export const ReportModule: React.FC = () => {
                       return (
                         <tr
                           key={m.id}
-                          className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#FDF2F3]/70' : undefined}
+                          className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#ECFDF5]/70' : undefined}
                         >
                           <td className="px-3.5 py-2.5">
                             <div className="font-semibold text-[#1F2429]">{m.address}</div>
@@ -712,7 +712,7 @@ export const ReportModule: React.FC = () => {
                                     href={safeUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="font-medium text-[#9D1D26] underline"
+                                    className="font-medium text-[#09a463] underline"
                                   >
                                     Liên kết gốc
                                   </a>
@@ -777,7 +777,7 @@ export const ReportModule: React.FC = () => {
           </div>
 
           {locationAnalysis.appliedKFactors.length === 0 ? (
-            <div className="rounded-md border border-[#E8B8BC] bg-[#FDF2F3] px-3.5 py-2.5 text-[13px] font-semibold text-[#7F151D]">
+            <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[13px] font-semibold text-[#078751]">
               Hệ số K: CHƯA ĐỦ CƠ SỞ TÍNH TOÁN (chưa có quy định nguồn và xác minh đầu vào).
             </div>
           ) : (
@@ -803,14 +803,14 @@ export const ReportModule: React.FC = () => {
                     return (
                       <tr
                         key={k.id}
-                        className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#FDF2F3]/70' : undefined}
+                        className={!activeDossier.isDemoDossier && recIsDemo ? 'bg-[#ECFDF5]/70' : undefined}
                       >
                         <td className="px-3.5 py-2.5 font-semibold text-[#1F2429]">{k.factorName}</td>
                         <td className="px-3.5 py-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap">
                           {ready ? (
                             <span className="text-[#0B5D3F]">{formatNumberVi(k.value, 4)}</span>
                           ) : (
-                            <span className="text-[#9D1D26]">CHƯA ĐỦ CƠ SỞ TÍNH TOÁN</span>
+                            <span className="text-[#09a463]">CHƯA ĐỦ CƠ SỞ TÍNH TOÁN</span>
                           )}
                         </td>
                         <td className="px-3.5 py-2.5 text-[#4B5563]">
@@ -859,7 +859,7 @@ export const ReportModule: React.FC = () => {
               placeholder="Nhập nhận xét tổng hợp, đề xuất xác minh thực địa bổ sung hoặc ghi chú trình cấp phê duyệt..."
               value={activeDossier.reportNotes}
               onChange={(e) => updateReportNotes(e.target.value)}
-              className="w-full rounded-md border border-[#CBD2D9] bg-white px-3 py-2.5 text-sm text-[#1F2429] placeholder:text-[#6B7280] focus:border-[#9D1D26] focus:outline-none"
+              className="w-full rounded-md border border-[#CBD2D9] bg-white px-3 py-2.5 text-sm text-[#1F2429] placeholder:text-[#6B7280] focus:border-[#09a463] focus:outline-none"
             />
           </div>
 
@@ -900,7 +900,7 @@ export const ReportModule: React.FC = () => {
 
         {/* Export footer hint in non-print */}
         <div className="no-print border-t border-[#E2E5E9] pt-4 flex items-center justify-end gap-2 text-xs text-[#6B7280]">
-          <Download className="h-3.5 w-3.5 text-[#9D1D26]" />
+          <Download className="h-3.5 w-3.5 text-[#09a463]" />
           <span>
             {isExportBlocked
               ? 'Đang bị chặn xuất báo cáo thật do phát hiện bản ghi DEMO trong hồ sơ. Vui lòng gỡ các bản ghi DEMO ở khung cảnh báo phía trên.'

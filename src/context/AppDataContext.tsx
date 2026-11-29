@@ -368,9 +368,11 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setIsPublicRoute(shouldLoadPublicDatasetsForPath(getCurrentPathname()));
     };
     window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
     window.addEventListener(APP_NAVIGATE_EVENT, syncRoute);
     return () => {
       window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
       window.removeEventListener(APP_NAVIGATE_EVENT, syncRoute);
     };
   }, []);
