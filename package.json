@@ -30,6 +30,7 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "read-excel-file": "^9.3.20",
+    "tesseract.js": "^7.0.0",
     "tsx": "^4.21.0",
     "vite": "^8.3.0",
     "write-excel-file": "^4.1.1"

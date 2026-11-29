@@ -785,7 +785,9 @@ export function runUnifiedLandPriceLookup(params: {
     stateMissingReason =
       stateSpatialCount === 0 && hasQueryCoords && !hasQueryLocationText
         ? 'Bộ Bảng giá đất Nhà nước hiện tại chưa có cột tọa độ GPS — vui lòng chạy định danh vị trí hoặc nhập Tên đường / Xã, Phường để đối chiếu.'
-        : `Không tìm thấy bản ghi Bảng giá đất Nhà nước khớp vị trí hoặc trong bán kính ${formatDistanceVi(query.radiusMeters)}.`;
+        : hasQueryCoords
+        ? `Không tìm thấy bản ghi Bảng giá đất Nhà nước khớp vị trí hoặc trong bán kính ${formatDistanceVi(query.radiusMeters)}.`
+        : 'Hiện chưa có dữ liệu Bảng giá đất Nhà nước cho địa bàn đã chọn.';
   } else if (stateExact.length === 0 && stateNearby.length > 0) {
     stateMissingReason = `Không có bản ghi Bảng giá đất Nhà nước khớp đúng tuyến đường/vị trí; chỉ tìm thấy ${stateNearby.length} bản ghi tham chiếu lân cận.`;
   }
@@ -826,7 +828,9 @@ export function runUnifiedLandPriceLookup(params: {
     ecovisMissingReason =
       ecovisSpatialCount === 0 && hasQueryCoords && !hasQueryLocationText
         ? 'Bộ dữ liệu ECOVIS hiện tại chưa có tọa độ GPS — cần có Tên đường hoặc Xã/Phường để đối chiếu.'
-        : `Không tìm thấy bản ghi khảo sát ECOVIS khớp vị trí hoặc lân cận trong phạm vi tra cứu.`;
+        : hasQueryCoords
+        ? 'Không tìm thấy bản ghi khảo sát ECOVIS khớp vị trí hoặc lân cận trong phạm vi tra cứu.'
+        : 'Hiện chưa có dữ liệu khảo sát ECOVIS cho địa bàn đã chọn.';
   } else if (ecovisExact.length === 0 && ecovisNearby.length > 0) {
     ecovisMissingReason = `Không có bản ghi ECOVIS khớp đúng vị trí; chỉ có ${ecovisNearby.length} bản ghi tham chiếu lân cận.`;
   }

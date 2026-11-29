@@ -31,7 +31,6 @@ import {
   formatCurrencyVnd,
   formatDateTimeVi,
   isValidCoordinatePair,
-  normalizeVietnameseText,
   sanitizeExternalUrl,
 } from '../../utils/formatters';
 import {
@@ -48,6 +47,14 @@ import {
   queryTargetedRecordsFromFirestore,
 } from '../../services/firestoreDatasetStore';
 import { SearchableSelect } from '../ui/SearchableSelect';
+import {
+  doesRecordMatchKhanhHoaDistrictPre2025,
+  findKhanhHoaDistrictPre2025,
+  getKhanhHoaWardsForDistrictPre2025,
+  isWardInKhanhHoaDistrictPre2025,
+  KHANH_HOA_DISTRICT_OPTIONS_PRE_2025,
+  resolveCanonicalWardPre2025,
+} from '../../data/khanhHoaAdminUnitsPre2025';
 
 interface PhotoExifSummary {
   fileName: string;
@@ -85,41 +92,6 @@ function matchesLocationLabel(query: string, candidate: string): boolean {
   if (!q || !c) return false;
   if (q === c) return true;
   return q.length >= 3 && (c.includes(q) || q.includes(c));
-}
-
-function isDistrictWideLabel(ward: string): boolean {
-  const norm = normalizeVietnameseText(ward)
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return (
-    norm === 'toan huyen' ||
-    norm === 'toan thi xa' ||
-    norm === 'toan thanh pho' ||
-    norm === 'toan tinh' ||
-    norm === 'toan dia ban'
-  );
-}
-
-function isSubAreaDistrictValue(recDistrict: string, recWard: string): boolean {
-  const normDist = normalizeVietnameseText(recDistrict)
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!normDist) return true;
-  if (
-    normDist.startsWith('dia ban ') ||
-    normDist.startsWith('doan qua ') ||
-    normDist.startsWith('duong lien xa') ||
-    normDist.startsWith('dat o ven truc') ||
-    normDist.startsWith('truc chinh')
-  ) {
-    return true;
-  }
-  if (recWard && matchesLocationLabel(recWard, recDistrict)) {
-    return true;
-  }
-  return false;
 }
 
 const NO_GPS_INFO_MESSAGE =
@@ -198,7 +170,7 @@ export const QuickLookupModule: React.FC = () => {
     };
   }, [serverDatasetStatus]);
 
-  // Real dataset records for cascading pre-01/07/2025 dropdown options (zero fabricated locations)
+  // Real dataset records used strictly for street & land-type suggestions (never fabricating prices/streets)
   const allLocationRecords = useMemo(
     () => [
       ...activeStateRecords.map((r) => ({
@@ -217,55 +189,25 @@ export const QuickLookupModule: React.FC = () => {
     [activeStateRecords, activeEcovisRecords]
   );
 
-  const districtOptions = useMemo(() => {
-    const primaryDistricts = new Set<string>();
-    const fallbackDistricts = new Set<string>();
+  // Full official Khánh Hòa pre-01/07/2025 district list (9 units), completely independent of price datasets
+  const districtOptions = useMemo(
+    () => [...KHANH_HOA_DISTRICT_OPTIONS_PRE_2025],
+    []
+  );
 
-    for (const r of allLocationRecords) {
-      const dist = r.districtCity.trim();
-      if (!dist) continue;
-      fallbackDistricts.add(dist);
-      if (!isSubAreaDistrictValue(dist, r.wardCommune)) {
-        primaryDistricts.add(dist);
-      }
-    }
-
-    const source = primaryDistricts.size > 0 ? primaryDistricts : fallbackDistricts;
-    return Array.from(source).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [allLocationRecords]);
+  // Full official Khánh Hòa pre-01/07/2025 ward/commune/township list filtered by selected district
+  const wardOptions = useMemo(
+    () => getKhanhHoaWardsForDistrictPre2025(districtCity),
+    [districtCity]
+  );
 
   const recordsForDistrict = useMemo(() => {
     const selectedDist = districtCity.trim();
     if (!selectedDist) return allLocationRecords;
-
-    const directMatches = allLocationRecords.filter((r) =>
-      matchesLocationLabel(selectedDist, r.districtCity)
+    return allLocationRecords.filter((r) =>
+      doesRecordMatchKhanhHoaDistrictPre2025(r, selectedDist)
     );
-    const hasSpecificWards = directMatches.some(
-      (r) => r.wardCommune.trim() && !isDistrictWideLabel(r.wardCommune)
-    );
-    if (hasSpecificWards) {
-      return directMatches;
-    }
-    if (directMatches.length > 0) {
-      const subAreaRecords = allLocationRecords.filter((r) =>
-        isSubAreaDistrictValue(r.districtCity, r.wardCommune)
-      );
-      return [...directMatches, ...subAreaRecords];
-    }
-    return [];
   }, [allLocationRecords, districtCity]);
-
-  const wardOptions = useMemo(() => {
-    const wards = new Set<string>();
-    for (const r of recordsForDistrict) {
-      const w = r.wardCommune.trim();
-      if (w && !isDistrictWideLabel(w)) {
-        wards.add(w);
-      }
-    }
-    return Array.from(wards).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [recordsForDistrict]);
 
   const recordsForWard = useMemo(() => {
     const selectedWard = wardCommune.trim();
@@ -309,50 +251,50 @@ export const QuickLookupModule: React.FC = () => {
 
   const handleDistrictChange = (nextDistrict: string) => {
     setDistrictCity(nextDistrict);
-    if (
-      nextDistrict.trim() &&
-      districtOptions.includes(nextDistrict) &&
-      nextDistrict !== districtCity
-    ) {
-      const directMatches = allLocationRecords.filter((r) =>
-        matchesLocationLabel(nextDistrict, r.districtCity)
-      );
-      const hasSpecificWards = directMatches.some(
-        (r) => r.wardCommune.trim() && !isDistrictWideLabel(r.wardCommune)
-      );
-      const scoped = hasSpecificWards
-        ? directMatches
-        : directMatches.length > 0
-        ? [
-            ...directMatches,
-            ...allLocationRecords.filter((r) =>
-              isSubAreaDistrictValue(r.districtCity, r.wardCommune)
-            ),
-          ]
-        : [];
-
-      if (
-        wardCommune.trim() &&
-        scoped.length > 0 &&
-        !scoped.some((r) => matchesLocationLabel(wardCommune, r.wardCommune))
-      ) {
-        setWardCommune('');
-        setStreetName('');
+    const trimmedNext = nextDistrict.trim();
+    if (trimmedNext && nextDistrict !== districtCity) {
+      const canonicalDistrict = findKhanhHoaDistrictPre2025(trimmedNext);
+      if (canonicalDistrict) {
+        if (
+          wardCommune.trim() &&
+          !isWardInKhanhHoaDistrictPre2025(wardCommune, canonicalDistrict.name)
+        ) {
+          setWardCommune('');
+          setStreetName('');
+        } else if (streetName.trim()) {
+          const districtRecs = allLocationRecords.filter((r) =>
+            doesRecordMatchKhanhHoaDistrictPre2025(r, canonicalDistrict.name)
+          );
+          if (!districtRecs.some((r) => matchesLocationLabel(streetName, r.streetName))) {
+            setStreetName('');
+          }
+        }
       }
     }
   };
 
   const handleWardChange = (nextWard: string) => {
     setWardCommune(nextWard);
-    if (nextWard.trim() && wardOptions.includes(nextWard) && nextWard !== wardCommune) {
-      const scoped = recordsForDistrict.filter((r) =>
-        matchesLocationLabel(nextWard, r.wardCommune)
+    const trimmedWard = nextWard.trim();
+    if (!trimmedWard) return;
+
+    const resolved = resolveCanonicalWardPre2025(trimmedWard, districtCity);
+    let effectiveDistrict = districtCity;
+    if (resolved && !districtCity.trim()) {
+      setDistrictCity(resolved.district);
+      effectiveDistrict = resolved.district;
+    }
+
+    if (nextWard !== wardCommune && streetName.trim()) {
+      const districtPool = effectiveDistrict.trim()
+        ? allLocationRecords.filter((r) =>
+            doesRecordMatchKhanhHoaDistrictPre2025(r, effectiveDistrict)
+          )
+        : allLocationRecords;
+      const scoped = districtPool.filter((r) =>
+        matchesLocationLabel(trimmedWard, r.wardCommune)
       );
-      if (
-        streetName.trim() &&
-        scoped.length > 0 &&
-        !scoped.some((r) => matchesLocationLabel(streetName, r.streetName))
-      ) {
+      if (!scoped.some((r) => matchesLocationLabel(streetName, r.streetName))) {
         setStreetName('');
       }
     }
@@ -376,8 +318,18 @@ export const QuickLookupModule: React.FC = () => {
       const geo = await reverseGeocodeInBrowser(lat, lng);
       setReverseGeo(geo);
       if (geo.available) {
-        if (geo.districtCity) setDistrictCity((prev) => prev || geo.districtCity);
-        if (geo.wardCommune) setWardCommune((prev) => prev || geo.wardCommune);
+        const canonicalDist = geo.districtCity
+          ? findKhanhHoaDistrictPre2025(geo.districtCity)
+          : null;
+        const canonicalWard = geo.wardCommune
+          ? resolveCanonicalWardPre2025(geo.wardCommune, canonicalDist?.name || geo.districtCity)
+          : null;
+
+        const nextDistrict = canonicalDist?.name || canonicalWard?.district || geo.districtCity;
+        const nextWard = canonicalWard?.ward || geo.wardCommune;
+
+        if (nextDistrict) setDistrictCity((prev) => prev || nextDistrict);
+        if (nextWard) setWardCommune((prev) => prev || nextWard);
         if (geo.streetName) setStreetName((prev) => prev || geo.streetName);
       }
     } finally {
@@ -803,7 +755,7 @@ export const QuickLookupModule: React.FC = () => {
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-[13px] font-semibold text-[#1F2429]">
-                  Xác nhận địa bàn &amp; tuyến đường tra cứu (trước sát nhập 01/07/2025)
+                  Xác nhận địa bàn &amp; tuyến đường tra cứu (trước sáp nhập 01/07/2025)
                 </h3>
                 {isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
                   <button
