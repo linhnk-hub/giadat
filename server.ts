@@ -586,46 +586,8 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  function getGoogleMapsServerApiKey(): string {
-    return (
-      process.env.GOOGLE_MAPS_API_KEY?.trim() ||
-      process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
-      ''
-    );
-  }
-
-  function extractGoogleAddressParts(
-    components: Array<{ long_name?: string; short_name?: string; types?: string[] }> = []
-  ) {
-    const byType = (typesToFind: string[]): string => {
-      for (const target of typesToFind) {
-        const hit = components.find((c) => Array.isArray(c.types) && c.types.includes(target));
-        if (hit?.long_name?.trim()) return hit.long_name.trim().slice(0, 180);
-      }
-      return '';
-    };
-
-    const streetName = byType(['route', 'street_address']);
-    const wardCommune = byType([
-      'administrative_area_level_3',
-      'sublocality_level_1',
-      'sublocality',
-      'neighborhood',
-      'locality',
-    ]);
-    const districtCity = byType([
-      'administrative_area_level_2',
-      'locality',
-      'sublocality_level_1',
-    ]);
-    const province = byType(['administrative_area_level_1']);
-    const country = byType(['country']);
-
-    return { streetName, wardCommune, districtCity, province, country };
-  }
-
-  // M2: Reverse Geocode GPS coordinates via Google Maps Platform Geocoding REST API (server-side proxy avoids browser CORS)
-  // Docs: https://developers.google.com/maps/documentation/geocoding/requests-reverse-geocoding?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+  // M2: Reverse Geocode GPS coordinates into structured Khánh Hòa administrative location
+  // Uses fixed allowlisted OpenStreetMap Nominatim endpoint (no arbitrary URL fetch, no API key required)
   app.post('/api/reverse-geocode', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body as { latitude?: unknown; longitude?: unknown } | null;
@@ -649,47 +611,36 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const inKhanhHoaBounds = lat >= 11.7 && lat <= 13.1 && lng >= 108.5 && lng <= 109.7;
     const resolvedAt = new Date().toISOString();
-    const apiKey = getGoogleMapsServerApiKey();
-
-    if (!apiKey) {
-      res.status(200).json({
-        available: false,
-        source: 'none',
-        resolvedAt,
-        displayName: '',
-        streetName: '',
-        wardCommune: '',
-        districtCity: '',
-        province: '',
-        country: '',
-        inKhanhHoa: inKhanhHoaBounds,
-        note: 'Chưa cấu hình Google Maps API key trên máy chủ để định danh vị trí tự động. Cán bộ có thể đối chiếu bằng địa chỉ OCR trên ảnh hoặc nhập thủ công.',
-      });
-      return;
-    }
 
     const params = new URLSearchParams({
-      latlng: `${lat.toFixed(6)},${lng.toFixed(6)}`,
-      language: 'vi',
-      region: 'vn',
-      key: apiKey,
+      format: 'jsonv2',
+      lat: lat.toFixed(6),
+      lon: lng.toFixed(6),
+      addressdetails: '1',
+      zoom: '18',
+      'accept-language': 'vi',
     });
-    const googleGeocodeUrl = `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`;
+    const nominatimUrl = `https://nominatim.openstreetmap.org/reverse?${params.toString()}`;
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6500);
+    const timeout = setTimeout(() => controller.abort(), 6000);
     try {
-      const response = await fetch(googleGeocodeUrl, {
+      const response = await fetch(nominatimUrl, {
         method: 'GET',
+        redirect: 'manual',
         signal: controller.signal,
-        headers: { Accept: 'application/json' },
+        headers: {
+          'User-Agent': 'KhanhHoaLandLookup/1.2 (public-valuation-lookup)',
+          Accept: 'application/json',
+          'Accept-Language': 'vi,en;q=0.8',
+        },
       });
       clearTimeout(timeout);
 
       if (!response.ok) {
         res.status(200).json({
           available: false,
-          source: 'google_maps',
+          source: 'nominatim_osm',
           resolvedAt,
           displayName: '',
           streetName: '',
@@ -698,24 +649,21 @@ export function createApp(options: CreateAppOptions = {}) {
           province: '',
           country: '',
           inKhanhHoa: inKhanhHoaBounds,
-          note: `Google Maps Geocoding phản hồi mã HTTP ${response.status}. Vui lòng kiểm tra cấu hình khóa API hoặc nhập địa chỉ thủ công.`,
+          note: `Dịch vụ định danh vị trí bản đồ tạm thời phản hồi mã ${response.status}. Cán bộ có thể đối chiếu bằng địa chỉ in trên ảnh (OCR) hoặc nhập thủ công.`,
         });
         return;
       }
 
       const data = (await response.json()) as {
-        status?: string;
-        error_message?: string;
-        results?: Array<{
-          formatted_address?: string;
-          address_components?: Array<{ long_name?: string; short_name?: string; types?: string[] }>;
-        }>;
+        display_name?: unknown;
+        error?: unknown;
+        address?: Record<string, unknown>;
       };
 
-      if (data.status !== 'OK' || !Array.isArray(data.results) || data.results.length === 0) {
+      if (typeof data.error === 'string' && data.error.trim()) {
         res.status(200).json({
           available: false,
-          source: 'google_maps',
+          source: 'nominatim_osm',
           resolvedAt,
           displayName: '',
           streetName: '',
@@ -724,31 +672,30 @@ export function createApp(options: CreateAppOptions = {}) {
           province: '',
           country: '',
           inKhanhHoa: inKhanhHoaBounds,
-          note:
-            data.status === 'ZERO_RESULTS'
-              ? 'Google Maps không tìm thấy địa chỉ hành chính tại tọa độ này.'
-              : `Google Maps Geocoding chưa trả về địa chỉ (${data.status || 'UNKNOWN'}). Vui lòng kiểm tra khóa API hoặc nhập địa chỉ thủ công.`,
+          note: 'Không tìm thấy địa chỉ hành chính tại tọa độ này trên bản đồ công khai.',
         });
         return;
       }
 
-      const primary = data.results[0];
-      const extracted = extractGoogleAddressParts(primary.address_components);
-      // Enrich missing street/ward from secondary results if first result is a Plus Code or building
-      let { streetName, wardCommune, districtCity, province, country } = extracted;
-      for (const extra of data.results.slice(1, 5)) {
-        const sub = extractGoogleAddressParts(extra.address_components);
-        if (!streetName && sub.streetName) streetName = sub.streetName;
-        if (!wardCommune && sub.wardCommune) wardCommune = sub.wardCommune;
-        if (!districtCity && sub.districtCity) districtCity = sub.districtCity;
-        if (!province && sub.province) province = sub.province;
-        if (!country && sub.country) country = sub.country;
-      }
+      const addr = data.address && typeof data.address === 'object' ? data.address : {};
+      const pick = (...keys: string[]): string => {
+        for (const k of keys) {
+          const val = addr[k];
+          if (typeof val === 'string' && val.trim()) {
+            return val.trim().slice(0, 180);
+          }
+        }
+        return '';
+      };
 
+      const streetName = pick('road', 'pedestrian', 'residential', 'footway', 'path');
+      const wardCommune = pick('suburb', 'quarter', 'neighbourhood', 'village', 'hamlet', 'town');
+      const districtCity = pick('city', 'city_district', 'county', 'municipality', 'state_district');
+      const province = pick('state', 'province', 'region');
+      const country = pick('country');
       const displayName =
-        typeof primary.formatted_address === 'string'
-          ? primary.formatted_address.trim().slice(0, 400)
-          : '';
+        typeof data.display_name === 'string' ? data.display_name.trim().slice(0, 400) : '';
+
       const provNorm = province.toLowerCase();
       const inKhanhHoa =
         provNorm.includes('khánh hòa') || provNorm.includes('khanh hoa')
@@ -759,7 +706,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       res.status(200).json({
         available: Boolean(displayName || streetName || wardCommune || districtCity),
-        source: 'google_maps',
+        source: 'nominatim_osm',
         resolvedAt,
         displayName,
         streetName,
@@ -770,14 +717,14 @@ export function createApp(options: CreateAppOptions = {}) {
         inKhanhHoa,
         note:
           streetName || wardCommune
-            ? 'Kết quả định danh trực tiếp từ Google Maps Platform. Vui lòng kiểm tra đối chiếu trước khi xác nhận hồ sơ.'
-            : 'Google Maps chưa có đủ tên đường/xã tại tọa độ này. Vui lòng kiểm tra địa chỉ OCR hoặc nhập thủ công.',
+            ? 'Kết quả định danh từ bản đồ mở OpenStreetMap (Nominatim) chỉ mang tính hỗ trợ đối chiếu, cán bộ cần xác nhận theo Giấy chứng nhận.'
+            : 'Bản đồ công khai không có đủ tên đường/xã tại tọa độ này. Vui lòng kiểm tra địa chỉ OCR trên ảnh hoặc nhập thủ công.',
       });
     } catch {
       clearTimeout(timeout);
       res.status(200).json({
         available: false,
-        source: 'google_maps',
+        source: 'nominatim_osm',
         resolvedAt,
         displayName: '',
         streetName: '',
@@ -786,266 +733,8 @@ export function createApp(options: CreateAppOptions = {}) {
         province: '',
         country: '',
         inKhanhHoa: inKhanhHoaBounds,
-        note: 'Không thể kết nối Google Maps Geocoding trong thời gian cho phép. Cán bộ vẫn có thể tra cứu bằng địa chỉ OCR hoặc nhập thủ công.',
+        note: 'Không thể kết nối dịch vụ định danh vị trí bản đồ trong thời gian cho phép. Cán bộ vẫn có thể tra cứu trực tiếp bằng địa chỉ OCR hoặc nhập thủ công.',
       });
-    }
-  });
-
-  // Google Maps Roads API (nearestRoads) + Geocoding proxy for nearest road geometry & street identification
-  // Docs: https://developers.google.com/maps/documentation/roads/nearest?utm_campaign=gmp_mcp_codeassist_v1_aistudio
-  app.post('/api/google-maps/nearest-road', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const body = req.body as { latitude?: unknown; longitude?: unknown } | null;
-    const lat = typeof body?.latitude === 'number' ? body.latitude : Number(body?.latitude);
-    const lng = typeof body?.longitude === 'number' ? body.longitude : Number(body?.longitude);
-
-    if (
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lng) ||
-      Math.abs(lat) > 90 ||
-      Math.abs(lng) > 180 ||
-      (lat === 0 && lng === 0)
-    ) {
-      res.status(400).json({ available: false, error: 'Tọa độ GPS không hợp lệ.' });
-      return;
-    }
-
-    const apiKey = getGoogleMapsServerApiKey();
-    if (!apiKey) {
-      res.status(200).json({
-        available: false,
-        ways: [],
-        note: 'Chưa cấu hình Google Maps API key để truy vấn dữ liệu tuyến đường từ Google Maps.',
-      });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 7000);
-    try {
-      // Sample center plus 4 short cardinal offsets (~22m) to snap a local road polyline along the road centerline
-      const dLat = 22 / 111_132.92;
-      const dLng = 22 / (111_319.49 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
-      const samplePoints = [
-        `${lat.toFixed(6)},${lng.toFixed(6)}`,
-        `${(lat + dLat).toFixed(6)},${lng.toFixed(6)}`,
-        `${(lat - dLat).toFixed(6)},${lng.toFixed(6)}`,
-        `${lat.toFixed(6)},${(lng + dLng).toFixed(6)}`,
-        `${lat.toFixed(6)},${(lng - dLng).toFixed(6)}`,
-      ].join('|');
-
-      const nearestUrl = `https://roads.googleapis.com/v1/nearestRoads?points=${encodeURIComponent(
-        samplePoints
-      )}&key=${encodeURIComponent(apiKey)}`;
-
-      let snappedPoints: Array<{
-        location?: { latitude?: number; longitude?: number };
-        originalIndex?: number;
-        placeId?: string;
-      }> = [];
-
-      const roadsResp = await fetch(nearestUrl, { signal: controller.signal }).catch(() => null);
-      if (roadsResp && roadsResp.ok) {
-        const roadsJson = (await roadsResp.json()) as {
-          snappedPoints?: Array<{
-            location?: { latitude?: number; longitude?: number };
-            originalIndex?: number;
-            placeId?: string;
-          }>;
-        };
-        snappedPoints = Array.isArray(roadsJson.snappedPoints) ? roadsJson.snappedPoints : [];
-      }
-
-      // Resolve road name via Geocoding API (using snapped placeId or center latlng)
-      const primarySnapped =
-        snappedPoints.find((p) => p.originalIndex === 0) ?? snappedPoints[0] ?? null;
-      const geoParams = new URLSearchParams({
-        language: 'vi',
-        region: 'vn',
-        key: apiKey,
-      });
-      if (primarySnapped?.placeId) {
-        geoParams.set('place_id', primarySnapped.placeId);
-      } else {
-        geoParams.set('latlng', `${lat.toFixed(6)},${lng.toFixed(6)}`);
-      }
-
-      let roadName = '';
-      let formattedAddress = '';
-      const geoResp = await fetch(
-        `https://maps.googleapis.com/maps/api/geocode/json?${geoParams.toString()}`,
-        { signal: controller.signal }
-      ).catch(() => null);
-
-      if (geoResp && geoResp.ok) {
-        const geoJson = (await geoResp.json()) as {
-          status?: string;
-          results?: Array<{
-            formatted_address?: string;
-            address_components?: Array<{ long_name?: string; short_name?: string; types?: string[] }>;
-          }>;
-        };
-        if (geoJson.status === 'OK' && Array.isArray(geoJson.results)) {
-          formattedAddress = geoJson.results[0]?.formatted_address?.trim() ?? '';
-          for (const item of geoJson.results) {
-            const parts = extractGoogleAddressParts(item.address_components);
-            if (parts.streetName) {
-              roadName = parts.streetName;
-              break;
-            }
-          }
-        }
-      }
-
-      clearTimeout(timeout);
-
-      // Build polyline from distinct snapped points on the nearest road
-      const uniquePts: Array<{ lat: number; lng: number }> = [];
-      for (const sp of snappedPoints) {
-        const sLat = sp.location?.latitude;
-        const sLng = sp.location?.longitude;
-        if (typeof sLat !== 'number' || typeof sLng !== 'number') continue;
-        if (
-          !uniquePts.some(
-            (u) => Math.abs(u.lat - sLat) < 0.00001 && Math.abs(u.lng - sLng) < 0.00001
-          )
-        ) {
-          uniquePts.push({ lat: Number(sLat.toFixed(6)), lng: Number(sLng.toFixed(6)) });
-        }
-      }
-
-      if (uniquePts.length === 1) {
-        // Create a short 2-point tangent marker at snapped point so polyline projection works cleanly
-        uniquePts.push({
-          lat: Number((uniquePts[0].lat + 0.00002).toFixed(6)),
-          lng: Number((uniquePts[0].lng + 0.00002).toFixed(6)),
-        });
-      }
-
-      const ways =
-        uniquePts.length >= 2
-          ? [
-              {
-                id: 1,
-                name: roadName,
-                highway: 'google_road',
-                geometry: uniquePts,
-              },
-            ]
-          : roadName
-          ? [
-              {
-                id: 1,
-                name: roadName,
-                highway: 'google_road',
-                geometry: [
-                  { lat: Number((lat - 0.00003).toFixed(6)), lng: Number(lng.toFixed(6)) },
-                  { lat: Number((lat + 0.00003).toFixed(6)), lng: Number(lng.toFixed(6)) },
-                ],
-              },
-            ]
-          : [];
-
-      res.status(200).json({
-        available: ways.length > 0 || Boolean(roadName),
-        ways,
-        roadName,
-        formattedAddress,
-        note:
-          ways.length > 0
-            ? null
-            : 'Google Maps chưa tìm thấy tuyến đường gần tọa độ này.',
-      });
-    } catch {
-      clearTimeout(timeout);
-      res.status(200).json({
-        available: false,
-        ways: [],
-        note: 'Không thể kết nối Google Maps Roads/Geocoding trong thời gian cho phép.',
-      });
-    }
-  });
-
-  // Google Maps Geocoding search scoped to Khánh Hòa for Admin landmark candidate discovery
-  // Docs: https://developers.google.com/maps/documentation/geocoding/requests-geocoding?utm_campaign=gmp_mcp_codeassist_v1_aistudio
-  app.post('/api/google-maps/geocode-search', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const body = req.body as { query?: unknown } | null;
-    const queryText = typeof body?.query === 'string' ? body.query.trim().slice(0, 260) : '';
-    if (!queryText) {
-      res.status(400).json({ available: false, candidates: [], error: 'Từ khóa tìm kiếm trống.' });
-      return;
-    }
-
-    const apiKey = getGoogleMapsServerApiKey();
-    if (!apiKey) {
-      res.status(200).json({
-        available: false,
-        candidates: [],
-        note: 'Chưa cấu hình Google Maps API key để tìm ứng viên mốc tọa độ.',
-      });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6500);
-    try {
-      const params = new URLSearchParams({
-        address: queryText,
-        bounds: '11.72,108.60|12.95,109.55',
-        region: 'vn',
-        language: 'vi',
-        key: apiKey,
-      });
-      const resp = await fetch(
-        `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timeout);
-
-      if (!resp.ok) {
-        res.status(200).json({ available: false, candidates: [] });
-        return;
-      }
-
-      const data = (await resp.json()) as {
-        status?: string;
-        results?: Array<{
-          place_id?: string;
-          formatted_address?: string;
-          geometry?: { location?: { lat?: number; lng?: number }; location_type?: string };
-        }>;
-      };
-
-      const candidates =
-        data.status === 'OK' && Array.isArray(data.results)
-          ? data.results
-              .slice(0, 5)
-              .map((r, idx) => {
-                const rLat = r.geometry?.location?.lat;
-                const rLng = r.geometry?.location?.lng;
-                if (typeof rLat !== 'number' || typeof rLng !== 'number') return null;
-                return {
-                  id: `gm_${r.place_id || idx}_${rLat.toFixed(5)}_${rLng.toFixed(5)}`,
-                  label: r.formatted_address || queryText,
-                  lat: Number(rLat.toFixed(6)),
-                  lng: Number(rLng.toFixed(6)),
-                  source: 'google_geocode' as const,
-                  confidence:
-                    r.geometry?.location_type === 'ROOFTOP' ||
-                    r.geometry?.location_type === 'RANGE_INTERPOLATED'
-                      ? ('high' as const)
-                      : ('medium' as const),
-                  detail: `Google Maps Geocoding (${r.geometry?.location_type || 'APPROXIMATE'}) — cần Admin xác nhận`,
-                };
-              })
-              .filter((item): item is NonNullable<typeof item> => item !== null)
-          : [];
-
-      res.status(200).json({ available: true, candidates });
-    } catch {
-      clearTimeout(timeout);
-      res.status(200).json({ available: false, candidates: [] });
     }
   });
 

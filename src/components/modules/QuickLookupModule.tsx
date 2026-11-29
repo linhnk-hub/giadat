@@ -74,9 +74,9 @@ import {
 } from '../../constants/khanhHoaAdminUnitsCurrent';
 import { buildGroupedLandTypeOptions } from '../../constants/vietnamLandTypes';
 import {
-  fetchGoogleRoadContextAroundPoint,
-  type GoogleRoadsAroundResult,
-} from '../../utils/googleRoadGeometry';
+  fetchOsmRoadsAroundPoint,
+  type OsmRoadsAroundResult,
+} from '../../utils/osmRoadGeometry';
 import {
   matchCoordinateToPriceSegments,
   type VerifiedSegmentAnchor,
@@ -162,7 +162,7 @@ export const QuickLookupModule: React.FC = () => {
   const [activeCoordSource, setActiveCoordSource] = useState<'exif' | 'ocr' | null>(null);
   const [ocrConfirmed, setOcrConfirmed] = useState(false);
 
-  // Reverse geocoding state (Google Maps Platform)
+  // Reverse geocoding state (browser-only Nominatim)
   const [geocoding, setGeocoding] = useState(false);
   const [reverseGeo, setReverseGeo] = useState<ReverseGeocodeResult | null>(null);
 
@@ -172,9 +172,9 @@ export const QuickLookupModule: React.FC = () => {
   // Admin-verified road segment anchors (loaded from Cloud Firestore without mutating 423 price rows)
   const [verifiedSegmentAnchors, setVerifiedSegmentAnchors] = useState<VerifiedSegmentAnchor[]>([]);
 
-  // Google Maps road context around active GPS point
-  const [loadingRoadData, setLoadingRoadData] = useState(false);
-  const [roadDataResult, setRoadDataResult] = useState<GoogleRoadsAroundResult | null>(null);
+  // Free OpenStreetMap road geometry around active GPS point
+  const [loadingOsmRoads, setLoadingOsmRoads] = useState(false);
+  const [osmRoadsResult, setOsmRoadsResult] = useState<OsmRoadsAroundResult | null>(null);
 
   // Query inputs (auto-populated from EXIF + reverse geocoding, editable by user)
   const [latInput, setLatInput] = useState('');
@@ -808,28 +808,28 @@ export const QuickLookupModule: React.FC = () => {
         streetName.trim()
     );
 
-  // Fetch Google Maps road context whenever a valid GPS point is active
+  // Fetch free OpenStreetMap road geometry whenever a valid GPS point is active
   useEffect(() => {
     if (!isValidCoordinatePair(parsedLat, parsedLng)) {
-      setRoadDataResult(null);
-      setLoadingRoadData(false);
+      setOsmRoadsResult(null);
+      setLoadingOsmRoads(false);
       return;
     }
 
     const controller = new AbortController();
     let active = true;
     const timer = window.setTimeout(async () => {
-      setLoadingRoadData(true);
+      setLoadingOsmRoads(true);
       try {
-        const res = await fetchGoogleRoadContextAroundPoint(parsedLat!, parsedLng!, {
+        const res = await fetchOsmRoadsAroundPoint(parsedLat!, parsedLng!, 850, {
           signal: controller.signal,
         });
         if (active && !controller.signal.aborted) {
-          setRoadDataResult(res);
+          setOsmRoadsResult(res);
         }
       } finally {
         if (active && !controller.signal.aborted) {
-          setLoadingRoadData(false);
+          setLoadingOsmRoads(false);
         }
       }
     }, 320);
@@ -847,7 +847,7 @@ export const QuickLookupModule: React.FC = () => {
     return matchCoordinateToPriceSegments({
       latitude: parsedLat!,
       longitude: parsedLng!,
-      roadWays: roadDataResult?.ways ?? [],
+      osmWays: osmRoadsResult?.ways ?? [],
       stateRecords: effectiveStateRecords,
       ecovisRecords: effectiveEcovisRecords,
       verifiedAnchors: verifiedSegmentAnchors,
@@ -860,7 +860,7 @@ export const QuickLookupModule: React.FC = () => {
   }, [
     parsedLat,
     parsedLng,
-    roadDataResult,
+    osmRoadsResult,
     effectiveStateRecords,
     effectiveEcovisRecords,
     verifiedSegmentAnchors,
@@ -958,8 +958,8 @@ export const QuickLookupModule: React.FC = () => {
     setActiveCoordSource(null);
     setOcrConfirmed(false);
     setReverseGeo(null);
-    setRoadDataResult(null);
-    setLoadingRoadData(false);
+    setOsmRoadsResult(null);
+    setLoadingOsmRoads(false);
     setLatInput('');
     setLngInput('');
     setCurrentAdminUnit('');
@@ -1630,7 +1630,7 @@ export const QuickLookupModule: React.FC = () => {
       {/* STEP 2: Three Independent Land Price Pillars */}
       {hasAnyActiveInput && (
         <div className="space-y-4">
-          {/* Interactive Google Maps Parcel Location + Verified Road-Segment Price Comparison */}
+          {/* Interactive OpenStreetMap Parcel Location + Verified Road-Segment Price Comparison */}
           {isValidCoordinatePair(parsedLat, parsedLng) && (
             <ParcelMapAndSegmentCard
               latitude={parsedLat!}
@@ -1640,8 +1640,8 @@ export const QuickLookupModule: React.FC = () => {
               districtCity={districtCity}
               wardCommune={wardCommune}
               ocrStreetName={ocrResult?.address.streetName ?? null}
-              loadingRoadData={loadingRoadData}
-              roadDataResult={roadDataResult}
+              loadingOsm={loadingOsmRoads}
+              osmResult={osmRoadsResult}
               segmentMatch={coordinateSegmentMatch}
             />
           )}
