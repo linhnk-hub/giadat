@@ -4,9 +4,11 @@ import {
   CheckCircle2,
   Database,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   History,
+  Link2,
   Loader2,
   MapPin,
   RefreshCw,
@@ -23,6 +25,7 @@ import {
   exportDatasetVersionBackupJson,
   fetchAdminOverview,
   importAndStageDatasetVersion,
+  saveMarketSurveySourceUrl,
   type AdminOverviewSnapshot,
   type FirestoreDatasetVersionSummary,
   type ImportProgressUpdate,
@@ -36,7 +39,7 @@ import type {
   PdfReferenceDocument,
   StateLandPriceRecord,
 } from '../../types/valuation';
-import { formatDateTimeVi } from '../../utils/formatters';
+import { formatDateTimeVi, sanitizeExternalUrl } from '../../utils/formatters';
 import {
   downloadExcelTemplate,
   downloadJsonPayload,
@@ -128,12 +131,17 @@ export const DataManagementModule: React.FC = () => {
   const [pdfFileSizeBytes, setPdfFileSizeBytes] = useState(0);
   const [savingPdf, setSavingPdf] = useState(false);
 
+  // Market Survey Source Website URL State (persisted in dataset_categories/market_survey)
+  const [marketSourceUrlInput, setMarketSourceUrlInput] = useState('');
+  const [savingMarketUrl, setSavingMarketUrl] = useState(false);
+
   const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
     setOverviewError(null);
     try {
       const data = await fetchAdminOverview();
       setOverview(data);
+      setMarketSourceUrlInput(data.marketSurveySourceUrl ?? '');
     } catch (err) {
       setOverviewError(
         err instanceof Error
@@ -360,7 +368,35 @@ export const DataManagementModule: React.FC = () => {
     }
   };
 
+  const handleSaveMarketSourceUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingMarketUrl(true);
+    setActionBanner(null);
+    try {
+      const savedUrl = await saveMarketSurveySourceUrl(marketSourceUrlInput);
+      setMarketSourceUrlInput(savedUrl ?? '');
+      setActionBanner({
+        type: 'success',
+        message: savedUrl
+          ? `Đã lưu đường dẫn website nguồn khảo sát thị trường (${savedUrl}). Bạn có thể bấm "Mở kiểm tra link" để xác nhận trang hoạt động.`
+          : 'Đã gỡ đường dẫn website nguồn khảo sát thị trường khỏi Cloud Firestore.',
+      });
+      await loadOverview();
+    } catch (err) {
+      setActionBanner({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Lưu đường dẫn website nguồn khảo sát thị trường thất bại.',
+      });
+    } finally {
+      setSavingMarketUrl(false);
+    }
+  };
+
   const templateSpec = getDatasetTemplateSpec(selectedKind);
+  const validMarketSourceUrl = sanitizeExternalUrl(marketSourceUrlInput);
 
   return (
     <div className="space-y-6">
@@ -525,6 +561,74 @@ export const DataManagementModule: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {/* Market Survey Source Website URL Configuration & Admin Guide */}
+        {selectedKind === 'market_survey' && (
+          <div className="rounded-md border border-[#D4E4DC] bg-[#F8FAF9] p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h3 className="text-[13px] font-semibold text-[#1F2429] flex items-center gap-1.5">
+                  <Link2 className="h-4 w-4 text-[#0B5D3F]" />
+                  Đường dẫn website nguồn khảo sát thị trường
+                </h3>
+                <p className="text-xs text-[#4B5563]">
+                  Lưu tại tài liệu <code className="font-mono">/dataset_categories/market_survey</code> trên Cloud Firestore. Để trống nếu chưa thiết lập nguồn.
+                </p>
+              </div>
+              {validMarketSourceUrl && (
+                <a
+                  href={validMarketSourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs shrink-0"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Mở kiểm tra link
+                </a>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveMarketSourceUrl(e)}
+              className="flex flex-col sm:flex-row gap-2.5"
+            >
+              <input
+                id="adm-market-source-url"
+                type="url"
+                value={marketSourceUrlInput}
+                onChange={(e) => setMarketSourceUrlInput(e.target.value)}
+                placeholder="https://... (nhập địa chỉ website nguồn khảo sát thực tế)"
+                className="banking-input flex-1"
+              />
+              <button
+                type="submit"
+                disabled={savingMarketUrl}
+                className="banking-btn-primary !min-h-[40px] !px-4 !text-xs shrink-0"
+              >
+                {savingMarketUrl ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+                <span>{savingMarketUrl ? 'Đang lưu...' : 'Lưu đường dẫn nguồn'}</span>
+              </button>
+            </form>
+
+            <div className="rounded border border-[#E2E5E9] bg-white px-3.5 py-2.5 text-xs text-[#4B5563] space-y-1.5">
+              <div className="font-semibold text-[#1F2429]">
+                Hướng dẫn cập nhật URL khảo sát thị trường:
+              </div>
+              <ol className="list-decimal pl-4 space-y-1 leading-relaxed">
+                <li>
+                  <strong className="text-[#1F2429]">Cập nhật link website nguồn chung:</strong> Dán đường dẫn bắt đầu bằng <code className="font-mono">https://</code> vào ô trên → bấm <strong>Lưu đường dẫn nguồn</strong> → bấm <strong>Mở kiểm tra link</strong> để mở website nguồn trong tab mới và kiểm tra truy cập. Xóa trống rồi lưu nếu muốn gỡ link.
+                </li>
+                <li>
+                  <strong className="text-[#1F2429]">Cập nhật link cho từng tin rao chi tiết:</strong> Bấm <strong>Tải mẫu Excel</strong> (hoặc <strong>Tải mẫu JSON</strong>), điền URL gốc của từng tin tại cột <code className="font-mono">duong_dan</code> (bắt đầu bằng <code className="font-mono">http://</code> hoặc <code className="font-mono">https://</code>), sau đó chọn tệp để kiểm lỗi và nạp phiên bản mới. Trên trang tra cứu, mỗi tin rao sẽ có nút <strong>Xem tin gốc</strong> mở trong tab mới.
+                </li>
+              </ol>
+            </div>
+          </div>
+        )}
 
         {/* Provenance Metadata Inputs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

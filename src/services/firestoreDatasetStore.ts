@@ -38,7 +38,11 @@ import type {
   PdfReferenceDocument,
   StateLandPriceRecord,
 } from '../types/valuation';
-import { isValidCoordinatePair, normalizeVietnameseText } from '../utils/formatters';
+import {
+  isValidCoordinatePair,
+  normalizeVietnameseText,
+  sanitizeExternalUrl,
+} from '../utils/formatters';
 import {
   computeSha256Hex,
   encodeGeohash,
@@ -189,6 +193,7 @@ export interface AdminOverviewSnapshot {
   versions: Record<DatasetKind, FirestoreDatasetVersionSummary[]>;
   activationHistory: ActivationHistoryRecord[];
   pdfDocuments: PdfReferenceDocument[];
+  marketSurveySourceUrl: string | null;
 }
 
 export interface ImportProgressUpdate {
@@ -1498,22 +1503,105 @@ export async function ensureDatasetCategoriesSeeded(): Promise<void> {
   }
 }
 
+const MARKET_SOURCE_URL_PREFIX = 'URL nguồn khảo sát: ';
+const MAX_MARKET_SOURCE_URL_LENGTH = 450;
+
+/**
+ * Extracts a validated http(s) URL stored inside `/dataset_categories/market_survey.description`.
+ * Never invents or defaults to a fake URL when none has been configured by Admin.
+ */
+export function extractMarketSurveySourceUrl(description: unknown): string | null {
+  if (typeof description !== 'string') return null;
+  const match = description.match(/https?:\/\/[^\s]+/i);
+  if (!match) return null;
+  return sanitizeExternalUrl(match[0]);
+}
+
+/**
+ * Public read-only fetch of the Admin-configured Market Survey source website URL
+ * stored in the existing `/dataset_categories/market_survey` document (no schema/rules change).
+ */
+export async function fetchMarketSurveySourceUrl(): Promise<string | null> {
+  try {
+    const ref = doc(db, FIRESTORE_COLLECTIONS.datasetCategories, 'market_survey');
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    return extractMarketSurveySourceUrl(snap.data()?.description);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Admin-only update of the Market Survey source website URL persisted in
+ * `/dataset_categories/market_survey.description` (adheres strictly to existing firestore.rules).
+ * Passing an empty string clears the configured URL and restores the default category description.
+ */
+export async function saveMarketSurveySourceUrl(rawUrl: string): Promise<string | null> {
+  assertAuthenticatedAdmin();
+  const trimmed = rawUrl.trim();
+  let normalizedUrl: string | null = null;
+  let nextDescription = DEFAULT_CATEGORY_METADATA.market_survey.description;
+
+  if (trimmed.length > 0) {
+    if (trimmed.length > MAX_MARKET_SOURCE_URL_LENGTH) {
+      throw new Error(
+        `Đường dẫn nguồn quá dài (tối đa ${MAX_MARKET_SOURCE_URL_LENGTH} ký tự).`
+      );
+    }
+    const safe = sanitizeExternalUrl(trimmed);
+    if (!safe) {
+      throw new Error(
+        'Đường dẫn website nguồn không hợp lệ. Vui lòng nhập URL đầy đủ bắt đầu bằng http:// hoặc https://'
+      );
+    }
+    normalizedUrl = safe;
+    nextDescription = `${MARKET_SOURCE_URL_PREFIX}${safe}`.slice(0, 500);
+  }
+
+  const ref = doc(db, FIRESTORE_COLLECTIONS.datasetCategories, 'market_survey');
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const meta = DEFAULT_CATEGORY_METADATA.market_survey;
+      await setDoc(ref, {
+        datasetKind: 'market_survey',
+        displayName: meta.displayName,
+        description: nextDescription,
+        enabled: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        description: nextDescription,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return normalizedUrl;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'dataset_categories/market_survey');
+  }
+}
+
 export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
   assertAuthenticatedAdmin();
   try {
-    const [activePointers, versionsSnap, historySnap, pdfDocuments] = await Promise.all([
-      fetchActiveVersionPointers(),
-      getDocs(
-        query(collection(db, FIRESTORE_COLLECTIONS.datasetVersions), limit(ADMIN_LIST_QUERY_LIMIT))
-      ),
-      getDocs(
-        query(
-          collection(db, FIRESTORE_COLLECTIONS.activationHistory),
-          limit(ADMIN_LIST_QUERY_LIMIT)
-        )
-      ),
-      fetchPublicPdfDocuments(),
-    ]);
+    const [activePointers, versionsSnap, historySnap, pdfDocuments, marketSurveySourceUrl] =
+      await Promise.all([
+        fetchActiveVersionPointers(),
+        getDocs(
+          query(collection(db, FIRESTORE_COLLECTIONS.datasetVersions), limit(ADMIN_LIST_QUERY_LIMIT))
+        ),
+        getDocs(
+          query(
+            collection(db, FIRESTORE_COLLECTIONS.activationHistory),
+            limit(ADMIN_LIST_QUERY_LIMIT)
+          )
+        ),
+        fetchPublicPdfDocuments(),
+        fetchMarketSurveySourceUrl(),
+      ]);
 
     const versions: Record<DatasetKind, FirestoreDatasetVersionSummary[]> = {
       state_price: [],
@@ -1580,6 +1668,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
       versions,
       activationHistory,
       pdfDocuments,
+      marketSurveySourceUrl,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'admin_overview');

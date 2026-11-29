@@ -31,17 +31,23 @@ import {
   formatCurrencyVnd,
   formatDateTimeVi,
   isValidCoordinatePair,
+  normalizeVietnameseText,
   sanitizeExternalUrl,
 } from '../../utils/formatters';
 import {
   EMPTY_MARKET_DATA_MESSAGE,
   formatDistanceVi,
   runUnifiedLandPriceLookup,
+  stripAdminPrefix,
   validateCoordinateForKhanhHoa,
   type MatchedLookupItem,
 } from '../../utils/geoLookup';
 import { reverseGeocodeInBrowser } from '../../utils/reverseGeocodeClient';
-import { queryTargetedRecordsFromFirestore } from '../../services/firestoreDatasetStore';
+import {
+  fetchMarketSurveySourceUrl,
+  queryTargetedRecordsFromFirestore,
+} from '../../services/firestoreDatasetStore';
+import { SearchableSelect } from '../ui/SearchableSelect';
 
 interface PhotoExifSummary {
   fileName: string;
@@ -73,6 +79,52 @@ function formatPriceRange(min: number | null, max: number | null): string {
   return `${formatCurrencyVnd(min)} – ${formatCurrencyVnd(max)}`;
 }
 
+function matchesLocationLabel(query: string, candidate: string): boolean {
+  const q = stripAdminPrefix(query);
+  const c = stripAdminPrefix(candidate);
+  if (!q || !c) return false;
+  if (q === c) return true;
+  return q.length >= 3 && (c.includes(q) || q.includes(c));
+}
+
+function isDistrictWideLabel(ward: string): boolean {
+  const norm = normalizeVietnameseText(ward)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (
+    norm === 'toan huyen' ||
+    norm === 'toan thi xa' ||
+    norm === 'toan thanh pho' ||
+    norm === 'toan tinh' ||
+    norm === 'toan dia ban'
+  );
+}
+
+function isSubAreaDistrictValue(recDistrict: string, recWard: string): boolean {
+  const normDist = normalizeVietnameseText(recDistrict)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normDist) return true;
+  if (
+    normDist.startsWith('dia ban ') ||
+    normDist.startsWith('doan qua ') ||
+    normDist.startsWith('duong lien xa') ||
+    normDist.startsWith('dat o ven truc') ||
+    normDist.startsWith('truc chinh')
+  ) {
+    return true;
+  }
+  if (recWard && matchesLocationLabel(recWard, recDistrict)) {
+    return true;
+  }
+  return false;
+}
+
+const NO_GPS_INFO_MESSAGE =
+  'Ảnh chưa có thông tin GPS. Bạn vẫn có thể tra cứu bằng cách chọn địa bàn hoặc nhập tên đường bên dưới.';
+
 export const QuickLookupModule: React.FC = () => {
   const {
     activeStateRecords,
@@ -90,6 +142,7 @@ export const QuickLookupModule: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const locationSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Photo & EXIF state (browser-only, zero Firebase Storage upload)
   const [photo, setPhoto] = useState<PhotoExifSummary | null>(null);
@@ -100,6 +153,9 @@ export const QuickLookupModule: React.FC = () => {
   const [geocoding, setGeocoding] = useState(false);
   const [reverseGeo, setReverseGeo] = useState<ReverseGeocodeResult | null>(null);
 
+  // Optional Admin-configured Market Survey source website URL
+  const [marketSurveySourceUrl, setMarketSurveySourceUrl] = useState<string | null>(null);
+
   // Query inputs (auto-populated from EXIF + reverse geocoding, editable by user)
   const [latInput, setLatInput] = useState('');
   const [lngInput, setLngInput] = useState('');
@@ -108,7 +164,7 @@ export const QuickLookupModule: React.FC = () => {
   const [streetName, setStreetName] = useState('');
   const [landType, setLandType] = useState('');
   const [radiusMeters, setRadiusMeters] = useState(1000);
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(true);
 
   // Targeted Firestore query results for datasets > 500 rows
   const [targetedRecords, setTargetedRecords] = useState<{
@@ -132,29 +188,175 @@ export const QuickLookupModule: React.FC = () => {
     };
   }, []);
 
-  // Derive distinct districts/wards from loaded datasets for quick datalist suggestions
-  const locationSuggestions = useMemo(() => {
-    const districts = new Set<string>();
-    const wards = new Set<string>();
-    const streets = new Set<string>();
-
-    for (const r of activeStateRecords) {
-      if (r.districtCity) districts.add(r.districtCity);
-      if (r.wardCommune && r.wardCommune !== 'Toàn huyện') wards.add(r.wardCommune);
-      if (r.streetName && r.streetName !== '-') streets.add(r.streetName);
-    }
-    for (const r of activeEcovisRecords) {
-      if (r.districtCity) districts.add(r.districtCity);
-      if (r.wardCommune && r.wardCommune !== 'Toàn huyện') wards.add(r.wardCommune);
-      if (r.streetName && r.streetName !== '-') streets.add(r.streetName);
-    }
-
-    return {
-      districts: Array.from(districts).sort((a, b) => a.localeCompare(b, 'vi')),
-      wards: Array.from(wards).sort((a, b) => a.localeCompare(b, 'vi')),
-      streets: Array.from(streets).sort((a, b) => a.localeCompare(b, 'vi')),
+  useEffect(() => {
+    let active = true;
+    void fetchMarketSurveySourceUrl().then((url) => {
+      if (active) setMarketSurveySourceUrl(url);
+    });
+    return () => {
+      active = false;
     };
-  }, [activeStateRecords, activeEcovisRecords]);
+  }, [serverDatasetStatus]);
+
+  // Real dataset records for cascading pre-01/07/2025 dropdown options (zero fabricated locations)
+  const allLocationRecords = useMemo(
+    () => [
+      ...activeStateRecords.map((r) => ({
+        districtCity: r.districtCity || '',
+        wardCommune: r.wardCommune || '',
+        streetName: r.streetName || '',
+        landType: r.landType || '',
+      })),
+      ...activeEcovisRecords.map((r) => ({
+        districtCity: r.districtCity || '',
+        wardCommune: r.wardCommune || '',
+        streetName: r.streetName || '',
+        landType: r.landType || '',
+      })),
+    ],
+    [activeStateRecords, activeEcovisRecords]
+  );
+
+  const districtOptions = useMemo(() => {
+    const primaryDistricts = new Set<string>();
+    const fallbackDistricts = new Set<string>();
+
+    for (const r of allLocationRecords) {
+      const dist = r.districtCity.trim();
+      if (!dist) continue;
+      fallbackDistricts.add(dist);
+      if (!isSubAreaDistrictValue(dist, r.wardCommune)) {
+        primaryDistricts.add(dist);
+      }
+    }
+
+    const source = primaryDistricts.size > 0 ? primaryDistricts : fallbackDistricts;
+    return Array.from(source).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [allLocationRecords]);
+
+  const recordsForDistrict = useMemo(() => {
+    const selectedDist = districtCity.trim();
+    if (!selectedDist) return allLocationRecords;
+
+    const directMatches = allLocationRecords.filter((r) =>
+      matchesLocationLabel(selectedDist, r.districtCity)
+    );
+    const hasSpecificWards = directMatches.some(
+      (r) => r.wardCommune.trim() && !isDistrictWideLabel(r.wardCommune)
+    );
+    if (hasSpecificWards) {
+      return directMatches;
+    }
+    if (directMatches.length > 0) {
+      const subAreaRecords = allLocationRecords.filter((r) =>
+        isSubAreaDistrictValue(r.districtCity, r.wardCommune)
+      );
+      return [...directMatches, ...subAreaRecords];
+    }
+    return [];
+  }, [allLocationRecords, districtCity]);
+
+  const wardOptions = useMemo(() => {
+    const wards = new Set<string>();
+    for (const r of recordsForDistrict) {
+      const w = r.wardCommune.trim();
+      if (w && !isDistrictWideLabel(w)) {
+        wards.add(w);
+      }
+    }
+    return Array.from(wards).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [recordsForDistrict]);
+
+  const recordsForWard = useMemo(() => {
+    const selectedWard = wardCommune.trim();
+    if (!selectedWard) return recordsForDistrict;
+    return recordsForDistrict.filter((r) => matchesLocationLabel(selectedWard, r.wardCommune));
+  }, [recordsForDistrict, wardCommune]);
+
+  const streetOptions = useMemo(() => {
+    const streets = new Set<string>();
+    for (const r of recordsForWard) {
+      const s = r.streetName.trim();
+      if (s && s !== '-') {
+        streets.add(s);
+      }
+    }
+    return Array.from(streets).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [recordsForWard]);
+
+  const landTypeOptions = useMemo(() => {
+    const selectedStreet = streetName.trim();
+    let pool = recordsForWard;
+    if (selectedStreet) {
+      const streetMatched = recordsForWard.filter((r) =>
+        matchesLocationLabel(selectedStreet, r.streetName)
+      );
+      if (streetMatched.length > 0) {
+        pool = streetMatched;
+      }
+    }
+    if (pool.length === 0) {
+      pool = allLocationRecords;
+    }
+
+    const types = new Set<string>();
+    for (const r of pool) {
+      const t = r.landType.trim();
+      if (t) types.add(t);
+    }
+    return Array.from(types).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [recordsForWard, streetName, allLocationRecords]);
+
+  const handleDistrictChange = (nextDistrict: string) => {
+    setDistrictCity(nextDistrict);
+    if (
+      nextDistrict.trim() &&
+      districtOptions.includes(nextDistrict) &&
+      nextDistrict !== districtCity
+    ) {
+      const directMatches = allLocationRecords.filter((r) =>
+        matchesLocationLabel(nextDistrict, r.districtCity)
+      );
+      const hasSpecificWards = directMatches.some(
+        (r) => r.wardCommune.trim() && !isDistrictWideLabel(r.wardCommune)
+      );
+      const scoped = hasSpecificWards
+        ? directMatches
+        : directMatches.length > 0
+        ? [
+            ...directMatches,
+            ...allLocationRecords.filter((r) =>
+              isSubAreaDistrictValue(r.districtCity, r.wardCommune)
+            ),
+          ]
+        : [];
+
+      if (
+        wardCommune.trim() &&
+        scoped.length > 0 &&
+        !scoped.some((r) => matchesLocationLabel(wardCommune, r.wardCommune))
+      ) {
+        setWardCommune('');
+        setStreetName('');
+      }
+    }
+  };
+
+  const handleWardChange = (nextWard: string) => {
+    setWardCommune(nextWard);
+    if (nextWard.trim() && wardOptions.includes(nextWard) && nextWard !== wardCommune) {
+      const scoped = recordsForDistrict.filter((r) =>
+        matchesLocationLabel(nextWard, r.wardCommune)
+      );
+      if (
+        streetName.trim() &&
+        scoped.length > 0 &&
+        !scoped.some((r) => matchesLocationLabel(streetName, r.streetName))
+      ) {
+        setStreetName('');
+      }
+    }
+  };
 
   const parsedLat = parseNumericCoord(latInput);
   const parsedLng = parseNumericCoord(lngInput);
@@ -216,10 +418,10 @@ export const QuickLookupModule: React.FC = () => {
           exifLng = Number(gps.longitude.toFixed(6));
         }
         const meta = await exifr
-          .parse(file, ['DateTimeOriginal', 'CreateDate', 'Make', 'Model'])
+          .parse(file, ['DateTimeOriginal', 'CreateDate', 'ModifyDate', 'Make', 'Model'])
           .catch(() => null);
         if (meta) {
-          const dt = meta.DateTimeOriginal || meta.CreateDate;
+          const dt = meta.DateTimeOriginal || meta.CreateDate || meta.ModifyDate;
           if (dt instanceof Date && !Number.isNaN(dt.getTime())) {
             capturedAt = dt.toISOString();
           } else if (typeof dt === 'string' && dt.trim()) {
@@ -252,14 +454,19 @@ export const QuickLookupModule: React.FC = () => {
         setDistrictCity('');
         setWardCommune('');
         setStreetName('');
+        setShowAdvancedFilters(true);
         void runReverseGeocode(exifLat, exifLng);
       } else {
         setLatInput('');
         setLngInput('');
-        setPhotoNotice(
-          'Ảnh chưa có tọa độ GPS trong EXIF (thường do ảnh bị nén qua Zalo/Messenger hoặc tắt định vị khi chụp). Vui lòng tải ảnh gốc từ GeoSnapCam hoặc nhập địa chỉ / tọa độ bên dưới.'
-        );
+        setPhotoNotice(NO_GPS_INFO_MESSAGE);
         setShowAdvancedFilters(true);
+        window.setTimeout(() => {
+          locationSectionRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
+        }, 120);
       }
     } finally {
       setReadingPhoto(false);
@@ -435,7 +642,7 @@ export const QuickLookupModule: React.FC = () => {
       )}
 
       {/* STEP 1: GeoSnapCam Photo Upload & GPS Extraction */}
-      <section className="banking-card overflow-hidden">
+      <section className="banking-card overflow-visible">
         <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#E2E5E9] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#FDF2F3] border border-[#E8B8BC] text-[#9D1D26]">
@@ -535,10 +742,21 @@ export const QuickLookupModule: React.FC = () => {
                       {photo.capturedAt && <span>Chụp lúc: {formatDateTimeVi(photo.capturedAt)}</span>}
                       {photo.cameraModel && <span>Thiết bị: {photo.cameraModel}</span>}
                     </div>
+                    <div className="text-[11px] text-[#4B5563]">
+                      Lưu ý: Tọa độ ảnh chỉ hỗ trợ gợi ý khu vực, không phải bằng chứng pháp lý về ranh giới thửa đất. Bạn có thể điều chỉnh địa bàn bên dưới trước khi tra cứu.
+                    </div>
                   </div>
                 ) : (
-                  <div className="text-xs text-[#9D1D26] font-medium">
-                    Không tìm thấy tọa độ GPS trong EXIF của tệp ảnh này.
+                  <div className="space-y-1">
+                    <div className="text-xs text-[#4B5563] leading-relaxed">
+                      {NO_GPS_INFO_MESSAGE}
+                    </div>
+                    {(photo.capturedAt || photo.cameraModel) && (
+                      <div className="text-xs text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
+                        {photo.capturedAt && <span>Chụp lúc: {formatDateTimeVi(photo.capturedAt)}</span>}
+                        {photo.cameraModel && <span>Thiết bị: {photo.cameraModel}</span>}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -551,7 +769,7 @@ export const QuickLookupModule: React.FC = () => {
 
                 {!geocoding && reverseGeo?.available && (
                   <div className="text-xs text-[#1F2429] bg-white border border-[#E2E5E9] rounded px-2.5 py-2">
-                    <span className="font-semibold text-[#0B5D3F]">Vị trí gợi ý: </span>
+                    <span className="font-semibold text-[#0B5D3F]">Vị trí gợi ý từ GPS: </span>
                     <span>{reverseGeo.displayName}</span>
                   </div>
                 )}
@@ -563,9 +781,9 @@ export const QuickLookupModule: React.FC = () => {
             </div>
           )}
 
-          {photoNotice && (
-            <div className="rounded-md border border-[#E5D3A8] bg-[#FFFBEB] px-3.5 py-2.5 text-[13px] text-[#784A0A] flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
+          {photoNotice && !photo && (
+            <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-3.5 py-2.5 text-[13px] text-[#174632] flex items-start gap-2">
+              <Info className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
               <span>{photoNotice}</span>
             </div>
           )}
@@ -579,10 +797,13 @@ export const QuickLookupModule: React.FC = () => {
 
           {/* Location Confirmation / Manual Input Panel */}
           {(showAdvancedFilters || photo !== null || hasAnyActiveInput) && (
-            <div className="pt-3 border-t border-[#E2E5E9] space-y-3">
-              <div className="flex items-center justify-between gap-2">
+            <div
+              ref={locationSectionRef}
+              className="pt-3 border-t border-[#E2E5E9] space-y-3 scroll-mt-20"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-[13px] font-semibold text-[#1F2429]">
-                  Xác nhận địa bàn &amp; tuyến đường tra cứu
+                  Xác nhận địa bàn &amp; tuyến đường tra cứu (trước sát nhập 01/07/2025)
                 </h3>
                 {isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
                   <button
@@ -595,82 +816,55 @@ export const QuickLookupModule: React.FC = () => {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="lookup-district" className="banking-label">
-                    Huyện / Thị xã / TP
-                  </label>
-                  <input
-                    id="lookup-district"
-                    list="khanh-hoa-districts"
-                    value={districtCity}
-                    onChange={(e) => setDistrictCity(e.target.value)}
-                    placeholder="VD: Huyện Khánh Sơn, TP. Nha Trang"
-                    className="banking-input"
-                  />
-                  <datalist id="khanh-hoa-districts">
-                    {locationSuggestions.districts.map((d) => (
-                      <option key={d} value={d} />
-                    ))}
-                  </datalist>
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <SearchableSelect
+                  id="lookup-district"
+                  label="Huyện / Thị xã / TP"
+                  value={districtCity}
+                  options={districtOptions}
+                  placeholder="Chọn hoặc tìm Huyện / TP..."
+                  onChange={handleDistrictChange}
+                />
 
-                <div>
-                  <label htmlFor="lookup-ward" className="banking-label">
-                    Xã / Phường / Thị trấn
-                  </label>
-                  <input
-                    id="lookup-ward"
-                    list="khanh-hoa-wards"
-                    value={wardCommune}
-                    onChange={(e) => setWardCommune(e.target.value)}
-                    placeholder="VD: Thị trấn Tô Hạp"
-                    className="banking-input"
-                  />
-                  <datalist id="khanh-hoa-wards">
-                    {locationSuggestions.wards.map((w) => (
-                      <option key={w} value={w} />
-                    ))}
-                  </datalist>
-                </div>
+                <SearchableSelect
+                  id="lookup-ward"
+                  label="Xã / Phường / Thị trấn"
+                  value={wardCommune}
+                  options={wardOptions}
+                  placeholder="Chọn hoặc tìm Xã / Phường..."
+                  emptyOptionsHint={
+                    districtCity.trim()
+                      ? 'Không có danh sách Xã/Phường cho địa bàn này — bạn có thể nhập thủ công.'
+                      : 'Chưa có danh sách Xã/Phường — bạn có thể nhập thủ công.'
+                  }
+                  onChange={handleWardChange}
+                />
 
-                <div>
-                  <label htmlFor="lookup-street" className="banking-label">
-                    Tên đường / Tuyến đường
-                  </label>
-                  <input
-                    id="lookup-street"
-                    list="khanh-hoa-streets"
-                    value={streetName}
-                    onChange={(e) => setStreetName(e.target.value)}
-                    placeholder="VD: Trần Phú, Âu Cơ..."
-                    className="banking-input"
-                  />
-                  <datalist id="khanh-hoa-streets">
-                    {locationSuggestions.streets.map((s) => (
-                      <option key={s} value={s} />
-                    ))}
-                  </datalist>
-                </div>
+                <SearchableSelect
+                  id="lookup-street"
+                  label="Tên đường / Tuyến đường"
+                  value={streetName}
+                  options={streetOptions}
+                  placeholder="Chọn hoặc tìm tên đường..."
+                  emptyOptionsHint="Không có tuyến đường tương ứng trong danh sách — bạn có thể nhập thủ công."
+                  onChange={setStreetName}
+                />
+
+                <SearchableSelect
+                  id="lookup-landtype"
+                  label="Loại đất (tùy chọn)"
+                  value={landType}
+                  options={landTypeOptions}
+                  placeholder="Để trống hoặc chọn loại đất..."
+                  clearOptionLabel="Tất cả loại đất (bỏ lọc)"
+                  onChange={setLandType}
+                />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label htmlFor="lookup-landtype" className="banking-label">
-                    Loại đất (tùy chọn)
-                  </label>
-                  <input
-                    id="lookup-landtype"
-                    value={landType}
-                    onChange={(e) => setLandType(e.target.value)}
-                    placeholder="VD: Đất ở, Đất trồng cây lâu năm"
-                    className="banking-input"
-                  />
-                </div>
-
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label htmlFor="lookup-lat" className="banking-label">
-                    Vĩ độ (Latitude)
+                    Vĩ độ (Latitude · tùy chọn)
                   </label>
                   <input
                     id="lookup-lat"
@@ -684,7 +878,7 @@ export const QuickLookupModule: React.FC = () => {
 
                 <div>
                   <label htmlFor="lookup-lng" className="banking-label">
-                    Kinh độ (Longitude)
+                    Kinh độ (Longitude · tùy chọn)
                   </label>
                   <input
                     id="lookup-lng"
@@ -1021,9 +1215,22 @@ export const QuickLookupModule: React.FC = () => {
                   Giá thị trường tham khảo
                 </h3>
               </div>
-              <span className="text-xs text-[#6B7280]">
-                Chỉ mang tính chất tham khảo · Giá rao bán, không phải giá giao dịch thành công
-              </span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#6B7280]">
+                <span>
+                  Chỉ mang tính chất tham khảo · Giá rao bán, không phải giá giao dịch thành công
+                </span>
+                {marketSurveySourceUrl && (
+                  <a
+                    href={marketSurveySourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline whitespace-nowrap"
+                  >
+                    Mở website nguồn khảo sát
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
             </div>
 
             <div className="p-4 sm:p-5 space-y-3">
