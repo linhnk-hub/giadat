@@ -1,6 +1,10 @@
 import type { ReverseGeocodeResult } from '../types/valuation';
 import { isValidCoordinatePair, normalizeVietnameseText } from './formatters';
 import { validateCoordinateForKhanhHoa } from './geoLookup';
+import {
+  findKhanhHoaDistrictPre2025,
+  resolveCanonicalWardPre2025,
+} from '../constants/khanhHoaAdminUnitsPre2025';
 
 /**
  * Direct browser reverse geocoding via OpenStreetMap Nominatim.
@@ -77,24 +81,49 @@ export async function reverseGeocodeInBrowser(
       addr.highway ||
       addr.neighbourhood ||
       '';
-    const wardCommune =
-      addr.quarter ||
-      addr.suburb ||
-      addr.village ||
-      addr.town ||
-      addr.hamlet ||
-      addr.city_district ||
-      '';
-    const districtCity =
-      addr.county ||
-      addr.city ||
-      addr.district ||
-      addr.municipality ||
-      addr.state_district ||
-      '';
+    const rawWardCandidates = [
+      addr.quarter,
+      addr.suburb,
+      addr.village,
+      addr.town,
+      addr.hamlet,
+      addr.city_district,
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    const rawDistrictCandidates = [
+      addr.county,
+      addr.city,
+      addr.district,
+      addr.municipality,
+      addr.state_district,
+      addr.town,
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
     const province = addr.state || addr.province || addr.region || '';
     const country = addr.country || '';
     const displayName = data.display_name || '';
+
+    // Resolve against canonical pre-01/07/2025 Khánh Hòa catalog when coordinates are in Khánh Hòa
+    let districtCity = rawDistrictCandidates[0] || '';
+    let wardCommune = rawWardCandidates[0] || '';
+
+    for (const candidate of rawDistrictCandidates) {
+      const matched = findKhanhHoaDistrictPre2025(candidate);
+      if (matched) {
+        districtCity = matched.name;
+        break;
+      }
+    }
+
+    for (const candidate of rawWardCandidates) {
+      const matchedWard = resolveCanonicalWardPre2025(candidate, districtCity || undefined);
+      if (matchedWard) {
+        wardCommune = matchedWard.ward;
+        if (!findKhanhHoaDistrictPre2025(districtCity)) {
+          districtCity = matchedWard.district;
+        }
+        break;
+      }
+    }
 
     const combinedNorm = normalizeVietnameseText(`${displayName} ${province} ${districtCity}`);
     const inKhanhHoa = combinedNorm.includes('khanh hoa') ? true : geoCheck.inKhanhHoa;

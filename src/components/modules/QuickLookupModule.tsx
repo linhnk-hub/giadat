@@ -49,7 +49,10 @@ import {
   runBrowserImageOcr,
   type BrowserOcrProgress,
 } from '../../utils/browserImageOcr';
-import type { ParsedImageOcrResult } from '../../utils/imageOcrParser';
+import {
+  reconcileLocationForLookup,
+  type ParsedImageOcrResult,
+} from '../../utils/imageOcrParser';
 import {
   fetchMarketSurveySourceUrls,
   queryTargetedRecordsFromFirestore,
@@ -63,6 +66,7 @@ import {
   KHANH_HOA_DISTRICT_OPTIONS_PRE_2025,
   resolveCanonicalWardPre2025,
 } from '../../constants/khanhHoaAdminUnitsPre2025';
+import { buildGroupedLandTypeOptions } from '../../constants/vietnamLandTypes';
 
 interface PhotoExifSummary {
   fileName: string;
@@ -124,6 +128,8 @@ export const QuickLookupModule: React.FC = () => {
   const previewUrlRef = useRef<string | null>(null);
   const locationSectionRef = useRef<HTMLDivElement | null>(null);
   const photoRunIdRef = useRef(0);
+  const latestOcrRef = useRef<ParsedImageOcrResult | null>(null);
+  const latestReverseGeoRef = useRef<ReverseGeocodeResult | null>(null);
 
   // Photo, EXIF & Browser OCR state (100% client-side, zero image upload)
   const [photo, setPhoto] = useState<PhotoExifSummary | null>(null);
@@ -241,28 +247,19 @@ export const QuickLookupModule: React.FC = () => {
     return Array.from(streets).sort((a, b) => a.localeCompare(b, 'vi'));
   }, [recordsForWard]);
 
-  const landTypeOptions = useMemo(() => {
-    const selectedStreet = streetName.trim();
-    let pool = recordsForWard;
-    if (selectedStreet) {
-      const streetMatched = recordsForWard.filter((r) =>
-        matchesLocationLabel(selectedStreet, r.streetName)
-      );
-      if (streetMatched.length > 0) {
-        pool = streetMatched;
-      }
-    }
-    if (pool.length === 0) {
-      pool = allLocationRecords;
-    }
+  const allLocationRecordsRef = useRef(allLocationRecords);
+  allLocationRecordsRef.current = allLocationRecords;
 
-    const types = new Set<string>();
-    for (const r of pool) {
+  // Full statutory Vietnamese land classification catalog (Article 9, Land Law 2024)
+  // plus any extra unique land-type labels present in the currently active dataset.
+  const groupedLandTypeSelect = useMemo(() => {
+    const datasetTypes: string[] = [];
+    for (const r of allLocationRecords) {
       const t = r.landType.trim();
-      if (t) types.add(t);
+      if (t) datasetTypes.push(t);
     }
-    return Array.from(types).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [recordsForWard, streetName, allLocationRecords]);
+    return buildGroupedLandTypeOptions(datasetTypes);
+  }, [allLocationRecords]);
 
   const handleDistrictChange = (nextDistrict: string) => {
     setDistrictCity(nextDistrict);
@@ -327,46 +324,75 @@ export const QuickLookupModule: React.FC = () => {
     hasLargeDatasetRequiringTargetedQuery.ecovis ||
     hasLargeDatasetRequiringTargetedQuery.market_survey;
 
-  const runReverseGeocode = useCallback(async (lat: number, lng: number) => {
-    setGeocoding(true);
-    try {
-      const geo = await reverseGeocodeInBrowser(lat, lng);
-      setReverseGeo(geo);
-      if (geo.available) {
-        const canonicalDist = geo.districtCity
-          ? findKhanhHoaDistrictPre2025(geo.districtCity)
-          : null;
-        const canonicalWard = geo.wardCommune
-          ? resolveCanonicalWardPre2025(geo.wardCommune, canonicalDist?.name || geo.districtCity)
-          : null;
+  const applyReconciledLocationToForm = useCallback(
+    (
+      ocrParsed: ParsedImageOcrResult | null,
+      geo: ReverseGeocodeResult | null,
+      overwriteExisting: boolean
+    ) => {
+      const reconciled = reconcileLocationForLookup({
+        ocrAddress: ocrParsed?.hasAddress ? ocrParsed.address : null,
+        reverseGeo: geo,
+        datasetRecords: allLocationRecordsRef.current,
+      });
 
-        const nextDistrict = canonicalDist?.name || canonicalWard?.district || geo.districtCity;
-        const nextWard = canonicalWard?.ward || geo.wardCommune;
-
-        if (nextDistrict) setDistrictCity((prev) => prev || nextDistrict);
-        if (nextWard) setWardCommune((prev) => prev || nextWard);
-        if (geo.streetName) setStreetName((prev) => prev || geo.streetName);
-      }
-    } finally {
-      setGeocoding(false);
-    }
-  }, []);
-
-  const applyOcrAddressToForm = useCallback(
-    (parsed: ParsedImageOcrResult, overwriteExisting: boolean) => {
-      if (!parsed.hasAddress) return;
-      const { districtCity: d, wardCommune: w, streetName: s } = parsed.address;
       if (overwriteExisting) {
-        if (d) setDistrictCity(d);
-        if (w) setWardCommune(w);
-        if (s) setStreetName(s);
+        if (reconciled.districtCity) setDistrictCity(reconciled.districtCity);
+        if (reconciled.wardCommune) setWardCommune(reconciled.wardCommune);
+        if (reconciled.streetName) setStreetName(reconciled.streetName);
       } else {
-        if (d) setDistrictCity((prev) => prev || d);
-        if (w) setWardCommune((prev) => prev || w);
-        if (s) setStreetName((prev) => prev || s);
+        if (reconciled.districtCity) setDistrictCity((prev) => prev || reconciled.districtCity);
+        if (reconciled.wardCommune) setWardCommune((prev) => prev || reconciled.wardCommune);
+        if (reconciled.streetName) {
+          // Upgrade unaccented OCR street to canonical accented dataset/OSM street when applicable
+          setStreetName((prev) => {
+            if (!prev.trim()) return reconciled.streetName;
+            if (
+              stripAdminPrefix(prev) === stripAdminPrefix(reconciled.streetName) &&
+              reconciled.streetName !== prev
+            ) {
+              return reconciled.streetName;
+            }
+            return prev;
+          });
+        }
+      }
+
+      if (ocrParsed?.detectedLandType) {
+        setLandType((prev) => prev || ocrParsed.detectedLandType);
       }
     },
     []
+  );
+
+  const runReverseGeocode = useCallback(
+    async (
+      lat: number,
+      lng: number,
+      options?: { runId?: number; overwriteAddress?: boolean }
+    ) => {
+      setGeocoding(true);
+      try {
+        const geo = await reverseGeocodeInBrowser(lat, lng);
+        if (options?.runId !== undefined && photoRunIdRef.current !== options.runId) {
+          return;
+        }
+        latestReverseGeoRef.current = geo;
+        setReverseGeo(geo);
+        if (geo.available) {
+          applyReconciledLocationToForm(
+            latestOcrRef.current,
+            geo,
+            Boolean(options?.overwriteAddress)
+          );
+        }
+      } finally {
+        if (options?.runId === undefined || photoRunIdRef.current === options.runId) {
+          setGeocoding(false);
+        }
+      }
+    },
+    [applyReconciledLocationToForm]
   );
 
   const handleConfirmOcrResult = useCallback(() => {
@@ -376,16 +402,13 @@ export const QuickLookupModule: React.FC = () => {
       setLatInput(String(ocrResult.latitude));
       setLngInput(String(ocrResult.longitude));
       setActiveCoordSource('ocr');
+      void runReverseGeocode(ocrResult.latitude, ocrResult.longitude, {
+        overwriteAddress: !ocrResult.hasAddress,
+      });
     }
 
     if (ocrResult.hasAddress) {
-      applyOcrAddressToForm(ocrResult, true);
-    } else if (
-      ocrResult.hasCoordinates &&
-      ocrResult.latitude !== null &&
-      ocrResult.longitude !== null
-    ) {
-      void runReverseGeocode(ocrResult.latitude, ocrResult.longitude);
+      applyReconciledLocationToForm(ocrResult, latestReverseGeoRef.current, true);
     }
 
     setOcrConfirmed(true);
@@ -396,7 +419,7 @@ export const QuickLookupModule: React.FC = () => {
         block: 'nearest',
       });
     }, 80);
-  }, [ocrResult, applyOcrAddressToForm, runReverseGeocode]);
+  }, [ocrResult, applyReconciledLocationToForm, runReverseGeocode]);
 
   const handleUseExifCoords = useCallback(() => {
     if (!photo || photo.latitude === null || photo.longitude === null) return;
@@ -404,7 +427,7 @@ export const QuickLookupModule: React.FC = () => {
     setLngInput(String(photo.longitude));
     setActiveCoordSource('exif');
     setOcrConfirmed(false);
-    void runReverseGeocode(photo.latitude, photo.longitude);
+    void runReverseGeocode(photo.latitude, photo.longitude, { overwriteAddress: true });
   }, [photo, runReverseGeocode]);
 
   const exifOcrComparison = useMemo(() => {
@@ -427,6 +450,8 @@ export const QuickLookupModule: React.FC = () => {
     if (!file) return;
 
     const runId = ++photoRunIdRef.current;
+    latestOcrRef.current = null;
+    latestReverseGeoRef.current = null;
 
     setReadingPhoto(true);
     setPhotoNotice(null);
@@ -510,7 +535,7 @@ export const QuickLookupModule: React.FC = () => {
         setWardCommune('');
         setStreetName('');
         setShowAdvancedFilters(true);
-        void runReverseGeocode(exifLat, exifLng);
+        void runReverseGeocode(exifLat, exifLng, { runId });
       } else {
         setLatInput('');
         setLngInput('');
@@ -541,11 +566,27 @@ export const QuickLookupModule: React.FC = () => {
     }
 
     const parsed = ocrOutcome.parsed;
+    latestOcrRef.current = parsed;
     setOcrResult(parsed);
 
-    // Auto-fill detected address into editable form fields if currently empty
-    if (parsed.hasAddress) {
-      applyOcrAddressToForm(parsed, false);
+    const hasReliableOcrCoords =
+      parsed.hasCoordinates &&
+      parsed.latitude !== null &&
+      parsed.longitude !== null &&
+      (parsed.coordinateConfidence === 'high' || parsed.coordinateConfidence === 'medium');
+
+    // Auto-fill reliable OCR coordinates when photo has no EXIF GPS and reverse-geocode immediately
+    if (exifLat === null && hasReliableOcrCoords && parsed.latitude !== null && parsed.longitude !== null) {
+      setLatInput(String(parsed.latitude));
+      setLngInput(String(parsed.longitude));
+      setActiveCoordSource('ocr');
+      setOcrConfirmed(true);
+      void runReverseGeocode(parsed.latitude, parsed.longitude, { runId });
+    }
+
+    // Auto-reconcile & fill validated Khánh Hòa pre-01/07/2025 address fields immediately
+    if (parsed.hasAddress || parsed.detectedLandType) {
+      applyReconciledLocationToForm(parsed, latestReverseGeoRef.current, false);
       if (!parsed.hasCoordinates && exifLat === null) {
         setOcrConfirmed(true);
       }
@@ -660,6 +701,8 @@ export const QuickLookupModule: React.FC = () => {
 
   const handleResetLookup = () => {
     photoRunIdRef.current += 1;
+    latestOcrRef.current = null;
+    latestReverseGeoRef.current = null;
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
@@ -879,7 +922,7 @@ export const QuickLookupModule: React.FC = () => {
                         {ocrConfirmed && (
                           <span className="inline-flex items-center gap-0.5 text-[#0B5D3F] font-medium">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            Đã xác nhận
+                            Đã áp dụng tự động
                           </span>
                         )}
                       </span>
@@ -899,7 +942,7 @@ export const QuickLookupModule: React.FC = () => {
                         )}
                     </div>
 
-                    <div className="space-y-1 text-xs text-[#1F2429]">
+                    <div className="space-y-1.5 text-xs text-[#1F2429]">
                       {ocrResult.hasAddress && (
                         <div>
                           <span className="text-[#6B7280]">Địa chỉ nhận diện: </span>
@@ -918,11 +961,37 @@ export const QuickLookupModule: React.FC = () => {
                       {ocrResult.hasCoordinates &&
                         ocrResult.latitude !== null &&
                         ocrResult.longitude !== null && (
-                          <div className="font-mono flex flex-wrap gap-x-4 gap-y-0.5">
-                            <span>LAT: {ocrResult.latitude.toFixed(6)}</span>
-                            <span>LON: {ocrResult.longitude.toFixed(6)}</span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono">
+                            <div className="rounded bg-[#F8F9FA] border border-[#E2E5E9] px-2.5 py-1">
+                              <span className="text-[#6B7280]">LAT: </span>
+                              <span className="font-semibold text-[#1F2429]">
+                                {ocrResult.latitude.toFixed(6)}
+                              </span>
+                            </div>
+                            <div className="rounded bg-[#F8F9FA] border border-[#E2E5E9] px-2.5 py-1">
+                              <span className="text-[#6B7280]">LON: </span>
+                              <span className="font-semibold text-[#1F2429]">
+                                {ocrResult.longitude.toFixed(6)}
+                              </span>
+                            </div>
                           </div>
                         )}
+                      {ocrResult.hasCoordinates && ocrResult.coordinateConfidence === 'low' && (
+                        <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#784A0A] flex items-start gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                          <span>
+                            Tọa độ OCR có độ tin cậy thấp nên hệ thống chưa tự động áp dụng. Vui lòng kiểm tra lại và bấm xác nhận hoặc chỉnh sửa thủ công bên dưới.
+                          </span>
+                        </div>
+                      )}
+                      {ocrResult.hasAddress && !ocrResult.address.matchedCatalog && (
+                        <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#784A0A] flex items-start gap-1.5">
+                          <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                          <span>
+                            Địa chỉ OCR chưa khớp địa bàn Khánh Hòa (trước 01/07/2025) nên hệ thống không tự chọn sai địa bàn. Bạn có thể chọn hoặc nhập thủ công bên dưới.
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -936,7 +1005,7 @@ export const QuickLookupModule: React.FC = () => {
                           ? ocrConfirmed && activeCoordSource === 'ocr'
                             ? 'Áp dụng lại kết quả OCR'
                             : 'Xác nhận sử dụng kết quả OCR'
-                          : 'Áp dụng địa chỉ OCR'}
+                          : 'Áp dụng lại địa chỉ OCR'}
                       </button>
 
                       {photo.latitude !== null &&
@@ -953,6 +1022,69 @@ export const QuickLookupModule: React.FC = () => {
                     </div>
                   </div>
                 )}
+
+                {/* Unified Post-Upload Recognition Summary (auto-filled into editable controls below) */}
+                {!ocrRunning &&
+                  (photo.latitude !== null ||
+                    ocrResult?.hasCoordinates ||
+                    ocrResult?.hasAddress ||
+                    reverseGeo?.available ||
+                    districtCity.trim() ||
+                    wardCommune.trim() ||
+                    streetName.trim()) && (
+                    <div className="rounded border border-[#E2E5E9] bg-white px-3 py-2.5 space-y-1.5 text-xs">
+                      <div className="font-semibold text-[#1F2429]">
+                        Thông tin đã nhận diện &amp; điền tự động (có thể chỉnh sửa bên dưới):
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[#1F2429]">
+                        <div className="sm:col-span-2">
+                          <span className="text-[#6B7280]">Địa chỉ nhận diện: </span>
+                          <span className="font-medium">
+                            {ocrResult?.address.rawAddress ||
+                              reverseGeo?.displayName ||
+                              ([streetName, wardCommune, districtCity].filter(Boolean).join(', ') ||
+                                'Chưa nhận diện được')}
+                          </span>
+                        </div>
+                        <div className="font-mono">
+                          <span className="font-sans text-[#6B7280]">LAT: </span>
+                          <span className="font-medium">
+                            {parsedLat !== null ? parsedLat.toFixed(6) : 'Chưa có'}
+                          </span>
+                        </div>
+                        <div className="font-mono">
+                          <span className="font-sans text-[#6B7280]">LON: </span>
+                          <span className="font-medium">
+                            {parsedLng !== null ? parsedLng.toFixed(6) : 'Chưa có'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#6B7280]">Huyện / Thị xã / TP: </span>
+                          <span className="font-medium">
+                            {districtCity.trim() || 'Chưa xác định (chọn bên dưới)'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#6B7280]">Xã / Phường / Thị trấn: </span>
+                          <span className="font-medium">
+                            {wardCommune.trim() || 'Chưa xác định (chọn bên dưới)'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#6B7280]">Đường / Tuyến đường: </span>
+                          <span className="font-medium">
+                            {streetName.trim() || 'Chưa xác định (nhập bên dưới)'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#6B7280]">Loại đất: </span>
+                          <span className="font-medium">
+                            {landType.trim() || 'Tất cả loại đất (tùy chọn)'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                 {/* EXIF vs OCR cross-check status when both sources have GPS */}
                 {!ocrRunning &&
@@ -1139,8 +1271,10 @@ export const QuickLookupModule: React.FC = () => {
                   id="lookup-landtype"
                   label="Loại đất (tùy chọn)"
                   value={landType}
-                  options={landTypeOptions}
-                  placeholder="Để trống hoặc chọn loại đất..."
+                  options={groupedLandTypeSelect.flatOptions}
+                  optionGroups={groupedLandTypeSelect.groups}
+                  optionSearchKeywords={groupedLandTypeSelect.searchKeywords}
+                  placeholder="Tìm theo tên hoặc mã (ODT, ONT, CLN, TMD)..."
                   clearOptionLabel="Tất cả loại đất (bỏ lọc)"
                   onChange={setLandType}
                 />

@@ -2,11 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { normalizeVietnameseText } from '../../utils/formatters';
 
+export interface SearchableSelectGroup {
+  label: string;
+  options: string[];
+}
+
 export interface SearchableSelectProps {
   id: string;
   label: string;
   value: string;
   options: string[];
+  optionGroups?: SearchableSelectGroup[];
+  optionSearchKeywords?: Record<string, string>;
   placeholder?: string;
   emptyOptionsHint?: string;
   clearOptionLabel?: string;
@@ -14,15 +21,17 @@ export interface SearchableSelectProps {
 }
 
 /**
- * Mobile-friendly searchable dropdown that selects from real dataset options,
- * supports accent-insensitive filtering, one-tap clearing, and seamless manual
- * typing when the dataset has no matching entries.
+ * Mobile-friendly searchable dropdown that selects from real dataset/catalog options,
+ * supports accent-insensitive filtering, optional grouping, one-tap clearing, and
+ * seamless manual typing when no matching entries exist.
  */
 export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   id,
   label,
   value,
   options,
+  optionGroups,
+  optionSearchKeywords,
   placeholder = 'Chọn hoặc nhập để tìm...',
   emptyOptionsHint = 'Chưa có danh sách sẵn — bạn có thể nhập thủ công.',
   clearOptionLabel = 'Tất cả / Bỏ chọn (tìm rộng hơn)',
@@ -48,25 +57,56 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     };
   }, [isOpen]);
 
+  const allFlatOptions = useMemo(() => {
+    if (optionGroups && optionGroups.length > 0) {
+      return optionGroups.flatMap((g) => g.options);
+    }
+    return options;
+  }, [options, optionGroups]);
+
+  const matchesQuery = (opt: string, queryNorm: string): boolean => {
+    if (normalizeVietnameseText(opt).includes(queryNorm)) return true;
+    const extra = optionSearchKeywords?.[opt];
+    if (extra && normalizeVietnameseText(extra).includes(queryNorm)) return true;
+    return false;
+  };
+
+  const isExactSelected = useMemo(() => {
+    const queryNorm = normalizeVietnameseText(value).trim();
+    if (!queryNorm) return false;
+    return allFlatOptions.some((opt) => normalizeVietnameseText(opt) === queryNorm);
+  }, [allFlatOptions, value]);
+
   const filteredOptions = useMemo(() => {
     const queryNorm = normalizeVietnameseText(value).trim();
-    if (!queryNorm) return options;
-    const exactOrContains = options.filter((opt) =>
-      normalizeVietnameseText(opt).includes(queryNorm)
-    );
-    // If current value matches an option exactly, keep full list accessible when reopening dropdown
-    const isExactSelected = options.some(
-      (opt) => normalizeVietnameseText(opt) === queryNorm
-    );
-    return isExactSelected ? options : exactOrContains;
-  }, [options, value]);
+    if (!queryNorm || isExactSelected) return allFlatOptions;
+    return allFlatOptions.filter((opt) => matchesQuery(opt, queryNorm));
+  }, [allFlatOptions, value, isExactSelected, optionSearchKeywords]);
+
+  const filteredGroups = useMemo(() => {
+    if (!optionGroups || optionGroups.length === 0) return null;
+    const queryNorm = normalizeVietnameseText(value).trim();
+    if (!queryNorm || isExactSelected) {
+      return optionGroups.filter((g) => g.options.length > 0);
+    }
+    return optionGroups
+      .map((g) => ({
+        label: g.label,
+        options: g.options.filter(
+          (opt) =>
+            matchesQuery(opt, queryNorm) ||
+            normalizeVietnameseText(g.label).includes(queryNorm)
+        ),
+      }))
+      .filter((g) => g.options.length > 0);
+  }, [optionGroups, value, isExactSelected, optionSearchKeywords]);
 
   const hasExactMatch = useMemo(() => {
     const trimmed = value.trim();
     if (!trimmed) return false;
     const norm = normalizeVietnameseText(trimmed);
-    return options.some((opt) => normalizeVietnameseText(opt) === norm);
-  }, [options, value]);
+    return allFlatOptions.some((opt) => normalizeVietnameseText(opt) === norm);
+  }, [allFlatOptions, value]);
 
   const handleSelect = (nextValue: string) => {
     onChange(nextValue);
@@ -88,6 +128,33 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       inputRef.current?.focus();
     }
   };
+
+  const renderOptionButton = (opt: string) => {
+    const selected =
+      normalizeVietnameseText(opt) === normalizeVietnameseText(value.trim());
+    return (
+      <button
+        key={opt}
+        type="button"
+        role="option"
+        aria-selected={selected}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => handleSelect(opt)}
+        className={`w-full px-3 py-2.5 text-left text-[13px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+          selected
+            ? 'bg-[#FDF2F3] text-[#9D1D26] font-semibold'
+            : 'text-[#1F2429] hover:bg-[#F6F7F8]'
+        }`}
+      >
+        <span className="truncate">{opt}</span>
+        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[#9D1D26]" />}
+      </button>
+    );
+  };
+
+  const hasVisibleOptions = filteredGroups
+    ? filteredGroups.length > 0
+    : filteredOptions.length > 0;
 
   return (
     <div ref={containerRef} className="relative">
@@ -117,9 +184,12 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
             } else if (e.key === 'ArrowDown' && !isOpen) {
               setIsOpen(true);
             } else if (e.key === 'Enter' && isOpen) {
-              if (filteredOptions.length === 1) {
+              const singleFlat = filteredGroups
+                ? filteredGroups.flatMap((g) => g.options)
+                : filteredOptions;
+              if (singleFlat.length === 1) {
                 e.preventDefault();
-                handleSelect(filteredOptions[0]);
+                handleSelect(singleFlat[0]);
               } else {
                 setIsOpen(false);
               }
@@ -162,7 +232,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
           id={`${id}-listbox`}
           role="listbox"
           aria-label={label}
-          className="absolute z-40 mt-1 w-full rounded-md border border-[#CBD2D9] bg-white shadow-lg max-h-56 overflow-y-auto overscroll-contain"
+          className="absolute z-40 mt-1 w-full rounded-md border border-[#CBD2D9] bg-white shadow-lg max-h-64 overflow-y-auto overscroll-contain"
         >
           {value.trim().length > 0 && (
             <button
@@ -178,32 +248,22 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
             </button>
           )}
 
-          {filteredOptions.length > 0 ? (
-            filteredOptions.map((opt) => {
-              const selected =
-                normalizeVietnameseText(opt) === normalizeVietnameseText(value.trim());
-              return (
-                <button
-                  key={opt}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handleSelect(opt)}
-                  className={`w-full px-3 py-2.5 text-left text-[13px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    selected
-                      ? 'bg-[#FDF2F3] text-[#9D1D26] font-semibold'
-                      : 'text-[#1F2429] hover:bg-[#F6F7F8]'
-                  }`}
-                >
-                  <span className="truncate">{opt}</span>
-                  {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[#9D1D26]" />}
-                </button>
-              );
-            })
+          {hasVisibleOptions ? (
+            filteredGroups ? (
+              filteredGroups.map((group) => (
+                <div key={group.label} role="group" aria-label={group.label}>
+                  <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#4B5563] bg-[#F8F9FA] border-y border-[#E2E5E9] first:border-t-0">
+                    {group.label}
+                  </div>
+                  {group.options.map((opt) => renderOptionButton(opt))}
+                </div>
+              ))
+            ) : (
+              filteredOptions.map((opt) => renderOptionButton(opt))
+            )
           ) : (
             <div className="px-3 py-2.5 text-xs text-[#6B7280]">
-              {options.length === 0
+              {allFlatOptions.length === 0
                 ? emptyOptionsHint
                 : 'Không có mục khớp trong danh sách — bạn vẫn có thể giữ nguyên nội dung vừa nhập để tra cứu.'}
             </div>

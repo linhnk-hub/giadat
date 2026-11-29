@@ -1,6 +1,7 @@
-import { createWorker, type LoggerMessage, type Worker } from 'tesseract.js';
+import { createWorker, PSM, type LoggerMessage, type Worker } from 'tesseract.js';
 import {
   parseImageOcrText,
+  type OcrCoordinateConfidence,
   type ParsedImageOcrResult,
 } from './imageOcrParser';
 
@@ -15,8 +16,14 @@ export interface BrowserImageOcrOutcome {
   errorMessage?: string;
 }
 
-const MAX_CANVAS_EDGE = 1600;
-const MIN_STRIP_WIDTH = 900;
+export type PreprocessMode =
+  | 'auto_contrast'
+  | 'invert_white_text'
+  | 'bright_text_binary'
+  | 'dark_text_contrast';
+
+const MAX_CANVAS_EDGE = 2200;
+const MIN_STRIP_WIDTH = 1600;
 
 let sharedWorkerPromise: Promise<Worker> | null = null;
 let activeProgressHandler: ((progress: BrowserOcrProgress) => void) | null = null;
@@ -24,18 +31,21 @@ let activeProgressHandler: ((progress: BrowserOcrProgress) => void) | null = nul
 function mapLoggerToProgress(msg: LoggerMessage): BrowserOcrProgress | null {
   const pct = Math.max(0, Math.min(100, Math.round((msg.progress || 0) * 100)));
   if (msg.status === 'loading tesseract core' || msg.status === 'initializing tesseract') {
-    return { stage: 'Đang khởi tạo bộ nhận diện chữ trên trình duyệt...', progress: Math.min(25, pct) };
+    return {
+      stage: 'Đang khởi tạo bộ nhận diện chữ trên trình duyệt...',
+      progress: Math.min(20, pct),
+    };
   }
   if (msg.status === 'loading language traineddata' || msg.status === 'initializing api') {
     return {
       stage: 'Đang tải dữ liệu nhận diện tiếng Việt (chỉ lần đầu)...',
-      progress: 20 + Math.round(pct * 0.3),
+      progress: 18 + Math.round(pct * 0.25),
     };
   }
   if (msg.status === 'recognizing text') {
     return {
       stage: 'Đang đọc địa chỉ & tọa độ trên ảnh...',
-      progress: 50 + Math.round(pct * 0.5),
+      progress: 45 + Math.round(pct * 0.5),
     };
   }
   return null;
@@ -71,21 +81,122 @@ function loadImageElement(file: File): Promise<{ img: HTMLImageElement; objectUr
 }
 
 /**
- * Render a crop/region of an image to an offscreen canvas with grayscale + contrast
- * stretching. Automatically inverts dark-background overlays (e.g. GeoSnapCam white
- * text on dark translucent bars) so Tesseract reads them accurately.
+ * Pure RGBA pixel preprocessing shared by canvas OCR and Node verification tests.
+ * Handles dark translucent GeoSnapCam overlays (white/light-gray text on dark bars),
+ * light cards (dark text on bright bars), and percentile contrast stretching.
+ */
+export function preprocessRgbaBuffer(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  mode: PreprocessMode
+): void {
+  const pixelCount = width * height;
+  if (pixelCount <= 0) return;
+
+  const gray = new Uint8Array(pixelCount);
+  const hist = new Uint32Array(256);
+  let lumSum = 0;
+
+  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+    const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+    gray[p] = lum;
+    hist[lum] += 1;
+    lumSum += lum;
+  }
+
+  // Compute 2nd and 98th percentile luminance to resist isolated specular/black outliers
+  const lowCut = Math.floor(pixelCount * 0.02);
+  const highCut = Math.floor(pixelCount * 0.98);
+  let acc = 0;
+  let pLow = 0;
+  let pHigh = 255;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= lowCut) {
+      pLow = v;
+      break;
+    }
+  }
+  acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= highCut) {
+      pHigh = v;
+      break;
+    }
+  }
+
+  const avgLum = lumSum / pixelCount;
+  const span = Math.max(16, pHigh - pLow);
+
+  // For bright_text_binary: isolate bright/white/light-gray GeoSnapCam overlay text
+  // over dark semi-transparent bars using adaptive bright-foreground thresholding.
+  if (mode === 'bright_text_binary') {
+    // Find threshold separating dark backdrop from white/light-gray overlay glyphs
+    const bottomThreshold = Math.max(115, Math.min(185, Math.round(pLow + span * 0.52)));
+    for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+      const g = gray[p];
+      // Softly preserve anti-aliased edges around threshold so small digits remain crisp
+      let val: number;
+      if (g >= bottomThreshold + 18) {
+        val = 0; // Crisp black ink for bright overlay text
+      } else if (g <= bottomThreshold - 18) {
+        val = 255; // Pure white background
+      } else {
+        const ratio = (g - (bottomThreshold - 18)) / 36;
+        val = Math.round(255 * (1 - ratio));
+      }
+      data[i] = val;
+      data[i + 1] = val;
+      data[i + 2] = val;
+      data[i + 3] = 255;
+    }
+    return;
+  }
+
+  const shouldInvert =
+    mode === 'invert_white_text' || (mode === 'auto_contrast' && avgLum < 132);
+
+  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+    let val = Math.round(((gray[p] - pLow) / span) * 255);
+    if (val < 0) val = 0;
+    if (val > 255) val = 255;
+
+    if (shouldInvert) {
+      val = 255 - val;
+    }
+
+    // S-curve contrast enhancement to sharpen small coordinate digits & decimal dots
+    if (val < 115) {
+      val = Math.max(0, Math.round(val * 0.78));
+    } else if (val > 145) {
+      val = Math.min(255, Math.round(145 + (val - 145) * 1.18));
+    }
+
+    data[i] = val;
+    data[i + 1] = val;
+    data[i + 2] = val;
+    data[i + 3] = 255;
+  }
+}
+
+/**
+ * Render a crop/region of an image to an offscreen canvas with upscaling and
+ * targeted contrast preprocessing for GeoSnapCam / GPS camera overlays.
  */
 function preprocessRegionToCanvas(
   img: HTMLImageElement,
   region: { sx: number; sy: number; sw: number; sh: number },
-  options: { maxEdge: number; minWidth?: number; autoInvertDark?: boolean }
+  options: { maxEdge: number; minWidth?: number; maxScale?: number; mode: PreprocessMode }
 ): HTMLCanvasElement {
   const { sx, sy, sw, sh } = region;
   const longest = Math.max(sw, sh, 1);
   let scale = longest > options.maxEdge ? options.maxEdge / longest : 1;
 
   if (options.minWidth && sw * scale < options.minWidth) {
-    scale = Math.min(2.2, options.minWidth / Math.max(sw, 1));
+    const cap = options.maxScale ?? 3.0;
+    scale = Math.min(cap, options.minWidth / Math.max(sw, 1));
   }
 
   const targetW = Math.max(1, Math.round(sw * scale));
@@ -97,86 +208,62 @@ function preprocessRegionToCanvas(
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return canvas;
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, targetW, targetH);
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
 
   const imgData = ctx.getImageData(0, 0, targetW, targetH);
-  const data = imgData.data;
-
-  // Convert to grayscale and measure average luminance
-  let lumSum = 0;
-  let minLum = 255;
-  let maxLum = 0;
-  const pixelCount = targetW * targetH;
-
-  for (let i = 0; i < data.length; i += 4) {
-    const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-    data[i] = lum;
-    data[i + 1] = lum;
-    data[i + 2] = lum;
-    lumSum += lum;
-    if (lum < minLum) minLum = lum;
-    if (lum > maxLum) maxLum = lum;
-  }
-
-  const avgLum = pixelCount > 0 ? lumSum / pixelCount : 128;
-  const shouldInvert = Boolean(options.autoInvertDark && avgLum < 118);
-  const range = Math.max(1, maxLum - minLum);
-
-  for (let i = 0; i < data.length; i += 4) {
-    // Stretch contrast gently
-    let val = Math.round(((data[i] - minLum) / range) * 255);
-    if (shouldInvert) {
-      val = 255 - val;
-    }
-    // Slight contrast boost around midtones
-    val = val < 128 ? Math.max(0, Math.round(val * 0.92)) : Math.min(255, Math.round(val * 1.06));
-    data[i] = val;
-    data[i + 1] = val;
-    data[i + 2] = val;
-  }
-
+  preprocessRgbaBuffer(imgData.data, targetW, targetH, options.mode);
   ctx.putImageData(imgData, 0, 0);
   return canvas;
 }
 
-function mergeOcrResults(primary: ParsedImageOcrResult, secondary: ParsedImageOcrResult): ParsedImageOcrResult {
+function confidenceRank(c: OcrCoordinateConfidence | null): number {
+  if (c === 'high') return 3;
+  if (c === 'medium') return 2;
+  if (c === 'low') return 1;
+  return 0;
+}
+
+function addressRichness(parsed: ParsedImageOcrResult): number {
+  if (!parsed.hasAddress) return 0;
+  let score = 0;
+  if (parsed.address.districtCity) score += 4;
+  if (parsed.address.wardCommune) score += 4;
+  if (parsed.address.streetName) score += 3;
+  if (parsed.address.matchedCatalog) score += 2;
+  if (parsed.address.rawAddress) score += 1;
+  return score;
+}
+
+export function mergeOcrResults(
+  primary: ParsedImageOcrResult,
+  secondary: ParsedImageOcrResult
+): ParsedImageOcrResult {
   const combinedRaw = [primary.rawText, secondary.rawText]
     .filter((t) => t.trim().length > 0)
     .join('\n');
 
-  // Re-parse combined text first so address + coordinate fragments across passes combine cleanly
   const combinedParsed = parseImageOcrText(combinedRaw);
 
-  const latitude = primary.hasCoordinates
-    ? primary.latitude
-    : secondary.hasCoordinates
-    ? secondary.latitude
-    : combinedParsed.latitude;
-  const longitude = primary.hasCoordinates
-    ? primary.longitude
-    : secondary.hasCoordinates
-    ? secondary.longitude
-    : combinedParsed.longitude;
-  const coordinateFormat = primary.hasCoordinates
-    ? primary.coordinateFormat
-    : secondary.hasCoordinates
-    ? secondary.coordinateFormat
-    : combinedParsed.coordinateFormat;
-  const coordinateMatchedText = primary.hasCoordinates
-    ? primary.coordinateMatchedText
-    : secondary.hasCoordinates
-    ? secondary.coordinateMatchedText
-    : combinedParsed.coordinateMatchedText;
+  // Pick the highest-confidence valid coordinates across primary, secondary, and combined
+  const coordCandidates = [primary, secondary, combinedParsed].filter((p) => p.hasCoordinates);
+  coordCandidates.sort(
+    (a, b) => confidenceRank(b.coordinateConfidence) - confidenceRank(a.coordinateConfidence)
+  );
+  const bestCoordSource = coordCandidates[0] ?? null;
 
-  const address = primary.hasAddress
-    ? primary.address
-    : secondary.hasAddress
-    ? secondary.address
-    : combinedParsed.address;
+  // Pick the richest address across primary, secondary, and combined
+  const addrCandidates = [primary, secondary, combinedParsed].filter((p) => p.hasAddress);
+  addrCandidates.sort((a, b) => addressRichness(b) - addressRichness(a));
+  const bestAddrSource = addrCandidates[0] ?? primary;
 
+  const latitude = bestCoordSource?.latitude ?? null;
+  const longitude = bestCoordSource?.longitude ?? null;
   const hasCoordinates = latitude !== null && longitude !== null;
+  const address = bestAddrSource.address;
   const hasAddress = Boolean(
     address.rawAddress || address.streetName || address.wardCommune || address.districtCity
   );
@@ -185,22 +272,43 @@ function mergeOcrResults(primary: ParsedImageOcrResult, secondary: ParsedImageOc
     rawText: combinedRaw,
     latitude,
     longitude,
-    coordinateFormat,
-    coordinateMatchedText,
+    coordinateFormat: bestCoordSource?.coordinateFormat ?? null,
+    coordinateMatchedText: bestCoordSource?.coordinateMatchedText ?? null,
+    coordinateConfidence: bestCoordSource?.coordinateConfidence ?? null,
     invalidCoordinateDetected:
       !hasCoordinates &&
       (primary.invalidCoordinateDetected ||
         secondary.invalidCoordinateDetected ||
         combinedParsed.invalidCoordinateDetected),
     address,
+    detectedLandType:
+      primary.detectedLandType ||
+      secondary.detectedLandType ||
+      combinedParsed.detectedLandType ||
+      '',
     hasAddress,
     hasCoordinates,
   };
 }
 
+async function recognizeCanvas(
+  worker: Worker,
+  canvas: HTMLCanvasElement,
+  psm: PSM = PSM.AUTO
+): Promise<ParsedImageOcrResult> {
+  try {
+    await worker.setParameters({ tessedit_pageseg_mode: psm });
+  } catch {
+    // Proceed with default PSM if runtime ignores parameter update
+  }
+  const res = await worker.recognize(canvas);
+  return parseImageOcrText(res.data?.text || '');
+}
+
 /**
- * Run 100% browser-side Vietnamese + English OCR on an uploaded photo using tesseract.js.
- * Never uploads the image to any external OCR server and never throws uncaught errors.
+ * Run 100% browser-side Vietnamese + English OCR on an uploaded GeoSnapCam/field photo
+ * using tesseract.js. Prioritizes the bottom GeoSnapCam telemetry strip with multi-pass
+ * cropping, upscaling, and dark/light overlay contrast handling before falling back to full-image OCR.
  */
 export async function runBrowserImageOcr(
   file: File,
@@ -236,42 +344,123 @@ export async function runBrowserImageOcr(
     activeProgressHandler = onProgress || null;
     const worker = await getOrCreateOcrWorker();
 
-    // Pass 1: Bottom 38% strip (where GeoSnapCam / GPS Map Camera / Timestamp Camera stamps live)
-    let bottomParsed = emptyParsed;
-    if (h >= 240) {
-      const stripY = Math.floor(h * 0.62);
-      const stripH = h - stripY;
-      const bottomCanvas = preprocessRegionToCanvas(
+    let bestResult = emptyParsed;
+
+    if (h >= 180) {
+      // Pass 1: GeoSnapCam bottom 30% info bar — explicitly invert white/light text on dark translucent card
+      onProgress?.({ stage: 'Đang quét dải thông tin địa chỉ & tọa độ cuối ảnh...', progress: 35 });
+      const stripY30 = Math.floor(h * 0.7);
+      const stripH30 = h - stripY30;
+      const bottomInvertedCanvas = preprocessRegionToCanvas(
         img,
-        { sx: 0, sy: stripY, sw: w, sh: stripH },
-        { maxEdge: MAX_CANVAS_EDGE, minWidth: MIN_STRIP_WIDTH, autoInvertDark: true }
+        { sx: 0, sy: stripY30, sw: w, sh: stripH30 },
+        {
+          maxEdge: MAX_CANVAS_EDGE,
+          minWidth: MIN_STRIP_WIDTH,
+          maxScale: 3.0,
+          mode: 'invert_white_text',
+        }
       );
-      const bottomRes = await worker.recognize(bottomCanvas);
-      bottomParsed = parseImageOcrText(bottomRes.data?.text || '');
+      const pass1 = await recognizeCanvas(worker, bottomInvertedCanvas, PSM.SINGLE_BLOCK);
+      bestResult = mergeOcrResults(bestResult, pass1);
+
+      if (bestResult.hasCoordinates && bestResult.hasAddress) {
+        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
+        return { ok: true, parsed: bestResult };
+      }
+
+      // Pass 2: Tighter bottom 24% strip with bright-text adaptive binarization (isolates small GeoSnapCam LAT/LON lines)
+      if (!bestResult.hasCoordinates) {
+        onProgress?.({
+          stage: 'Đang phóng to & tăng tương phản vùng tọa độ cuối ảnh...',
+          progress: 55,
+        });
+        const stripY24 = Math.floor(h * 0.76);
+        const stripH24 = h - stripY24;
+        const coordBinaryCanvas = preprocessRegionToCanvas(
+          img,
+          { sx: 0, sy: stripY24, sw: w, sh: stripH24 },
+          {
+            maxEdge: MAX_CANVAS_EDGE,
+            minWidth: 1900,
+            maxScale: 3.2,
+            mode: 'bright_text_binary',
+          }
+        );
+        const pass2 = await recognizeCanvas(worker, coordBinaryCanvas, PSM.SINGLE_BLOCK);
+        bestResult = mergeOcrResults(bestResult, pass2);
+      }
+
+      if (bestResult.hasCoordinates && bestResult.hasAddress) {
+        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
+        return { ok: true, parsed: bestResult };
+      }
+
+      // Pass 3: Right 78% of bottom 30% strip (removes left mini-map thumbnail in GeoSnapCam / GPS Map Camera)
+      if (!bestResult.hasCoordinates && w >= 300) {
+        onProgress?.({
+          stage: 'Đang tách vùng chữ tọa độ khỏi ảnh bản đồ thu nhỏ...',
+          progress: 70,
+        });
+        const cropX = Math.floor(w * 0.2);
+        const rightTextCanvas = preprocessRegionToCanvas(
+          img,
+          { sx: cropX, sy: stripY30, sw: w - cropX, sh: stripH30 },
+          {
+            maxEdge: MAX_CANVAS_EDGE,
+            minWidth: 1700,
+            maxScale: 3.2,
+            mode: 'bright_text_binary',
+          }
+        );
+        const pass3 = await recognizeCanvas(worker, rightTextCanvas, PSM.SINGLE_BLOCK);
+        bestResult = mergeOcrResults(bestResult, pass3);
+      }
+
+      if (bestResult.hasCoordinates && bestResult.hasAddress) {
+        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
+        return { ok: true, parsed: bestResult };
+      }
+
+      // Pass 4: Non-inverted high-contrast bottom 30% strip (handles dark text on white/light bottom banners)
+      if (!bestResult.hasCoordinates || !bestResult.hasAddress) {
+        onProgress?.({
+          stage: 'Đang kiểm tra nền sáng vùng thông tin cuối ảnh...',
+          progress: 80,
+        });
+        const bottomLightCanvas = preprocessRegionToCanvas(
+          img,
+          { sx: 0, sy: stripY30, sw: w, sh: stripH30 },
+          {
+            maxEdge: MAX_CANVAS_EDGE,
+            minWidth: MIN_STRIP_WIDTH,
+            maxScale: 2.6,
+            mode: 'dark_text_contrast',
+          }
+        );
+        const pass4 = await recognizeCanvas(worker, bottomLightCanvas, PSM.SINGLE_BLOCK);
+        bestResult = mergeOcrResults(bestResult, pass4);
+      }
+
+      if (bestResult.hasCoordinates && bestResult.hasAddress) {
+        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
+        return { ok: true, parsed: bestResult };
+      }
     }
 
-    // Fast path: if bottom strip already extracted BOTH coordinates and address, finish immediately
-    if (bottomParsed.hasCoordinates && bottomParsed.hasAddress) {
-      onProgress?.({ stage: 'Hoàn tất nhận diện chữ trên ảnh.', progress: 100 });
-      return { ok: true, parsed: bottomParsed };
-    }
-
-    // Pass 2: Full resized image (handles top overlays, screenshots, documents, non-bottom text)
-    onProgress?.({ stage: 'Đang quét toàn bộ ảnh để tìm thêm địa chỉ / tọa độ...', progress: 72 });
+    // Pass 5: Full resized image (handles top overlays, screenshots, documents, non-bottom text)
+    onProgress?.({ stage: 'Đang quét toàn bộ ảnh để tìm thêm địa chỉ / tọa độ...', progress: 90 });
     const fullCanvas = preprocessRegionToCanvas(
       img,
       { sx: 0, sy: 0, sw: w, sh: h },
-      { maxEdge: MAX_CANVAS_EDGE, autoInvertDark: true }
+      { maxEdge: 1800, mode: 'auto_contrast' }
     );
-    const fullRes = await worker.recognize(fullCanvas);
-    const fullParsed = parseImageOcrText(fullRes.data?.text || '');
+    const fullParsed = await recognizeCanvas(worker, fullCanvas, PSM.AUTO);
+    bestResult = mergeOcrResults(bestResult, fullParsed);
 
-    const merged = mergeOcrResults(bottomParsed, fullParsed);
     onProgress?.({ stage: 'Hoàn tất nhận diện chữ trên ảnh.', progress: 100 });
-
-    return { ok: true, parsed: merged };
+    return { ok: true, parsed: bestResult };
   } catch (err) {
-    // Reset cached worker if it failed unexpectedly so next retry starts fresh
     if (sharedWorkerPromise) {
       void sharedWorkerPromise.then((w) => w.terminate()).catch(() => undefined);
       sharedWorkerPromise = null;
