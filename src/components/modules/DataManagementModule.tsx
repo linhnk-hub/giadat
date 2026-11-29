@@ -19,13 +19,15 @@ import {
 import { firestoreDatabaseId } from '../../firebase';
 import {
   activateOrRollbackDatasetVersion,
+  addMarketSurveySourceUrl,
   ALL_DATASET_KINDS,
   createPdfReferenceDocument,
   deletePdfReferenceDocument,
   exportDatasetVersionBackupJson,
   fetchAdminOverview,
   importAndStageDatasetVersion,
-  saveMarketSurveySourceUrl,
+  normalizeMarketSurveyUrlInput,
+  removeMarketSurveySourceUrl,
   type AdminOverviewSnapshot,
   type FirestoreDatasetVersionSummary,
   type ImportProgressUpdate,
@@ -39,7 +41,7 @@ import type {
   PdfReferenceDocument,
   StateLandPriceRecord,
 } from '../../types/valuation';
-import { formatDateTimeVi, sanitizeExternalUrl } from '../../utils/formatters';
+import { formatDateTimeVi } from '../../utils/formatters';
 import {
   downloadExcelTemplate,
   downloadJsonPayload,
@@ -131,9 +133,15 @@ export const DataManagementModule: React.FC = () => {
   const [pdfFileSizeBytes, setPdfFileSizeBytes] = useState(0);
   const [savingPdf, setSavingPdf] = useState(false);
 
-  // Market Survey Source Website URL State (persisted in dataset_categories/market_survey)
+  // Market Survey Source Website URLs State (persisted in dataset_categories/market_survey)
+  const [savedMarketSourceUrls, setSavedMarketSourceUrls] = useState<string[]>([]);
   const [marketSourceUrlInput, setMarketSourceUrlInput] = useState('');
   const [savingMarketUrl, setSavingMarketUrl] = useState(false);
+  const [removingMarketUrl, setRemovingMarketUrl] = useState<string | null>(null);
+  const [marketUrlFeedback, setMarketUrlFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
@@ -141,7 +149,7 @@ export const DataManagementModule: React.FC = () => {
     try {
       const data = await fetchAdminOverview();
       setOverview(data);
-      setMarketSourceUrlInput(data.marketSurveySourceUrl ?? '');
+      setSavedMarketSourceUrls(data.marketSurveySourceUrls ?? []);
     } catch (err) {
       setOverviewError(
         err instanceof Error
@@ -370,33 +378,93 @@ export const DataManagementModule: React.FC = () => {
 
   const handleSaveMarketSourceUrl = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingMarketUrl(true);
+    setMarketUrlFeedback(null);
     setActionBanner(null);
-    try {
-      const savedUrl = await saveMarketSurveySourceUrl(marketSourceUrlInput);
-      setMarketSourceUrlInput(savedUrl ?? '');
-      setActionBanner({
-        type: 'success',
-        message: savedUrl
-          ? `Đã lưu đường dẫn website nguồn khảo sát thị trường (${savedUrl}). Bạn có thể bấm "Mở kiểm tra link" để xác nhận trang hoạt động.`
-          : 'Đã gỡ đường dẫn website nguồn khảo sát thị trường khỏi Cloud Firestore.',
-      });
-      await loadOverview();
-    } catch (err) {
-      setActionBanner({
+
+    const trimmed = marketSourceUrlInput.trim();
+    if (!trimmed) {
+      setMarketUrlFeedback({
         type: 'error',
         message:
-          err instanceof Error
-            ? err.message
-            : 'Lưu đường dẫn website nguồn khảo sát thị trường thất bại.',
+          'Vui lòng nhập đường dẫn website nguồn trước khi bấm "Lưu đường dẫn nguồn".',
       });
+      return;
+    }
+
+    const previewNormalized = normalizeMarketSurveyUrlInput(trimmed);
+    if (!previewNormalized) {
+      setMarketUrlFeedback({
+        type: 'error',
+        message:
+          'Đường dẫn website nguồn không hợp lệ. Vui lòng nhập địa chỉ hợp lệ (ví dụ: https://www.facebook.com/groups/... hoặc batdongsan.com.vn).',
+      });
+      return;
+    }
+
+    setSavingMarketUrl(true);
+    try {
+      const result = await addMarketSurveySourceUrl(previewNormalized);
+      setSavedMarketSourceUrls(result.urls);
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              marketSurveySourceUrls: result.urls,
+              marketSurveySourceUrl: result.urls[0] ?? null,
+            }
+          : prev
+      );
+      setMarketSourceUrlInput('');
+      const msg = result.alreadyExisted
+        ? `Đường dẫn này đã có sẵn trong danh sách đã lưu (${result.addedUrl}).`
+        : `Đã lưu đường dẫn nguồn mới (${result.addedUrl}) và cập nhật danh sách (${result.urls.length} link).`;
+      setMarketUrlFeedback({ type: 'success', message: msg });
+      setActionBanner({ type: 'success', message: msg });
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Lưu đường dẫn website nguồn khảo sát thị trường thất bại.';
+      setMarketUrlFeedback({ type: 'error', message: errMsg });
+      setActionBanner({ type: 'error', message: errMsg });
     } finally {
       setSavingMarketUrl(false);
     }
   };
 
+  const handleRemoveMarketSourceUrl = async (urlToRemove: string) => {
+    setRemovingMarketUrl(urlToRemove);
+    setMarketUrlFeedback(null);
+    setActionBanner(null);
+    try {
+      const updatedUrls = await removeMarketSurveySourceUrl(urlToRemove);
+      setSavedMarketSourceUrls(updatedUrls);
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              marketSurveySourceUrls: updatedUrls,
+              marketSurveySourceUrl: updatedUrls[0] ?? null,
+            }
+          : prev
+      );
+      const msg = `Đã xóa đường dẫn khỏi danh sách nguồn khảo sát (${urlToRemove}).`;
+      setMarketUrlFeedback({ type: 'success', message: msg });
+      setActionBanner({ type: 'success', message: msg });
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Xóa đường dẫn nguồn khảo sát thị trường thất bại.';
+      setMarketUrlFeedback({ type: 'error', message: errMsg });
+      setActionBanner({ type: 'error', message: errMsg });
+    } finally {
+      setRemovingMarketUrl(null);
+    }
+  };
+
   const templateSpec = getDatasetTemplateSpec(selectedKind);
-  const validMarketSourceUrl = sanitizeExternalUrl(marketSourceUrlInput);
+  const validDraftMarketSourceUrl = normalizeMarketSurveyUrlInput(marketSourceUrlInput);
 
   return (
     <div className="space-y-6">
@@ -562,9 +630,9 @@ export const DataManagementModule: React.FC = () => {
           ))}
         </div>
 
-        {/* Market Survey Source Website URL Configuration & Admin Guide */}
+        {/* Market Survey Source Website URL Configuration & Saved List */}
         {selectedKind === 'market_survey' && (
-          <div className="rounded-md border border-[#D4E4DC] bg-[#F8FAF9] p-4 space-y-3">
+          <div className="rounded-md border border-[#D4E4DC] bg-[#F8FAF9] p-4 space-y-3.5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <h3 className="text-[13px] font-semibold text-[#1F2429] flex items-center gap-1.5">
@@ -572,32 +640,38 @@ export const DataManagementModule: React.FC = () => {
                   Đường dẫn website nguồn khảo sát thị trường
                 </h3>
                 <p className="text-xs text-[#4B5563]">
-                  Lưu tại tài liệu <code className="font-mono">/dataset_categories/market_survey</code> trên Cloud Firestore. Để trống nếu chưa thiết lập nguồn.
+                  Lưu tại tài liệu <code className="font-mono">/dataset_categories/market_survey</code> trên Cloud Firestore và hiển thị trên trang tra cứu.
                 </p>
               </div>
-              {validMarketSourceUrl && (
+              {validDraftMarketSourceUrl && (
                 <a
-                  href={validMarketSourceUrl}
+                  href={validDraftMarketSourceUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs shrink-0"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  Mở kiểm tra link
+                  Mở kiểm tra link đang nhập
                 </a>
               )}
             </div>
 
             <form
+              noValidate
               onSubmit={(e) => void handleSaveMarketSourceUrl(e)}
               className="flex flex-col sm:flex-row gap-2.5"
             >
               <input
                 id="adm-market-source-url"
-                type="url"
+                type="text"
+                inputMode="url"
+                autoComplete="off"
                 value={marketSourceUrlInput}
-                onChange={(e) => setMarketSourceUrlInput(e.target.value)}
-                placeholder="https://... (nhập địa chỉ website nguồn khảo sát thực tế)"
+                onChange={(e) => {
+                  setMarketSourceUrlInput(e.target.value);
+                  if (marketUrlFeedback) setMarketUrlFeedback(null);
+                }}
+                placeholder="https://... hoặc nhập tên miền website nguồn (VD: batdongsan.com.vn)"
                 className="banking-input flex-1"
               />
               <button
@@ -614,13 +688,102 @@ export const DataManagementModule: React.FC = () => {
               </button>
             </form>
 
+            {marketUrlFeedback && (
+              <div
+                role={marketUrlFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`rounded-md border px-3 py-2 text-xs flex items-start gap-2 ${
+                  marketUrlFeedback.type === 'success'
+                    ? 'border-[#B8DEC9] bg-[#ECF7F2] text-[#0B5D3F]'
+                    : 'border-[#E8B8BC] bg-[#FDF2F3] text-[#641016]'
+                }`}
+              >
+                {marketUrlFeedback.type === 'success' ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#9D1D26]" />
+                )}
+                <span className="leading-relaxed break-all">{marketUrlFeedback.message}</span>
+              </div>
+            )}
+
+            {/* Saved Source URLs List */}
+            <div className="rounded border border-[#E2E5E9] bg-white overflow-hidden">
+              <div className="px-3.5 py-2 border-b border-[#E2E5E9] bg-[#F8F9FA] flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#1F2429]">
+                  Danh sách đường link nguồn đã lưu ({savedMarketSourceUrls.length})
+                </span>
+                {loadingOverview && savedMarketSourceUrls.length === 0 && (
+                  <span className="text-[11px] text-[#6B7280] inline-flex items-center gap-1">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Đang tải...
+                  </span>
+                )}
+              </div>
+              {savedMarketSourceUrls.length === 0 ? (
+                <div className="px-3.5 py-3 text-xs text-[#6B7280]">
+                  Chưa có đường link website nguồn nào được lưu. Dán link vào ô phía trên và bấm{' '}
+                  <strong className="text-[#1F2429]">Lưu đường dẫn nguồn</strong> để thêm vào danh sách.
+                </div>
+              ) : (
+                <ul className="divide-y divide-[#E2E5E9]">
+                  {savedMarketSourceUrls.map((url, idx) => {
+                    const isRemoving = removingMarketUrl === url;
+                    return (
+                      <li
+                        key={url}
+                        className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[#F1F5F9] font-mono text-[11px] font-semibold text-[#475569]">
+                            {idx + 1}
+                          </span>
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[#0B5D3F] hover:underline font-medium break-all"
+                          >
+                            {url}
+                          </a>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="banking-btn-secondary !min-h-[30px] !px-2.5 !text-[11px]"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Mở kiểm tra
+                          </a>
+                          <button
+                            type="button"
+                            disabled={isRemoving || savingMarketUrl}
+                            onClick={() => void handleRemoveMarketSourceUrl(url)}
+                            className="inline-flex items-center gap-1 rounded border border-[#E8B8BC] bg-white px-2.5 min-h-[30px] text-[11px] font-medium text-[#9D1D26] hover:bg-[#FDF2F3] disabled:opacity-50 cursor-pointer"
+                          >
+                            {isRemoving ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" />
+                            )}
+                            <span>{isRemoving ? 'Đang xóa...' : 'Xóa'}</span>
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
             <div className="rounded border border-[#E2E5E9] bg-white px-3.5 py-2.5 text-xs text-[#4B5563] space-y-1.5">
               <div className="font-semibold text-[#1F2429]">
                 Hướng dẫn cập nhật URL khảo sát thị trường:
               </div>
               <ol className="list-decimal pl-4 space-y-1 leading-relaxed">
                 <li>
-                  <strong className="text-[#1F2429]">Cập nhật link website nguồn chung:</strong> Dán đường dẫn bắt đầu bằng <code className="font-mono">https://</code> vào ô trên → bấm <strong>Lưu đường dẫn nguồn</strong> → bấm <strong>Mở kiểm tra link</strong> để mở website nguồn trong tab mới và kiểm tra truy cập. Xóa trống rồi lưu nếu muốn gỡ link.
+                  <strong className="text-[#1F2429]">Thêm &amp; quản lý link website nguồn chung:</strong> Dán đường dẫn vào ô trên → bấm <strong>Lưu đường dẫn nguồn</strong> để thêm vào danh sách bên dưới → bấm <strong>Mở kiểm tra</strong> để mở website nguồn trong tab mới, hoặc bấm <strong>Xóa</strong> nếu muốn gỡ link cũ.
                 </li>
                 <li>
                   <strong className="text-[#1F2429]">Cập nhật link cho từng tin rao chi tiết:</strong> Bấm <strong>Tải mẫu Excel</strong> (hoặc <strong>Tải mẫu JSON</strong>), điền URL gốc của từng tin tại cột <code className="font-mono">duong_dan</code> (bắt đầu bằng <code className="font-mono">http://</code> hoặc <code className="font-mono">https://</code>), sau đó chọn tệp để kiểm lỗi và nạp phiên bản mới. Trên trang tra cứu, mỗi tin rao sẽ có nút <strong>Xem tin gốc</strong> mở trong tab mới.

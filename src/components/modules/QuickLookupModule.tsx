@@ -51,7 +51,7 @@ import {
 } from '../../utils/browserImageOcr';
 import type { ParsedImageOcrResult } from '../../utils/imageOcrParser';
 import {
-  fetchMarketSurveySourceUrl,
+  fetchMarketSurveySourceUrls,
   queryTargetedRecordsFromFirestore,
 } from '../../services/firestoreDatasetStore';
 import { SearchableSelect } from '../ui/SearchableSelect';
@@ -140,8 +140,8 @@ export const QuickLookupModule: React.FC = () => {
   const [geocoding, setGeocoding] = useState(false);
   const [reverseGeo, setReverseGeo] = useState<ReverseGeocodeResult | null>(null);
 
-  // Optional Admin-configured Market Survey source website URL
-  const [marketSurveySourceUrl, setMarketSurveySourceUrl] = useState<string | null>(null);
+  // Optional Admin-configured Market Survey source website URLs
+  const [marketSurveySourceUrls, setMarketSurveySourceUrls] = useState<string[]>([]);
 
   // Query inputs (auto-populated from EXIF + reverse geocoding, editable by user)
   const [latInput, setLatInput] = useState('');
@@ -177,8 +177,8 @@ export const QuickLookupModule: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    void fetchMarketSurveySourceUrl().then((url) => {
-      if (active) setMarketSurveySourceUrl(url);
+    void fetchMarketSurveySourceUrls().then((urls) => {
+      if (active) setMarketSurveySourceUrls(urls);
     });
     return () => {
       active = false;
@@ -1504,17 +1504,29 @@ export const QuickLookupModule: React.FC = () => {
                 <span>
                   Chỉ mang tính chất tham khảo · Giá rao bán, không phải giá giao dịch thành công
                 </span>
-                {marketSurveySourceUrl && (
-                  <a
-                    href={marketSurveySourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline whitespace-nowrap"
-                  >
-                    Mở website nguồn khảo sát
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
+                {marketSurveySourceUrls.map((url, idx) => {
+                  let hostLabel = url;
+                  try {
+                    hostLabel = new URL(url).hostname.replace(/^www\./i, '');
+                  } catch {
+                    hostLabel = url;
+                  }
+                  return (
+                    <a
+                      key={url}
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={url}
+                      className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline whitespace-nowrap"
+                    >
+                      {marketSurveySourceUrls.length === 1
+                        ? 'Mở website nguồn khảo sát'
+                        : `Nguồn ${idx + 1}: ${hostLabel}`}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  );
+                })}
               </div>
             </div>
 

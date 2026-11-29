@@ -194,6 +194,7 @@ export interface AdminOverviewSnapshot {
   activationHistory: ActivationHistoryRecord[];
   pdfDocuments: PdfReferenceDocument[];
   marketSurveySourceUrl: string | null;
+  marketSurveySourceUrls: string[];
 }
 
 export interface ImportProgressUpdate {
@@ -1503,65 +1504,150 @@ export async function ensureDatasetCategoriesSeeded(): Promise<void> {
   }
 }
 
-const MARKET_SOURCE_URL_PREFIX = 'URL nguồn khảo sát: ';
-const MAX_MARKET_SOURCE_URL_LENGTH = 450;
+const MARKET_SOURCE_URL_SINGLE_PREFIX = 'URL nguồn khảo sát: ';
+const MARKET_SOURCE_URL_MULTI_PREFIX = 'URL nguồn khảo sát:\n';
+const MAX_CATEGORY_DESCRIPTION_LENGTH = 500;
 
 /**
- * Extracts a validated http(s) URL stored inside `/dataset_categories/market_survey.description`.
- * Never invents or defaults to a fake URL when none has been configured by Admin.
+ * Normalizes and validates an Admin-entered Market Survey website URL.
+ * Accepts full http(s) URLs as well as bare domains (auto-prepends https://),
+ * while strictly rejecting unsafe schemes (javascript:, data:, ftp:, etc.) and malformed hosts.
  */
-export function extractMarketSurveySourceUrl(description: unknown): string | null {
-  if (typeof description !== 'string') return null;
-  const match = description.match(/https?:\/\/[^\s]+/i);
-  if (!match) return null;
-  return sanitizeExternalUrl(match[0]);
-}
+export function normalizeMarketSurveyUrlInput(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
 
-/**
- * Public read-only fetch of the Admin-configured Market Survey source website URL
- * stored in the existing `/dataset_categories/market_survey` document (no schema/rules change).
- */
-export async function fetchMarketSurveySourceUrl(): Promise<string | null> {
+  let candidate = trimmed;
+  if (!/^https?:\/\//i.test(candidate)) {
+    // Reject any other explicit protocol scheme (e.g. javascript:, data:, mailto:, ftp:)
+    if (/^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
+      return null;
+    }
+    candidate = `https://${candidate}`;
+  }
+
+  const safe = sanitizeExternalUrl(candidate);
+  if (!safe) return null;
+
   try {
-    const ref = doc(db, FIRESTORE_COLLECTIONS.datasetCategories, 'market_survey');
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return null;
-    return extractMarketSurveySourceUrl(snap.data()?.description);
+    const parsed = new URL(safe);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes('.') || host.startsWith('.') || host.endsWith('.')) {
+      return null;
+    }
+    return safe;
   } catch {
     return null;
   }
 }
 
 /**
- * Admin-only update of the Market Survey source website URL persisted in
- * `/dataset_categories/market_survey.description` (adheres strictly to existing firestore.rules).
- * Passing an empty string clears the configured URL and restores the default category description.
+ * Extracts all validated, deduplicated http(s) URLs stored inside
+ * `/dataset_categories/market_survey.description`.
+ * Backwards-compatible with both single-URL and multi-line URL formats.
+ * Never invents or defaults to a fake URL when none has been configured by Admin.
  */
-export async function saveMarketSurveySourceUrl(rawUrl: string): Promise<string | null> {
-  assertAuthenticatedAdmin();
-  const trimmed = rawUrl.trim();
-  let normalizedUrl: string | null = null;
-  let nextDescription = DEFAULT_CATEGORY_METADATA.market_survey.description;
+export function extractMarketSurveySourceUrls(description: unknown): string[] {
+  if (typeof description !== 'string' || !description.trim()) return [];
+  const matches = description.match(/https?:\/\/[^\s,;]+/gi);
+  if (!matches) return [];
 
-  if (trimmed.length > 0) {
-    if (trimmed.length > MAX_MARKET_SOURCE_URL_LENGTH) {
-      throw new Error(
-        `Đường dẫn nguồn quá dài (tối đa ${MAX_MARKET_SOURCE_URL_LENGTH} ký tự).`
-      );
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  for (const raw of matches) {
+    const safe = sanitizeExternalUrl(raw);
+    if (safe && !seen.has(safe)) {
+      seen.add(safe);
+      urls.push(safe);
     }
-    const safe = sanitizeExternalUrl(trimmed);
+  }
+  return urls;
+}
+
+/**
+ * Extracts the primary (first) validated http(s) URL stored inside
+ * `/dataset_categories/market_survey.description`.
+ */
+export function extractMarketSurveySourceUrl(description: unknown): string | null {
+  return extractMarketSurveySourceUrls(description)[0] ?? null;
+}
+
+export function formatMarketSurveySourceUrlsDescription(urls: string[]): string {
+  if (urls.length === 0) {
+    return DEFAULT_CATEGORY_METADATA.market_survey.description;
+  }
+  if (urls.length === 1) {
+    return `${MARKET_SOURCE_URL_SINGLE_PREFIX}${urls[0]}`;
+  }
+  return `${MARKET_SOURCE_URL_MULTI_PREFIX}${urls.join('\n')}`;
+}
+
+async function readMarketSurveyCategoryDoc() {
+  const ref = doc(db, FIRESTORE_COLLECTIONS.datasetCategories, 'market_survey');
+  try {
+    return await getDocFromServer(ref);
+  } catch {
+    return await getDoc(ref);
+  }
+}
+
+/**
+ * Public read-only fetch of all Admin-configured Market Survey source website URLs
+ * stored in the existing `/dataset_categories/market_survey` document (no schema/rules change).
+ */
+export async function fetchMarketSurveySourceUrls(): Promise<string[]> {
+  try {
+    const snap = await readMarketSurveyCategoryDoc();
+    if (!snap.exists()) return [];
+    return extractMarketSurveySourceUrls(snap.data()?.description);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Public read-only fetch of the primary Admin-configured Market Survey source website URL.
+ */
+export async function fetchMarketSurveySourceUrl(): Promise<string | null> {
+  const urls = await fetchMarketSurveySourceUrls();
+  return urls[0] ?? null;
+}
+
+/**
+ * Admin-only persistence of the full list of Market Survey source website URLs in
+ * `/dataset_categories/market_survey.description` (strictly <= 500 chars to satisfy firestore.rules).
+ */
+export async function saveMarketSurveySourceUrls(rawUrls: string[]): Promise<string[]> {
+  assertAuthenticatedAdmin();
+
+  const seen = new Set<string>();
+  const normalizedUrls: string[] = [];
+  for (const raw of rawUrls) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const safe = normalizeMarketSurveyUrlInput(trimmed);
     if (!safe) {
       throw new Error(
-        'Đường dẫn website nguồn không hợp lệ. Vui lòng nhập URL đầy đủ bắt đầu bằng http:// hoặc https://'
+        `Đường dẫn website nguồn không hợp lệ ("${trimmed}"). Vui lòng nhập URL hợp lệ (ví dụ: https://batdongsan.com.vn/...).`
       );
     }
-    normalizedUrl = safe;
-    nextDescription = `${MARKET_SOURCE_URL_PREFIX}${safe}`.slice(0, 500);
+    if (!seen.has(safe)) {
+      seen.add(safe);
+      normalizedUrls.push(safe);
+    }
+  }
+
+  const nextDescription = formatMarketSurveySourceUrlsDescription(normalizedUrls);
+  if (nextDescription.length > MAX_CATEGORY_DESCRIPTION_LENGTH) {
+    const overflow = nextDescription.length - MAX_CATEGORY_DESCRIPTION_LENGTH;
+    throw new Error(
+      `Danh sách đường dẫn vượt quá giới hạn lưu trữ ${MAX_CATEGORY_DESCRIPTION_LENGTH} ký tự (dư ${overflow} ký tự). Vui lòng rút gọn đường dẫn hoặc xóa bớt link cũ trước khi thêm mới.`
+    );
   }
 
   const ref = doc(db, FIRESTORE_COLLECTIONS.datasetCategories, 'market_survey');
   try {
-    const snap = await getDoc(ref);
+    const snap = await readMarketSurveyCategoryDoc();
     if (!snap.exists()) {
       const meta = DEFAULT_CATEGORY_METADATA.market_survey;
       await setDoc(ref, {
@@ -1578,16 +1664,74 @@ export async function saveMarketSurveySourceUrl(rawUrl: string): Promise<string 
         updatedAt: serverTimestamp(),
       });
     }
-    return normalizedUrl;
+    return normalizedUrls;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'dataset_categories/market_survey');
   }
 }
 
+/**
+ * Admin-only helper that validates and appends a Market Survey source URL to the saved list.
+ */
+export async function addMarketSurveySourceUrl(rawUrl: string): Promise<{
+  urls: string[];
+  addedUrl: string;
+  alreadyExisted: boolean;
+}> {
+  assertAuthenticatedAdmin();
+  const normalized = normalizeMarketSurveyUrlInput(rawUrl);
+  if (!normalized) {
+    throw new Error(
+      'Đường dẫn website nguồn không hợp lệ. Vui lòng nhập địa chỉ đầy đủ (ví dụ: https://www.facebook.com/groups/... hoặc batdongsan.com.vn).'
+    );
+  }
+
+  const currentUrls = await fetchMarketSurveySourceUrls();
+  if (currentUrls.includes(normalized)) {
+    return {
+      urls: currentUrls,
+      addedUrl: normalized,
+      alreadyExisted: true,
+    };
+  }
+
+  const savedUrls = await saveMarketSurveySourceUrls([...currentUrls, normalized]);
+  return {
+    urls: savedUrls,
+    addedUrl: normalized,
+    alreadyExisted: false,
+  };
+}
+
+/**
+ * Admin-only helper that removes a saved Market Survey source URL from the list.
+ */
+export async function removeMarketSurveySourceUrl(urlToRemove: string): Promise<string[]> {
+  assertAuthenticatedAdmin();
+  const normalizedTarget = normalizeMarketSurveyUrlInput(urlToRemove) ?? urlToRemove.trim();
+  const currentUrls = await fetchMarketSurveySourceUrls();
+  const nextUrls = currentUrls.filter((u) => u !== urlToRemove && u !== normalizedTarget);
+  return saveMarketSurveySourceUrls(nextUrls);
+}
+
+/**
+ * Backwards-compatible single-URL setter.
+ * Passing a non-empty URL saves it; passing empty clears the list.
+ */
+export async function saveMarketSurveySourceUrl(rawUrl: string): Promise<string | null> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    await saveMarketSurveySourceUrls([]);
+    return null;
+  }
+  const saved = await saveMarketSurveySourceUrls([trimmed]);
+  return saved[0] ?? null;
+}
+
 export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
   assertAuthenticatedAdmin();
   try {
-    const [activePointers, versionsSnap, historySnap, pdfDocuments, marketSurveySourceUrl] =
+    const [activePointers, versionsSnap, historySnap, pdfDocuments, marketSurveySourceUrls] =
       await Promise.all([
         fetchActiveVersionPointers(),
         getDocs(
@@ -1600,7 +1744,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
           )
         ),
         fetchPublicPdfDocuments(),
-        fetchMarketSurveySourceUrl(),
+        fetchMarketSurveySourceUrls(),
       ]);
 
     const versions: Record<DatasetKind, FirestoreDatasetVersionSummary[]> = {
@@ -1668,7 +1812,8 @@ export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
       versions,
       activationHistory,
       pdfDocuments,
-      marketSurveySourceUrl,
+      marketSurveySourceUrl: marketSurveySourceUrls[0] ?? null,
+      marketSurveySourceUrls,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'admin_overview');
