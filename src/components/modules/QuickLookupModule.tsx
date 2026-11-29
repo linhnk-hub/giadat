@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Building2,
   Camera,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
   MapPin,
   RefreshCw,
   RotateCcw,
+  ScanText,
   Search,
   Store,
   Upload,
@@ -34,6 +36,7 @@ import {
   sanitizeExternalUrl,
 } from '../../utils/formatters';
 import {
+  detectExifOcrConflict,
   EMPTY_MARKET_DATA_MESSAGE,
   formatDistanceVi,
   runUnifiedLandPriceLookup,
@@ -42,6 +45,11 @@ import {
   type MatchedLookupItem,
 } from '../../utils/geoLookup';
 import { reverseGeocodeInBrowser } from '../../utils/reverseGeocodeClient';
+import {
+  runBrowserImageOcr,
+  type BrowserOcrProgress,
+} from '../../utils/browserImageOcr';
+import type { ParsedImageOcrResult } from '../../utils/imageOcrParser';
 import {
   fetchMarketSurveySourceUrl,
   queryTargetedRecordsFromFirestore,
@@ -115,11 +123,18 @@ export const QuickLookupModule: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const locationSectionRef = useRef<HTMLDivElement | null>(null);
+  const photoRunIdRef = useRef(0);
 
-  // Photo & EXIF state (browser-only, zero Firebase Storage upload)
+  // Photo, EXIF & Browser OCR state (100% client-side, zero image upload)
   const [photo, setPhoto] = useState<PhotoExifSummary | null>(null);
   const [readingPhoto, setReadingPhoto] = useState(false);
   const [photoNotice, setPhotoNotice] = useState<string | null>(null);
+  const [ocrRunning, setOcrRunning] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState<BrowserOcrProgress | null>(null);
+  const [ocrResult, setOcrResult] = useState<ParsedImageOcrResult | null>(null);
+  const [ocrErrorMessage, setOcrErrorMessage] = useState<string | null>(null);
+  const [activeCoordSource, setActiveCoordSource] = useState<'exif' | 'ocr' | null>(null);
+  const [ocrConfirmed, setOcrConfirmed] = useState(false);
 
   // Reverse geocoding state (browser-only Nominatim)
   const [geocoding, setGeocoding] = useState(false);
@@ -337,14 +352,91 @@ export const QuickLookupModule: React.FC = () => {
     }
   }, []);
 
+  const applyOcrAddressToForm = useCallback(
+    (parsed: ParsedImageOcrResult, overwriteExisting: boolean) => {
+      if (!parsed.hasAddress) return;
+      const { districtCity: d, wardCommune: w, streetName: s } = parsed.address;
+      if (overwriteExisting) {
+        if (d) setDistrictCity(d);
+        if (w) setWardCommune(w);
+        if (s) setStreetName(s);
+      } else {
+        if (d) setDistrictCity((prev) => prev || d);
+        if (w) setWardCommune((prev) => prev || w);
+        if (s) setStreetName((prev) => prev || s);
+      }
+    },
+    []
+  );
+
+  const handleConfirmOcrResult = useCallback(() => {
+    if (!ocrResult) return;
+
+    if (ocrResult.hasCoordinates && ocrResult.latitude !== null && ocrResult.longitude !== null) {
+      setLatInput(String(ocrResult.latitude));
+      setLngInput(String(ocrResult.longitude));
+      setActiveCoordSource('ocr');
+    }
+
+    if (ocrResult.hasAddress) {
+      applyOcrAddressToForm(ocrResult, true);
+    } else if (
+      ocrResult.hasCoordinates &&
+      ocrResult.latitude !== null &&
+      ocrResult.longitude !== null
+    ) {
+      void runReverseGeocode(ocrResult.latitude, ocrResult.longitude);
+    }
+
+    setOcrConfirmed(true);
+    setShowAdvancedFilters(true);
+    window.setTimeout(() => {
+      locationSectionRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }, 80);
+  }, [ocrResult, applyOcrAddressToForm, runReverseGeocode]);
+
+  const handleUseExifCoords = useCallback(() => {
+    if (!photo || photo.latitude === null || photo.longitude === null) return;
+    setLatInput(String(photo.latitude));
+    setLngInput(String(photo.longitude));
+    setActiveCoordSource('exif');
+    setOcrConfirmed(false);
+    void runReverseGeocode(photo.latitude, photo.longitude);
+  }, [photo, runReverseGeocode]);
+
+  const exifOcrComparison = useMemo(() => {
+    if (!photo) return null;
+    const hasExif = isValidCoordinatePair(photo.latitude, photo.longitude);
+    const hasOcr = Boolean(ocrResult?.hasCoordinates);
+    if (!hasExif && !hasOcr) return null;
+    return detectExifOcrConflict({
+      exifLatitude: photo.latitude,
+      exifLongitude: photo.longitude,
+      ocrLatitude: ocrResult?.latitude ?? null,
+      ocrLongitude: ocrResult?.longitude ?? null,
+      ocrHasGps: hasOcr,
+    });
+  }, [photo, ocrResult]);
+
   const handlePhotoSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
 
+    const runId = ++photoRunIdRef.current;
+
     setReadingPhoto(true);
     setPhotoNotice(null);
     setReverseGeo(null);
+    setOcrResult(null);
+    setOcrErrorMessage(null);
+    setOcrConfirmed(false);
+    setActiveCoordSource(null);
+    setOcrRunning(true);
+    setOcrProgress({ stage: 'Đang chuẩn bị nhận diện chữ trên ảnh...', progress: 5 });
     setExpandStateNearby(false);
     setExpandEcovisNearby(false);
     setExpandMarketNearby(false);
@@ -357,9 +449,17 @@ export const QuickLookupModule: React.FC = () => {
     const previewUrl = URL.createObjectURL(file);
     previewUrlRef.current = previewUrl;
 
+    // Launch browser-side OCR concurrently with EXIF parsing (runs in Web Worker, non-blocking)
+    const ocrPromise = runBrowserImageOcr(file, (prog) => {
+      if (photoRunIdRef.current === runId) {
+        setOcrProgress(prog);
+      }
+    });
+
+    let exifLat: number | null = null;
+    let exifLng: number | null = null;
+
     try {
-      let exifLat: number | null = null;
-      let exifLng: number | null = null;
       let capturedAt: string | null = null;
       let cameraModel: string | null = null;
 
@@ -390,6 +490,8 @@ export const QuickLookupModule: React.FC = () => {
         // Non-EXIF image format (e.g., PNG or compressed chat photo)
       }
 
+      if (photoRunIdRef.current !== runId) return;
+
       setPhoto({
         fileName: file.name,
         previewUrl,
@@ -402,6 +504,7 @@ export const QuickLookupModule: React.FC = () => {
       if (exifLat !== null && exifLng !== null) {
         setLatInput(String(exifLat));
         setLngInput(String(exifLng));
+        setActiveCoordSource('exif');
         // Clear previous address fields so new GPS reverse geocode populates fresh location
         setDistrictCity('');
         setWardCommune('');
@@ -411,17 +514,51 @@ export const QuickLookupModule: React.FC = () => {
       } else {
         setLatInput('');
         setLngInput('');
-        setPhotoNotice(NO_GPS_INFO_MESSAGE);
+        setDistrictCity('');
+        setWardCommune('');
+        setStreetName('');
         setShowAdvancedFilters(true);
-        window.setTimeout(() => {
-          locationSectionRef.current?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'start',
-          });
-        }, 120);
       }
     } finally {
-      setReadingPhoto(false);
+      if (photoRunIdRef.current === runId) {
+        setReadingPhoto(false);
+      }
+    }
+
+    // Await browser OCR result asynchronously without blocking manual lookup controls
+    const ocrOutcome = await ocrPromise;
+    if (photoRunIdRef.current !== runId) return;
+
+    setOcrRunning(false);
+    setOcrProgress(null);
+
+    if (!ocrOutcome.ok) {
+      setOcrErrorMessage(
+        ocrOutcome.errorMessage ||
+          'Không thể đọc chữ tự động trên ảnh. Bạn vẫn có thể chọn địa bàn hoặc nhập thủ công bên dưới.'
+      );
+      return;
+    }
+
+    const parsed = ocrOutcome.parsed;
+    setOcrResult(parsed);
+
+    // Auto-fill detected address into editable form fields if currently empty
+    if (parsed.hasAddress) {
+      applyOcrAddressToForm(parsed, false);
+      if (!parsed.hasCoordinates && exifLat === null) {
+        setOcrConfirmed(true);
+      }
+    }
+
+    // If neither EXIF nor OCR found anything usable, gently guide user to manual selection
+    if (exifLat === null && !parsed.hasCoordinates && !parsed.hasAddress) {
+      window.setTimeout(() => {
+        locationSectionRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+      }, 120);
     }
   };
 
@@ -522,12 +659,19 @@ export const QuickLookupModule: React.FC = () => {
   );
 
   const handleResetLookup = () => {
+    photoRunIdRef.current += 1;
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
     }
     setPhoto(null);
     setPhotoNotice(null);
+    setOcrRunning(false);
+    setOcrProgress(null);
+    setOcrResult(null);
+    setOcrErrorMessage(null);
+    setActiveCoordSource(null);
+    setOcrConfirmed(false);
     setReverseGeo(null);
     setLatInput('');
     setLngInput('');
@@ -605,7 +749,7 @@ export const QuickLookupModule: React.FC = () => {
                 1. Chụp hoặc tải ảnh GeoSnapCam có GPS
               </h2>
               <p className="text-xs text-[#6B7280]">
-                Ảnh chỉ được đọc GPS EXIF ngay trên thiết bị, không tải ảnh lên máy chủ.
+                Ảnh được đọc GPS EXIF và nhận diện chữ (OCR) trực tiếp trên trình duyệt, không tải ảnh lên máy chủ.
               </p>
             </div>
           </div>
@@ -660,7 +804,7 @@ export const QuickLookupModule: React.FC = () => {
             </button>
           </div>
 
-          {/* Photo Preview + EXIF GPS Readout */}
+          {/* Photo Preview + EXIF GPS + Browser OCR Readout */}
           {photo && (
             <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3.5 flex flex-col sm:flex-row gap-3.5">
               <img
@@ -669,46 +813,235 @@ export const QuickLookupModule: React.FC = () => {
                 className="h-36 w-full sm:h-28 sm:w-36 object-cover rounded-md border border-[#E2E5E9] shrink-0 bg-white"
               />
               <div className="flex-1 min-w-0 space-y-2 text-[13px]">
-                <div className="font-medium text-[#1F2429] truncate">{photo.fileName}</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-medium text-[#1F2429] truncate">{photo.fileName}</div>
+                  {(photo.capturedAt || photo.cameraModel) && (
+                    <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-2.5 gap-y-0.5">
+                      {photo.capturedAt && <span>Chụp lúc: {formatDateTimeVi(photo.capturedAt)}</span>}
+                      {photo.cameraModel && <span>Thiết bị: {photo.cameraModel}</span>}
+                    </div>
+                  )}
+                </div>
 
-                {photo.latitude !== null && photo.longitude !== null ? (
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#0B5D3F]">
-                        <MapPin className="h-3.5 w-3.5" />
-                        {photo.latitude.toFixed(6)}, {photo.longitude.toFixed(6)}
+                {/* EXIF GPS summary */}
+                {photo.latitude !== null && photo.longitude !== null && (
+                  <div className="rounded border border-[#D4E4DC] bg-white px-3 py-2 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+                      <span className="font-semibold text-[#0B5D3F] inline-flex items-center gap-1">
+                        <MapPin className="h-3.5 w-3.5 shrink-0" />
+                        Nguồn: EXIF{activeCoordSource === 'exif' ? ' (đang dùng)' : ''}
                       </span>
                       {buildGoogleMapsUrl(photo.latitude, photo.longitude) && (
                         <a
                           href={buildGoogleMapsUrl(photo.latitude, photo.longitude)!}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[#9D1D26] hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline"
                         >
                           Mở Google Maps
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
                     </div>
-                    <div className="text-xs text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-                      {photo.capturedAt && <span>Chụp lúc: {formatDateTimeVi(photo.capturedAt)}</span>}
-                      {photo.cameraModel && <span>Thiết bị: {photo.cameraModel}</span>}
-                    </div>
-                    <div className="text-[11px] text-[#4B5563]">
-                      Lưu ý: Tọa độ ảnh chỉ hỗ trợ gợi ý khu vực, không phải bằng chứng pháp lý về ranh giới thửa đất. Bạn có thể điều chỉnh địa bàn bên dưới trước khi tra cứu.
+                    <div className="text-xs text-[#1F2429] font-mono flex flex-wrap gap-x-4 gap-y-0.5">
+                      <span>LAT: {photo.latitude.toFixed(6)}</span>
+                      <span>LON: {photo.longitude.toFixed(6)}</span>
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-1">
+                )}
+
+                {/* Non-blocking OCR progress indicator */}
+                {ocrRunning && (
+                  <div className="rounded border border-[#E2E5E9] bg-white px-3 py-2 space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs text-[#374151]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#9D1D26] shrink-0" />
+                      <span>
+                        {ocrProgress?.stage || 'Đang nhận diện chữ trên ảnh...'}
+                        {ocrProgress && ocrProgress.progress > 0 ? ` (${ocrProgress.progress}%)` : ''}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded bg-[#E5E7EB] overflow-hidden">
+                      <div
+                        className="h-full bg-[#9D1D26] transition-all duration-200"
+                        style={{ width: `${Math.max(8, ocrProgress?.progress || 10)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* OCR recognized address and/or coordinates */}
+                {!ocrRunning && ocrResult && (ocrResult.hasCoordinates || ocrResult.hasAddress) && (
+                  <div className="rounded border border-[#D4E4DC] bg-white px-3 py-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#1F2429] inline-flex items-center gap-1.5">
+                        <ScanText className="h-3.5 w-3.5 text-[#0B5D3F] shrink-0" />
+                        Nguồn: OCR trên ảnh
+                        {ocrConfirmed && (
+                          <span className="inline-flex items-center gap-0.5 text-[#0B5D3F] font-medium">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Đã xác nhận
+                          </span>
+                        )}
+                      </span>
+                      {ocrResult.hasCoordinates &&
+                        ocrResult.latitude !== null &&
+                        ocrResult.longitude !== null &&
+                        buildGoogleMapsUrl(ocrResult.latitude, ocrResult.longitude) && (
+                          <a
+                            href={buildGoogleMapsUrl(ocrResult.latitude, ocrResult.longitude)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline"
+                          >
+                            Mở Google Maps
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                    </div>
+
+                    <div className="space-y-1 text-xs text-[#1F2429]">
+                      {ocrResult.hasAddress && (
+                        <div>
+                          <span className="text-[#6B7280]">Địa chỉ nhận diện: </span>
+                          <span className="font-medium">
+                            {ocrResult.address.rawAddress ||
+                              [
+                                ocrResult.address.streetName,
+                                ocrResult.address.wardCommune,
+                                ocrResult.address.districtCity,
+                              ]
+                                .filter(Boolean)
+                                .join(', ')}
+                          </span>
+                        </div>
+                      )}
+                      {ocrResult.hasCoordinates &&
+                        ocrResult.latitude !== null &&
+                        ocrResult.longitude !== null && (
+                          <div className="font-mono flex flex-wrap gap-x-4 gap-y-0.5">
+                            <span>LAT: {ocrResult.latitude.toFixed(6)}</span>
+                            <span>LON: {ocrResult.longitude.toFixed(6)}</span>
+                          </div>
+                        )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleConfirmOcrResult}
+                        className="inline-flex items-center gap-1.5 rounded border border-[#0B5D3F] bg-[#0B5D3F] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#094C33] cursor-pointer"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {ocrResult.hasCoordinates
+                          ? ocrConfirmed && activeCoordSource === 'ocr'
+                            ? 'Áp dụng lại kết quả OCR'
+                            : 'Xác nhận sử dụng kết quả OCR'
+                          : 'Áp dụng địa chỉ OCR'}
+                      </button>
+
+                      {photo.latitude !== null &&
+                        photo.longitude !== null &&
+                        activeCoordSource === 'ocr' && (
+                          <button
+                            type="button"
+                            onClick={handleUseExifCoords}
+                            className="inline-flex items-center gap-1 rounded border border-[#CBD2D9] bg-white px-2.5 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F3F4F6] cursor-pointer"
+                          >
+                            Dùng tọa độ EXIF
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                )}
+
+                {/* EXIF vs OCR cross-check status when both sources have GPS */}
+                {!ocrRunning &&
+                  exifOcrComparison &&
+                  exifOcrComparison.hasExif &&
+                  exifOcrComparison.hasOcr && (
+                    <div
+                      className={`rounded border px-3 py-2 text-xs flex flex-col gap-1.5 ${
+                        exifOcrComparison.status === 'conflict'
+                          ? 'border-[#E8B8BC] bg-[#FDF2F3] text-[#641016]'
+                          : exifOcrComparison.status === 'minor_drift'
+                          ? 'border-[#E5D3A8] bg-[#FFFBEB] text-[#784A0A]'
+                          : 'border-[#D4E4DC] bg-[#F2F8F5] text-[#174632]'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        {exifOcrComparison.status === 'consistent' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#0B5D3F]" />
+                        ) : (
+                          <AlertTriangle
+                            className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
+                              exifOcrComparison.status === 'conflict'
+                                ? 'text-[#9D1D26]'
+                                : 'text-[#B45309]'
+                            }`}
+                          />
+                        )}
+                        <span>{exifOcrComparison.message}</span>
+                      </div>
+                      {exifOcrComparison.status !== 'consistent' && (
+                        <div className="flex flex-wrap items-center gap-2 pl-5">
+                          <button
+                            type="button"
+                            onClick={handleUseExifCoords}
+                            className={`rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                              activeCoordSource === 'exif'
+                                ? 'border-[#0B5D3F] bg-[#0B5D3F] text-white'
+                                : 'border-[#CBD2D9] bg-white text-[#1F2429] hover:bg-[#F3F4F6]'
+                            }`}
+                          >
+                            Dùng EXIF ({photo.latitude!.toFixed(5)}, {photo.longitude!.toFixed(5)})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleConfirmOcrResult}
+                            className={`rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                              activeCoordSource === 'ocr'
+                                ? 'border-[#0B5D3F] bg-[#0B5D3F] text-white'
+                                : 'border-[#CBD2D9] bg-white text-[#1F2429] hover:bg-[#F3F4F6]'
+                            }`}
+                          >
+                            Dùng OCR ({ocrResult!.latitude!.toFixed(5)}, {ocrResult!.longitude!.toFixed(5)})
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                {/* Friendly fallback notices when OCR couldn't read or detected invalid coordinate */}
+                {!ocrRunning && ocrErrorMessage && (
+                  <div className="text-xs text-[#4B5563] leading-relaxed flex items-start gap-1.5">
+                    <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#6B7280]" />
+                    <span>{ocrErrorMessage}</span>
+                  </div>
+                )}
+
+                {!ocrRunning &&
+                  !ocrErrorMessage &&
+                  ocrResult?.invalidCoordinateDetected && (
+                    <div className="text-xs text-[#784A0A] bg-[#FFFBEB] border border-[#E5D3A8] rounded px-2.5 py-1.5 flex items-start gap-1.5">
+                      <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                      <span>
+                        OCR gặp chuỗi số giống tọa độ nhưng ngoài phạm vi hợp lệ LAT/LON nên đã bỏ qua. Bạn có thể tự kiểm tra và nhập địa bàn hoặc tọa độ bên dưới.
+                      </span>
+                    </div>
+                  )}
+
+                {!ocrRunning &&
+                  !ocrErrorMessage &&
+                  photo.latitude === null &&
+                  (!ocrResult || (!ocrResult.hasCoordinates && !ocrResult.hasAddress)) && (
                     <div className="text-xs text-[#4B5563] leading-relaxed">
                       {NO_GPS_INFO_MESSAGE}
                     </div>
-                    {(photo.capturedAt || photo.cameraModel) && (
-                      <div className="text-xs text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-                        {photo.capturedAt && <span>Chụp lúc: {formatDateTimeVi(photo.capturedAt)}</span>}
-                        {photo.cameraModel && <span>Thiết bị: {photo.cameraModel}</span>}
-                      </div>
-                    )}
+                  )}
+
+                {photo.latitude !== null && photo.longitude !== null && (
+                  <div className="text-[11px] text-[#4B5563]">
+                    Lưu ý: Tọa độ ảnh chỉ hỗ trợ gợi ý khu vực, không phải bằng chứng pháp lý về ranh giới thửa đất. Bạn có thể điều chỉnh địa bàn bên dưới trước khi tra cứu.
                   </div>
                 )}
 
