@@ -47,7 +47,7 @@ export const AdminPortalPage: React.FC = () => {
             </div>
             <div className="min-w-0">
               <div className="text-sm font-bold tracking-tight text-[#1F2429] truncate">
-                TRA CỨU NHANH GIÁ ĐẤT – KHÁNH HÒA
+                TRA CỨU GIÁ ĐẤT KHÁNH HÒA
               </div>
               <div className="text-xs text-[#6B7280]">
                 Khu vực Quản trị (Admin Portal) · Cloud Firestore ({firestoreDatabaseId})

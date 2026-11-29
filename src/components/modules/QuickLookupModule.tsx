@@ -37,7 +37,6 @@ import {
 } from '../../utils/formatters';
 import {
   detectExifOcrConflict,
-  EMPTY_MARKET_DATA_MESSAGE,
   formatDistanceVi,
   runUnifiedLandPriceLookup,
   stripAdminPrefix,
@@ -66,7 +65,31 @@ import {
   KHANH_HOA_DISTRICT_OPTIONS_PRE_2025,
   resolveCanonicalWardPre2025,
 } from '../../constants/khanhHoaAdminUnitsPre2025';
+import {
+  findCurrentKhanhHoaUnit,
+  KHANH_HOA_CURRENT_PROVINCE_NAME,
+  KHANH_HOA_CURRENT_UNIT_GROUPS,
+  KHANH_HOA_CURRENT_UNIT_OPTIONS,
+  KHANH_HOA_CURRENT_UNIT_SEARCH_KEYWORDS,
+  mapLegacyKhanhHoaToCurrentUnits,
+  resolveCurrentUnitToLegacyBridge,
+} from '../../constants/khanhHoaAdminUnitsCurrent';
 import { buildGroupedLandTypeOptions } from '../../constants/vietnamLandTypes';
+import {
+  fetchOsmRoadsAroundPoint,
+  type OsmRoadsAroundResult,
+} from '../../utils/osmRoadGeometry';
+import {
+  matchCoordinateToPriceSegments,
+  type VerifiedSegmentAnchor,
+} from '../../utils/roadSegmentMatcher';
+import { fetchVerifiedSegmentAnchors } from '../../services/segmentAnchorStore';
+import {
+  EMPTY_MARKET_SURVEY_MESSAGE,
+  searchMarketSurveyListings,
+  type MarketSurveyComparableItem,
+} from '../../utils/marketSurveySearch';
+import { ParcelMapAndSegmentCard } from './ParcelMapAndSegmentCard';
 
 interface PhotoExifSummary {
   fileName: string;
@@ -149,9 +172,17 @@ export const QuickLookupModule: React.FC = () => {
   // Optional Admin-configured Market Survey source website URLs
   const [marketSurveySourceUrls, setMarketSurveySourceUrls] = useState<string[]>([]);
 
+  // Admin-verified road segment anchors (loaded from Cloud Firestore without mutating 423 price rows)
+  const [verifiedSegmentAnchors, setVerifiedSegmentAnchors] = useState<VerifiedSegmentAnchor[]>([]);
+
+  // Free OpenStreetMap road geometry around active GPS point
+  const [loadingOsmRoads, setLoadingOsmRoads] = useState(false);
+  const [osmRoadsResult, setOsmRoadsResult] = useState<OsmRoadsAroundResult | null>(null);
+
   // Query inputs (auto-populated from EXIF + reverse geocoding, editable by user)
   const [latInput, setLatInput] = useState('');
   const [lngInput, setLngInput] = useState('');
+  const [currentAdminUnit, setCurrentAdminUnit] = useState('');
   const [districtCity, setDistrictCity] = useState('');
   const [wardCommune, setWardCommune] = useState('');
   const [streetName, setStreetName] = useState('');
@@ -171,7 +202,6 @@ export const QuickLookupModule: React.FC = () => {
   // Expandable nearby rows toggle per pillar
   const [expandStateNearby, setExpandStateNearby] = useState(false);
   const [expandEcovisNearby, setExpandEcovisNearby] = useState(false);
-  const [expandMarketNearby, setExpandMarketNearby] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -185,6 +215,9 @@ export const QuickLookupModule: React.FC = () => {
     let active = true;
     void fetchMarketSurveySourceUrls().then((urls) => {
       if (active) setMarketSurveySourceUrls(urls);
+    });
+    void fetchVerifiedSegmentAnchors().then((anchors) => {
+      if (active) setVerifiedSegmentAnchors(anchors);
     });
     return () => {
       active = false;
@@ -210,6 +243,29 @@ export const QuickLookupModule: React.FC = () => {
     [activeStateRecords, activeEcovisRecords]
   );
 
+  // Cầu nối ánh xạ đơn vị hành chính hiện hành (65 đơn vị Tỉnh Khánh Hòa) -> địa bàn trước 01/07/2025
+  const currentUnitBridge = useMemo(
+    () => (currentAdminUnit.trim() ? resolveCurrentUnitToLegacyBridge(currentAdminUnit) : null),
+    [currentAdminUnit]
+  );
+
+  const effectiveLegacyWardCandidates = useMemo(() => {
+    if (wardCommune.trim()) return undefined;
+    if (currentUnitBridge?.hasKhanhHoaLegacyMapping && currentUnitBridge.legacyWards.length > 0) {
+      return currentUnitBridge.legacyWards;
+    }
+    return undefined;
+  }, [wardCommune, currentUnitBridge]);
+
+  const currentUnitOptionGroups = useMemo(
+    () =>
+      KHANH_HOA_CURRENT_UNIT_GROUPS.map((g) => ({
+        label: g.label,
+        options: [...g.options],
+      })),
+    []
+  );
+
   // Full official Khánh Hòa pre-01/07/2025 district list (9 units), completely independent of price datasets
   const districtOptions = useMemo(
     () => [...KHANH_HOA_DISTRICT_OPTIONS_PRE_2025],
@@ -232,9 +288,16 @@ export const QuickLookupModule: React.FC = () => {
 
   const recordsForWard = useMemo(() => {
     const selectedWard = wardCommune.trim();
-    if (!selectedWard) return recordsForDistrict;
-    return recordsForDistrict.filter((r) => matchesLocationLabel(selectedWard, r.wardCommune));
-  }, [recordsForDistrict, wardCommune]);
+    if (selectedWard) {
+      return recordsForDistrict.filter((r) => matchesLocationLabel(selectedWard, r.wardCommune));
+    }
+    if (effectiveLegacyWardCandidates && effectiveLegacyWardCandidates.length > 0) {
+      return recordsForDistrict.filter((r) =>
+        effectiveLegacyWardCandidates.some((w) => matchesLocationLabel(w, r.wardCommune))
+      );
+    }
+    return recordsForDistrict;
+  }, [recordsForDistrict, wardCommune, effectiveLegacyWardCandidates]);
 
   const streetOptions = useMemo(() => {
     const streets = new Set<string>();
@@ -261,12 +324,55 @@ export const QuickLookupModule: React.FC = () => {
     return buildGroupedLandTypeOptions(datasetTypes);
   }, [allLocationRecords]);
 
+  const handleCurrentUnitChange = (nextUnit: string) => {
+    setCurrentAdminUnit(nextUnit);
+    const trimmed = nextUnit.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    const bridge = resolveCurrentUnitToLegacyBridge(trimmed);
+    if (!bridge) return;
+
+    if (!bridge.hasKhanhHoaLegacyMapping || !bridge.legacyDistrict) {
+      // Không suy đoán sang địa bàn Khánh Hòa cũ đối với đơn vị hình thành từ Ninh Thuận cũ
+      setDistrictCity('');
+      setWardCommune('');
+      setStreetName('');
+      return;
+    }
+
+    setDistrictCity(bridge.legacyDistrict);
+    if (
+      wardCommune.trim() &&
+      !bridge.legacyWards.some((w) => matchesLocationLabel(w, wardCommune))
+    ) {
+      setWardCommune('');
+    }
+    if (streetName.trim()) {
+      const scopedRecs = allLocationRecords.filter(
+        (r) =>
+          doesRecordMatchKhanhHoaDistrictPre2025(r, bridge.legacyDistrict!) &&
+          bridge.legacyWards.some((w) => matchesLocationLabel(w, r.wardCommune))
+      );
+      if (!scopedRecs.some((r) => matchesLocationLabel(streetName, r.streetName))) {
+        setStreetName('');
+      }
+    }
+  };
+
   const handleDistrictChange = (nextDistrict: string) => {
     setDistrictCity(nextDistrict);
     const trimmedNext = nextDistrict.trim();
     if (trimmedNext && nextDistrict !== districtCity) {
       const canonicalDistrict = findKhanhHoaDistrictPre2025(trimmedNext);
       if (canonicalDistrict) {
+        if (currentAdminUnit.trim()) {
+          const curBridge = resolveCurrentUnitToLegacyBridge(currentAdminUnit);
+          if (curBridge && curBridge.legacyDistrict !== canonicalDistrict.name) {
+            setCurrentAdminUnit('');
+          }
+        }
         if (
           wardCommune.trim() &&
           !isWardInKhanhHoaDistrictPre2025(wardCommune, canonicalDistrict.name)
@@ -295,6 +401,20 @@ export const QuickLookupModule: React.FC = () => {
     if (resolved && !districtCity.trim()) {
       setDistrictCity(resolved.district);
       effectiveDistrict = resolved.district;
+    }
+
+    // Tự động đồng bộ sang đơn vị hành chính mới nếu ánh xạ 1-1 rõ ràng
+    const mappedCurrentUnits = mapLegacyKhanhHoaToCurrentUnits(
+      resolved?.district || effectiveDistrict,
+      resolved?.ward || trimmedWard
+    );
+    if (mappedCurrentUnits.length === 1) {
+      setCurrentAdminUnit(mappedCurrentUnits[0].name);
+    } else if (
+      mappedCurrentUnits.length > 1 &&
+      !mappedCurrentUnits.some((u) => u.name === currentAdminUnit)
+    ) {
+      setCurrentAdminUnit('');
     }
 
     if (nextWard !== wardCommune && streetName.trim()) {
@@ -336,11 +456,27 @@ export const QuickLookupModule: React.FC = () => {
         datasetRecords: allLocationRecordsRef.current,
       });
 
+      // Tự động nhận diện đơn vị hành chính mới từ địa chỉ cũ hoặc trực tiếp từ chuỗi OCR/OSM
+      const directCurrentUnit =
+        findCurrentKhanhHoaUnit(ocrParsed?.address.wardCommune || '') ||
+        findCurrentKhanhHoaUnit(geo?.wardCommune || '');
+      const mappedFromLegacy =
+        reconciled.wardCommune || reconciled.districtCity
+          ? mapLegacyKhanhHoaToCurrentUnits(reconciled.districtCity, reconciled.wardCommune)
+          : [];
+      const resolvedCurrentUnitName =
+        directCurrentUnit?.name ||
+        (mappedFromLegacy.length === 1 ? mappedFromLegacy[0].name : '');
+
       if (overwriteExisting) {
+        if (resolvedCurrentUnitName) setCurrentAdminUnit(resolvedCurrentUnitName);
         if (reconciled.districtCity) setDistrictCity(reconciled.districtCity);
         if (reconciled.wardCommune) setWardCommune(reconciled.wardCommune);
         if (reconciled.streetName) setStreetName(reconciled.streetName);
       } else {
+        if (resolvedCurrentUnitName) {
+          setCurrentAdminUnit((prev) => prev || resolvedCurrentUnitName);
+        }
         if (reconciled.districtCity) setDistrictCity((prev) => prev || reconciled.districtCity);
         if (reconciled.wardCommune) setWardCommune((prev) => prev || reconciled.wardCommune);
         if (reconciled.streetName) {
@@ -464,7 +600,6 @@ export const QuickLookupModule: React.FC = () => {
     setOcrProgress({ stage: 'Đang chuẩn bị nhận diện chữ trên ảnh...', progress: 5 });
     setExpandStateNearby(false);
     setExpandEcovisNearby(false);
-    setExpandMarketNearby(false);
 
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
@@ -531,6 +666,7 @@ export const QuickLookupModule: React.FC = () => {
         setLngInput(String(exifLng));
         setActiveCoordSource('exif');
         // Clear previous address fields so new GPS reverse geocode populates fresh location
+        setCurrentAdminUnit('');
         setDistrictCity('');
         setWardCommune('');
         setStreetName('');
@@ -539,6 +675,7 @@ export const QuickLookupModule: React.FC = () => {
       } else {
         setLatInput('');
         setLngInput('');
+        setCurrentAdminUnit('');
         setDistrictCity('');
         setWardCommune('');
         setStreetName('');
@@ -667,7 +804,82 @@ export const QuickLookupModule: React.FC = () => {
 
   const hasAnyActiveInput =
     isValidCoordinatePair(parsedLat, parsedLng) ||
-    Boolean(districtCity.trim() || wardCommune.trim() || streetName.trim());
+    Boolean(
+      currentAdminUnit.trim() ||
+        districtCity.trim() ||
+        wardCommune.trim() ||
+        streetName.trim()
+    );
+
+  // Fetch free OpenStreetMap road geometry whenever a valid GPS point is active
+  useEffect(() => {
+    if (!isValidCoordinatePair(parsedLat, parsedLng)) {
+      setOsmRoadsResult(null);
+      setLoadingOsmRoads(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      setLoadingOsmRoads(true);
+      try {
+        const res = await fetchOsmRoadsAroundPoint(parsedLat!, parsedLng!, 850, {
+          signal: controller.signal,
+        });
+        if (active && !controller.signal.aborted) {
+          setOsmRoadsResult(res);
+        }
+      } finally {
+        if (active && !controller.signal.aborted) {
+          setLoadingOsmRoads(false);
+        }
+      }
+    }, 320);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [parsedLat, parsedLng]);
+
+  // Verified road-segment spatial matcher (only auto-concludes on Admin-verified segments)
+  const coordinateSegmentMatch = useMemo(() => {
+    if (!isValidCoordinatePair(parsedLat, parsedLng)) return null;
+    return matchCoordinateToPriceSegments({
+      latitude: parsedLat!,
+      longitude: parsedLng!,
+      osmWays: osmRoadsResult?.ways ?? [],
+      stateRecords: effectiveStateRecords,
+      ecovisRecords: effectiveEcovisRecords,
+      verifiedAnchors: verifiedSegmentAnchors,
+      selectedDistrict: districtCity,
+      selectedWard: wardCommune,
+      selectedLegacyWardCandidates: effectiveLegacyWardCandidates,
+      selectedStreetName: streetName,
+      selectedLandType: landType,
+    });
+  }, [
+    parsedLat,
+    parsedLng,
+    osmRoadsResult,
+    effectiveStateRecords,
+    effectiveEcovisRecords,
+    verifiedSegmentAnchors,
+    districtCity,
+    wardCommune,
+    effectiveLegacyWardCandidates,
+    streetName,
+    landType,
+  ]);
+
+  const effectiveCoordSource: 'exif' | 'ocr' | 'manual' =
+    activeCoordSource === 'exif'
+      ? 'exif'
+      : activeCoordSource === 'ocr'
+      ? 'ocr'
+      : 'manual';
 
   const lookupResult = useMemo(
     () =>
@@ -677,6 +889,7 @@ export const QuickLookupModule: React.FC = () => {
           longitude: parsedLng,
           districtCity,
           wardCommune,
+          legacyWardCandidates: effectiveLegacyWardCandidates,
           streetName,
           landType,
           radiusMeters,
@@ -690,12 +903,44 @@ export const QuickLookupModule: React.FC = () => {
       parsedLng,
       districtCity,
       wardCommune,
+      effectiveLegacyWardCandidates,
       streetName,
       landType,
       radiusMeters,
       effectiveStateRecords,
       effectiveEcovisRecords,
       effectiveMarketListings,
+    ]
+  );
+
+  // Location-aware Market Survey search (verifiable URL + real location + deduplication + median/range)
+  const marketSearchResult = useMemo(
+    () =>
+      searchMarketSurveyListings(effectiveMarketListings, {
+        latitude: parsedLat,
+        longitude: parsedLng,
+        radiusMeters,
+        currentUnitName: currentAdminUnit,
+        legacyDistrict: districtCity,
+        legacyWard: wardCommune,
+        legacyWardCandidates: effectiveLegacyWardCandidates,
+        streetName,
+        addressText: ocrResult?.address.rawAddress || reverseGeo?.displayName || '',
+        configuredSourceUrls: marketSurveySourceUrls,
+      }),
+    [
+      effectiveMarketListings,
+      parsedLat,
+      parsedLng,
+      radiusMeters,
+      currentAdminUnit,
+      districtCity,
+      wardCommune,
+      effectiveLegacyWardCandidates,
+      streetName,
+      ocrResult,
+      reverseGeo,
+      marketSurveySourceUrls,
     ]
   );
 
@@ -716,8 +961,11 @@ export const QuickLookupModule: React.FC = () => {
     setActiveCoordSource(null);
     setOcrConfirmed(false);
     setReverseGeo(null);
+    setOsmRoadsResult(null);
+    setLoadingOsmRoads(false);
     setLatInput('');
     setLngInput('');
+    setCurrentAdminUnit('');
     setDistrictCity('');
     setWardCommune('');
     setStreetName('');
@@ -726,7 +974,6 @@ export const QuickLookupModule: React.FC = () => {
     setTargetedQueryError(null);
     setExpandStateNearby(false);
     setExpandEcovisNearby(false);
-    setExpandMarketNearby(false);
   };
 
   const totalDatasetsEmpty =
@@ -988,7 +1235,7 @@ export const QuickLookupModule: React.FC = () => {
                         <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#784A0A] flex items-start gap-1.5">
                           <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
                           <span>
-                            Địa chỉ OCR chưa khớp địa bàn Khánh Hòa (trước 01/07/2025) nên hệ thống không tự chọn sai địa bàn. Bạn có thể chọn hoặc nhập thủ công bên dưới.
+                            Địa chỉ OCR chưa khớp tự động với danh mục hành chính Khánh Hòa nên hệ thống không tự chọn sai địa bàn. Bạn có thể chọn hoặc nhập thủ công tại mục Địa chỉ bên dưới.
                           </span>
                         </div>
                       )}
@@ -1029,12 +1276,13 @@ export const QuickLookupModule: React.FC = () => {
                     ocrResult?.hasCoordinates ||
                     ocrResult?.hasAddress ||
                     reverseGeo?.available ||
+                    currentAdminUnit.trim() ||
                     districtCity.trim() ||
                     wardCommune.trim() ||
                     streetName.trim()) && (
                     <div className="rounded border border-[#E2E5E9] bg-white px-3 py-2.5 space-y-1.5 text-xs">
                       <div className="font-semibold text-[#1F2429]">
-                        Thông tin đã nhận diện &amp; điền tự động (có thể chỉnh sửa bên dưới):
+                        Địa chỉ đã nhận diện &amp; điền tự động (có thể chỉnh sửa bên dưới):
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[#1F2429]">
                         <div className="sm:col-span-2">
@@ -1042,8 +1290,9 @@ export const QuickLookupModule: React.FC = () => {
                           <span className="font-medium">
                             {ocrResult?.address.rawAddress ||
                               reverseGeo?.displayName ||
-                              ([streetName, wardCommune, districtCity].filter(Boolean).join(', ') ||
-                                'Chưa nhận diện được')}
+                              ([streetName, currentAdminUnit || wardCommune, districtCity]
+                                .filter(Boolean)
+                                .join(', ') || 'Chưa nhận diện được')}
                           </span>
                         </div>
                         <div className="font-mono">
@@ -1058,16 +1307,19 @@ export const QuickLookupModule: React.FC = () => {
                             {parsedLng !== null ? parsedLng.toFixed(6) : 'Chưa có'}
                           </span>
                         </div>
-                        <div>
-                          <span className="text-[#6B7280]">Huyện / Thị xã / TP: </span>
+                        <div className="sm:col-span-2">
+                          <span className="text-[#6B7280]">Xã / Phường / Đặc khu (hiện hành): </span>
                           <span className="font-medium">
-                            {districtCity.trim() || 'Chưa xác định (chọn bên dưới)'}
+                            {currentAdminUnit.trim()
+                              ? `${currentAdminUnit.trim()}, ${KHANH_HOA_CURRENT_PROVINCE_NAME}`
+                              : 'Chưa xác định (chọn bên dưới)'}
                           </span>
                         </div>
                         <div>
-                          <span className="text-[#6B7280]">Xã / Phường / Thị trấn: </span>
+                          <span className="text-[#6B7280]">Địa bàn cũ (trước 01/07/2025): </span>
                           <span className="font-medium">
-                            {wardCommune.trim() || 'Chưa xác định (chọn bên dưới)'}
+                            {[wardCommune.trim(), districtCity.trim()].filter(Boolean).join(', ') ||
+                              'Chưa xác định'}
                           </span>
                         </div>
                         <div>
@@ -1212,15 +1464,15 @@ export const QuickLookupModule: React.FC = () => {
             </div>
           )}
 
-          {/* Location Confirmation / Manual Input Panel */}
+          {/* Address Section (Current official Khánh Hòa units + legacy pre-01/07/2025 support) */}
           {(showAdvancedFilters || photo !== null || hasAnyActiveInput) && (
             <div
               ref={locationSectionRef}
               className="pt-3 border-t border-[#E2E5E9] space-y-3 scroll-mt-20"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-[13px] font-semibold text-[#1F2429]">
-                  Xác nhận địa bàn &amp; tuyến đường tra cứu (trước sáp nhập 01/07/2025)
+                <h3 className="text-[14px] font-semibold text-[#1F2429]">
+                  Địa chỉ
                 </h3>
                 {isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
                   <button
@@ -1233,28 +1485,18 @@ export const QuickLookupModule: React.FC = () => {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {/* Hàng 1: Địa chỉ hiện hành (65 đơn vị Tỉnh Khánh Hòa) + Tuyến đường + Loại đất */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 <SearchableSelect
-                  id="lookup-district"
-                  label="Huyện / Thị xã / TP"
-                  value={districtCity}
-                  options={districtOptions}
-                  placeholder="Chọn hoặc tìm Huyện / TP..."
-                  onChange={handleDistrictChange}
-                />
-
-                <SearchableSelect
-                  id="lookup-ward"
-                  label="Xã / Phường / Thị trấn"
-                  value={wardCommune}
-                  options={wardOptions}
-                  placeholder="Chọn hoặc tìm Xã / Phường..."
-                  emptyOptionsHint={
-                    districtCity.trim()
-                      ? 'Không có danh sách Xã/Phường cho địa bàn này — bạn có thể nhập thủ công.'
-                      : 'Chưa có danh sách Xã/Phường — bạn có thể nhập thủ công.'
-                  }
-                  onChange={handleWardChange}
+                  id="lookup-current-unit"
+                  label="Xã / Phường / Đặc khu (hiện hành)"
+                  value={currentAdminUnit}
+                  options={[...KHANH_HOA_CURRENT_UNIT_OPTIONS]}
+                  optionGroups={currentUnitOptionGroups}
+                  optionSearchKeywords={KHANH_HOA_CURRENT_UNIT_SEARCH_KEYWORDS}
+                  placeholder="Chọn hoặc tìm 65 Xã / Phường / Đặc khu..."
+                  clearOptionLabel="Bỏ chọn đơn vị hành chính hiện hành"
+                  onChange={handleCurrentUnitChange}
                 />
 
                 <SearchableSelect
@@ -1280,6 +1522,54 @@ export const QuickLookupModule: React.FC = () => {
                 />
               </div>
 
+              {/* Thông báo ánh xạ địa chỉ mới -> địa bàn cũ trong bảng giá gốc */}
+              {currentUnitBridge && (
+                currentUnitBridge.needsUserConfirmation && currentUnitBridge.notice ? (
+                  <div className="rounded-md border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2 text-xs text-[#784A0A] flex items-start gap-2">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                    <span>{currentUnitBridge.notice}</span>
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-1.5 text-[11px] text-[#4B5563] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="font-semibold text-[#1F2429]">
+                      {currentUnitBridge.unit.name}, {KHANH_HOA_CURRENT_PROVINCE_NAME}
+                    </span>
+                    <span className="text-[#CBD2D9]" aria-hidden="true">·</span>
+                    <span>
+                      Đối chiếu bảng giá theo địa giới cũ:{' '}
+                      <strong className="text-[#1F2429]">{currentUnitBridge.legacyDistrict}</strong>
+                      {' '}({currentUnitBridge.legacyWards.join(', ')})
+                    </span>
+                  </div>
+                )
+              )}
+
+              {/* Hàng 2: Địa chỉ cũ trước 01/07/2025 (hỗ trợ nhập địa chỉ cũ hoặc thu hẹp chi tiết) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SearchableSelect
+                  id="lookup-district"
+                  label="Huyện / Thị xã / TP (địa chỉ cũ trước 01/07/2025)"
+                  value={districtCity}
+                  options={districtOptions}
+                  placeholder="Chọn hoặc tìm Huyện / TX / TP cũ..."
+                  onChange={handleDistrictChange}
+                />
+
+                <SearchableSelect
+                  id="lookup-ward"
+                  label="Xã / Phường / Thị trấn (địa chỉ cũ trước 01/07/2025)"
+                  value={wardCommune}
+                  options={wardOptions}
+                  placeholder="Chọn hoặc tìm Xã / Phường / TT cũ..."
+                  emptyOptionsHint={
+                    districtCity.trim()
+                      ? 'Không có danh sách Xã/Phường cho địa bàn này — bạn có thể nhập thủ công.'
+                      : 'Chưa có danh sách Xã/Phường — bạn có thể nhập thủ công.'
+                  }
+                  onChange={handleWardChange}
+                />
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label htmlFor="lookup-lat" className="banking-label">
@@ -1289,7 +1579,10 @@ export const QuickLookupModule: React.FC = () => {
                     id="lookup-lat"
                     inputMode="decimal"
                     value={latInput}
-                    onChange={(e) => setLatInput(e.target.value)}
+                    onChange={(e) => {
+                      setLatInput(e.target.value);
+                      setActiveCoordSource(null);
+                    }}
                     placeholder="12.025000"
                     className="banking-input font-mono"
                   />
@@ -1303,7 +1596,10 @@ export const QuickLookupModule: React.FC = () => {
                     id="lookup-lng"
                     inputMode="decimal"
                     value={lngInput}
-                    onChange={(e) => setLngInput(e.target.value)}
+                    onChange={(e) => {
+                      setLngInput(e.target.value);
+                      setActiveCoordSource(null);
+                    }}
                     placeholder="108.918000"
                     className="banking-input font-mono"
                   />
@@ -1387,6 +1683,22 @@ export const QuickLookupModule: React.FC = () => {
         </section>
       ) : (
         <div className="space-y-4">
+          {/* Interactive OpenStreetMap Parcel Location + Verified Road-Segment Price Comparison */}
+          {isValidCoordinatePair(parsedLat, parsedLng) && (
+            <ParcelMapAndSegmentCard
+              latitude={parsedLat!}
+              longitude={parsedLng!}
+              coordSource={effectiveCoordSource}
+              currentUnitName={currentAdminUnit}
+              districtCity={districtCity}
+              wardCommune={wardCommune}
+              ocrStreetName={ocrResult?.address.streetName ?? null}
+              loadingOsm={loadingOsmRoads}
+              osmResult={osmRoadsResult}
+              segmentMatch={coordinateSegmentMatch}
+            />
+          )}
+
           {/* Missing-GPS dataset honest explanation notice */}
           {lookupResult.hasQueryCoords &&
             effectiveStateRecords.length + effectiveEcovisRecords.length > 0 &&
@@ -1429,9 +1741,7 @@ export const QuickLookupModule: React.FC = () => {
                   : 'Chưa có dữ liệu khớp'}
               </div>
               <div className="mt-1 text-xs text-[#6B7280] truncate">
-                {activeStateMeta
-                  ? `${activeStateMeta.sourceDocumentName} (${activeStateMeta.effectiveDate})`
-                  : 'Chưa có phiên bản Nhà nước'}
+                {activeStateMeta ? 'Bảng giá đất Nhà nước' : 'Chưa có dữ liệu Nhà nước'}
               </div>
             </div>
 
@@ -1462,9 +1772,7 @@ export const QuickLookupModule: React.FC = () => {
                   : 'Chưa có dữ liệu khớp'}
               </div>
               <div className="mt-1 text-xs text-[#6B7280] truncate">
-                {activeEcovisMeta
-                  ? `${activeEcovisMeta.sourceDocumentName} (${activeEcovisMeta.effectiveDate})`
-                  : 'Chưa có phiên bản ECOVIS'}
+                {activeEcovisMeta ? 'Dữ liệu khảo sát ECOVIS' : 'Chưa có dữ liệu ECOVIS'}
               </div>
             </div>
 
@@ -1476,29 +1784,31 @@ export const QuickLookupModule: React.FC = () => {
                   3. GIÁ THAM KHẢO THỊ TRƯỜNG
                 </span>
                 <span className="font-mono text-[#6B7280]">
-                  {lookupResult.market.exactMatches.length > 0
-                    ? `${lookupResult.market.exactMatches.length} đúng vị trí`
-                    : `${lookupResult.market.nearbyMatches.length} lân cận`}
+                  {marketSearchResult.hasMatches && marketSearchResult.summary
+                    ? `${marketSearchResult.summary.sampleCount} tin khớp`
+                    : '0 tin'}
                 </span>
               </div>
               <div className="mt-2 banking-figure text-lg font-bold text-[#1F2429]">
-                {lookupResult.market.exactMatches.length > 0
-                  ? formatPriceRange(
-                      lookupResult.market.exactStats.min,
-                      lookupResult.market.exactStats.max
-                    )
-                  : lookupResult.market.nearbyMatches.length > 0
-                  ? formatPriceRange(
-                      lookupResult.market.nearbyStats.min,
-                      lookupResult.market.nearbyStats.max
-                    )
+                {marketSearchResult.hasMatches && marketSearchResult.summary
+                  ? marketSearchResult.summary.minUnitPrice !== null &&
+                    marketSearchResult.summary.maxUnitPrice !== null
+                    ? formatPriceRange(
+                        marketSearchResult.summary.minUnitPrice,
+                        marketSearchResult.summary.maxUnitPrice
+                      )
+                    : formatPriceRange(
+                        marketSearchResult.summary.minAskingPrice,
+                        marketSearchResult.summary.maxAskingPrice
+                      )
                   : 'Chưa có số liệu'}
               </div>
               <div className="mt-1 text-xs text-[#6B7280] truncate">
-                {lookupResult.market.exactMatches.length > 0 ||
-                lookupResult.market.nearbyMatches.length > 0
-                  ? 'Giá rao bán tham khảo (không phải giao dịch thành công)'
-                  : EMPTY_MARKET_DATA_MESSAGE}
+                {marketSearchResult.hasMatches && marketSearchResult.summary
+                  ? marketSearchResult.summary.medianUnitPrice !== null
+                    ? `Trung vị: ${formatCurrencyVnd(marketSearchResult.summary.medianUnitPrice)}/m² (giá rao bán)`
+                    : 'Giá rao bán, không phải giá giao dịch thành công'
+                  : EMPTY_MARKET_SURVEY_MESSAGE}
               </div>
             </div>
           </div>
@@ -1512,11 +1822,6 @@ export const QuickLookupModule: React.FC = () => {
                   Bảng giá đất Nhà nước
                 </h3>
               </div>
-              {activeStateMeta && (
-                <span className="text-xs text-[#6B7280]">
-                  Nguồn: <strong className="text-[#1F2429]">{activeStateMeta.sourceDocumentName}</strong> · Hiệu lực: {activeStateMeta.effectiveDate}
-                </span>
-              )}
             </div>
 
             <div className="p-4 sm:p-5 space-y-3">
@@ -1573,11 +1878,6 @@ export const QuickLookupModule: React.FC = () => {
                   Giá đất khảo sát ECOVIS
                 </h3>
               </div>
-              {activeEcovisMeta && (
-                <span className="text-xs text-[#6B7280]">
-                  Nguồn: <strong className="text-[#1F2429]">{activeEcovisMeta.sourceDocumentName}</strong> · Ngày: {activeEcovisMeta.effectiveDate}
-                </span>
-              )}
             </div>
 
             <div className="p-4 sm:p-5 space-y-3">
@@ -1634,75 +1934,82 @@ export const QuickLookupModule: React.FC = () => {
                   Giá thị trường tham khảo
                 </h3>
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#6B7280]">
-                <span>
-                  Chỉ mang tính chất tham khảo · Giá rao bán, không phải giá giao dịch thành công
-                </span>
-                {marketSurveySourceUrls.map((url, idx) => {
-                  let hostLabel = url;
-                  try {
-                    hostLabel = new URL(url).hostname.replace(/^www\./i, '');
-                  } catch {
-                    hostLabel = url;
-                  }
-                  return (
-                    <a
-                      key={url}
-                      href={url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title={url}
-                      className="inline-flex items-center gap-1 font-medium text-[#9D1D26] hover:underline whitespace-nowrap"
-                    >
-                      {marketSurveySourceUrls.length === 1
-                        ? 'Mở website nguồn khảo sát'
-                        : `Nguồn ${idx + 1}: ${hostLabel}`}
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  );
-                })}
-              </div>
+              <span className="text-xs text-[#6B7280]">
+                {marketSearchResult.disclaimer}
+              </span>
             </div>
 
-            <div className="p-4 sm:p-5 space-y-3">
-              {lookupResult.market.exactMatches.length > 0 ? (
-                <div className="space-y-2.5">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-[#0B5D3F]">
-                    Tin rao bán cùng vị trí ({lookupResult.market.exactMatches.length} tin)
+            <div className="p-4 sm:p-5 space-y-3.5">
+              {marketSearchResult.hasMatches && marketSearchResult.summary ? (
+                <>
+                  {/* Tổng hợp thống kê mẫu rao bán khớp vị trí */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3">
+                      <div className="text-[11px] text-[#6B7280]">Khoảng đơn giá rao bán</div>
+                      <div className="mt-0.5 font-mono font-bold text-sm text-[#1F2429]">
+                        {marketSearchResult.summary.minUnitPrice !== null &&
+                        marketSearchResult.summary.maxUnitPrice !== null
+                          ? `${formatPriceRange(
+                              marketSearchResult.summary.minUnitPrice,
+                              marketSearchResult.summary.maxUnitPrice
+                            )} /m²`
+                          : formatPriceRange(
+                              marketSearchResult.summary.minAskingPrice,
+                              marketSearchResult.summary.maxAskingPrice
+                            )}
+                      </div>
+                    </div>
+
+                    <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3">
+                      <div className="text-[11px] text-[#6B7280]">
+                        Trung vị đơn giá ({marketSearchResult.summary.unitPriceSampleCount} mẫu đủ dữ liệu)
+                      </div>
+                      <div className="mt-0.5 font-mono font-bold text-sm text-[#0B5D3F]">
+                        {marketSearchResult.summary.medianUnitPrice !== null
+                          ? `${formatCurrencyVnd(marketSearchResult.summary.medianUnitPrice)} /m²`
+                          : 'Chưa đủ dữ liệu quy đổi m²'}
+                      </div>
+                    </div>
+
+                    <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3">
+                      <div className="text-[11px] text-[#6B7280]">Số lượng mẫu &amp; phạm vi so sánh</div>
+                      <div className="mt-0.5 font-semibold text-[#1F2429]">
+                        {marketSearchResult.summary.sampleCount} tin rao hợp lệ
+                      </div>
+                      <div className="text-[11px] text-[#4B5563]">
+                        {marketSearchResult.summary.comparisonScopeLabel}
+                      </div>
+                    </div>
                   </div>
+
+                  {/* Danh sách từng tin rao có địa điểm xác định và URL gốc */}
                   <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                    {lookupResult.market.exactMatches.slice(0, 10).map((item) => (
-                      <MarketRow key={item.record.id} item={item} />
+                    {marketSearchResult.items.slice(0, 15).map((item) => (
+                      <MarketComparableRow key={item.record.id} item={item} />
                     ))}
                   </div>
-                </div>
+                </>
               ) : (
                 <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-4 py-3 text-sm font-medium text-[#1F2429]">
-                  {EMPTY_MARKET_DATA_MESSAGE}
+                  {EMPTY_MARKET_SURVEY_MESSAGE}
                 </div>
               )}
 
-              {lookupResult.market.nearbyMatches.length > 0 && (
-                <div className="pt-2 border-t border-[#E2E5E9]">
-                  <button
-                    type="button"
-                    onClick={() => setExpandMarketNearby((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#374151] hover:text-[#9D1D26] hover:underline cursor-pointer"
-                  >
-                    {expandMarketNearby ? (
-                      <ChevronUp className="h-4 w-4" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4" />
-                    )}
-                    Tham chiếu khu vực lân cận ({lookupResult.market.nearbyMatches.length} tin rao bán)
-                  </button>
-                  {expandMarketNearby && (
-                    <div className="mt-2.5 divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                      {lookupResult.market.nearbyMatches.slice(0, 10).map((item) => (
-                        <MarketRow key={item.record.id} item={item} />
-                      ))}
-                    </div>
-                  )}
+              {/* Thông báo minh bạch về hạn chế truy vấn tự động từ trình duyệt tới nguồn ngoài */}
+              {marketSearchResult.configuredSourceStatuses.length > 0 && (
+                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] px-3 py-2.5 text-[11px] leading-relaxed text-[#4B5563] space-y-1">
+                  <div className="font-semibold text-[#374151]">
+                    Trạng thái truy vấn tự động từ các nguồn cấu hình:
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {marketSearchResult.configuredSourceStatuses.map((st) => (
+                      <li key={st.domain}>
+                        <strong className="text-[#1F2429]">{st.domain}</strong>
+                        {st.configuredCount > 1 ? ` (${st.configuredCount} đường dẫn)` : ''}:{' '}
+                        {st.reason}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>
@@ -1732,14 +2039,12 @@ const StatePriceRow: React.FC<{ item: MatchedLookupItem<StateLandPriceRecord> }>
           <span>Loại đất: {record.landType}</span>
           <span>Vị trí: {record.position}</span>
         </div>
-        <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-          <span>
-            Nguồn: {record.legalDocumentName} ({record.sourcePageOrAppendix})
-          </span>
-          <span>Hiệu lực: {record.effectiveDate}</span>
-          {distanceMeters !== null && <span>Cách {formatDistanceVi(distanceMeters)}</span>}
-          <span className="text-[#0B5D3F]">{matchReason}</span>
-        </div>
+        {(distanceMeters !== null || matchReason) && (
+          <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
+            {distanceMeters !== null && <span>Cách {formatDistanceVi(distanceMeters)}</span>}
+            {matchReason && <span className="text-[#0B5D3F]">{matchReason}</span>}
+          </div>
+        )}
       </div>
       <div className="sm:text-right shrink-0">
         <div className="banking-figure text-base font-bold text-[#9D1D26]">
@@ -1770,14 +2075,12 @@ const EcovisRow: React.FC<{ item: MatchedLookupItem<EcovisRecord> }> = ({ item }
           <span>Loại đất: {record.landType}</span>
           <span>Vị trí: {record.position}</span>
         </div>
-        <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-          <span>
-            Nguồn: {record.sourceDocument} ({record.appendixAndPage})
-          </span>
-          <span>Ngày khảo sát: {record.surveyOrReportDate}</span>
-          {distanceMeters !== null && <span>Cách {formatDistanceVi(distanceMeters)}</span>}
-          <span className="text-[#0B5D3F]">{matchReason}</span>
-        </div>
+        {(distanceMeters !== null || matchReason) && (
+          <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
+            {distanceMeters !== null && <span>Cách {formatDistanceVi(distanceMeters)}</span>}
+            {matchReason && <span className="text-[#0B5D3F]">{matchReason}</span>}
+          </div>
+        )}
       </div>
       <div className="sm:text-right shrink-0">
         <div className="banking-figure text-base font-bold text-[#0B5D3F]">
@@ -1789,42 +2092,61 @@ const EcovisRow: React.FC<{ item: MatchedLookupItem<EcovisRecord> }> = ({ item }
   );
 };
 
-const MarketRow: React.FC<{ item: MatchedLookupItem<MarketListingRecord> }> = ({ item }) => {
-  const { record, distanceMeters, matchReason } = item;
-  const safeUrl = sanitizeExternalUrl(record.url);
+const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ item }) => {
+  const safeUrl = sanitizeExternalUrl(item.sourceUrl);
   return (
     <div className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
       <div className="min-w-0 space-y-1">
-        <div className="text-sm font-semibold text-[#1F2429]">{record.address}</div>
-        <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
-          {record.wardCommune && <span>Xã/Phường: {record.wardCommune}</span>}
-          {record.areaSqm && <span>Diện tích: {record.areaSqm.toLocaleString('vi-VN')} m²</span>}
-          {record.askingPriceVnd && <span>Tổng giá rao: {formatCurrencyVnd(record.askingPriceVnd)}</span>}
-          <span>Loại BĐS: {record.propertyType}</span>
-        </div>
-        <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-          <span>Nguồn tin: {record.sourceName}</span>
-          <span>Ngày đăng: {record.postedDate}</span>
-          {distanceMeters !== null && <span>Cách {formatDistanceVi(distanceMeters)}</span>}
-          <span className="text-[#0B5D3F]">{matchReason}</span>
+        <div className="text-sm font-semibold text-[#1F2429] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span>{item.locationLabel}</span>
           {safeUrl && (
             <a
               href={safeUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-0.5 text-[#9D1D26] hover:underline"
+              className="inline-flex items-center gap-0.5 text-xs font-medium text-[#9D1D26] hover:underline whitespace-nowrap"
             >
-              Xem tin gốc
+              (Nguồn)
               <ExternalLink className="h-3 w-3" />
             </a>
+          )}
+        </div>
+        <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
+          {item.askingPriceVnd !== null && (
+            <span>
+              Giá rao bán: <strong className="text-[#1F2429]">{formatCurrencyVnd(item.askingPriceVnd)}</strong>
+            </span>
+          )}
+          {item.areaSqm !== null && (
+            <span>Diện tích: {item.areaSqm.toLocaleString('vi-VN')} m²</span>
+          )}
+          {item.distanceMeters !== null && (
+            <span className="text-[#0B5D3F] font-medium">
+              Khoảng cách: {formatDistanceVi(item.distanceMeters)}
+            </span>
+          )}
+        </div>
+        <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
+          {item.postedDate && <span>Ngày đăng tin: {item.postedDate}</span>}
+          {item.discoveredDate && (
+            <span>Cập nhật hệ thống: {formatDateTimeVi(item.discoveredDate)}</span>
+          )}
+          {item.matchedSameStreet && (
+            <span className="text-[#0B5D3F]">Cùng tuyến đường</span>
           )}
         </div>
       </div>
       <div className="sm:text-right shrink-0">
         <div className="banking-figure text-base font-bold text-[#1F2429]">
-          {record.unitPricePerSqm ? formatCurrencyVnd(record.unitPricePerSqm) : '—'}
+          {item.unitPricePerSqm !== null
+            ? formatCurrencyVnd(item.unitPricePerSqm)
+            : item.askingPriceVnd !== null
+            ? formatCurrencyVnd(item.askingPriceVnd)
+            : '—'}
         </div>
-        <div className="text-[11px] text-[#6B7280]">đ/m² (Giá rao bán)</div>
+        <div className="text-[11px] text-[#6B7280]">
+          {item.unitPricePerSqm !== null ? 'đồng/m² (Giá rao bán)' : 'Tổng giá rao bán'}
+        </div>
       </div>
     </div>
   );

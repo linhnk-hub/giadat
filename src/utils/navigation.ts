@@ -78,7 +78,19 @@ export function withBasePath(appPath: string, baseUrl?: string): string {
 
 export function getCurrentPathname(baseUrl?: string): string {
   if (typeof window === 'undefined') return '/';
-  return stripBasePath(window.location.pathname || '/', baseUrl);
+  const logical = stripBasePath(window.location.pathname || '/', baseUrl);
+  if (logical === '/admin' || logical.startsWith('/admin/')) {
+    return logical;
+  }
+  const hash = (window.location.hash || '').replace(/^#/, '');
+  if (hash === '/admin' || hash === 'admin' || hash.startsWith('/admin/')) {
+    return '/admin';
+  }
+  const params = new URLSearchParams(window.location.search || '');
+  if (params.get('admin') === '1' || params.get('admin') === 'true') {
+    return '/admin';
+  }
+  return logical;
 }
 
 export function isAdminPath(pathname: string, baseUrl?: string): boolean {
@@ -90,7 +102,7 @@ export function navigateToPath(targetPath: string, baseUrl?: string): void {
   if (typeof window === 'undefined') return;
   const logical = stripBasePath(targetPath.startsWith('/') ? targetPath : `/${targetPath}`, baseUrl);
   const fullPath = withBasePath(logical, baseUrl);
-  if (window.location.pathname !== fullPath) {
+  if (window.location.pathname !== fullPath || window.location.hash || window.location.search) {
     window.history.pushState({}, '', fullPath);
   }
   window.dispatchEvent(

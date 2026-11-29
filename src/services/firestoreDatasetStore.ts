@@ -1057,6 +1057,8 @@ export async function fetchActiveVersionPointers(): Promise<
 }
 
 export async function fetchPublicPdfDocuments(): Promise<PdfReferenceDocument[]> {
+  const isUserPdf = (docItem: PdfReferenceDocument) =>
+    !docItem.id.startsWith('seg_anchor_v1_');
   try {
     const q = query(
       collection(db, FIRESTORE_COLLECTIONS.pdfDocuments),
@@ -1065,7 +1067,7 @@ export async function fetchPublicPdfDocuments(): Promise<PdfReferenceDocument[]>
       limit(PUBLIC_PDF_QUERY_LIMIT)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => mapPdfDoc(d.data()));
+    return snap.docs.map((d) => mapPdfDoc(d.data())).filter(isUserPdf);
   } catch (err) {
     // Fallback without orderBy if composite index is not yet deployed
     const msg = err instanceof Error ? err.message.toLowerCase() : '';
@@ -1078,6 +1080,7 @@ export async function fetchPublicPdfDocuments(): Promise<PdfReferenceDocument[]>
       const snap = await getDocs(fallbackQ);
       return snap.docs
         .map((d) => mapPdfDoc(d.data()))
+        .filter(isUserPdf)
         .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
     }
     throw err;

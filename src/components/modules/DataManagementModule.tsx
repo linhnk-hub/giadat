@@ -50,6 +50,7 @@ import {
   parseSpreadsheetFileWithMeta,
   validateAndPreviewImport,
 } from '../../utils/importExport';
+import { RoadSegmentAdminPanel } from './RoadSegmentAdminPanel';
 
 const DATASET_KIND_OPTIONS: Array<{
   kind: DatasetKind;
@@ -1306,6 +1307,9 @@ export const DataManagementModule: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Road-Segment GIS Coordinate Verification Panel (Admin-only) */}
+      <RoadSegmentAdminPanel />
     </div>
   );
 };

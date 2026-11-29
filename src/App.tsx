@@ -16,9 +16,11 @@ const AppRouter: React.FC = () => {
   useEffect(() => {
     const syncPath = () => setPathname(getCurrentPathname());
     window.addEventListener('popstate', syncPath);
+    window.addEventListener('hashchange', syncPath);
     window.addEventListener(APP_NAVIGATE_EVENT, syncPath);
     return () => {
       window.removeEventListener('popstate', syncPath);
+      window.removeEventListener('hashchange', syncPath);
       window.removeEventListener(APP_NAVIGATE_EVENT, syncPath);
     };
   }, []);

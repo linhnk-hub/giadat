@@ -54,6 +54,8 @@ export interface LookupQueryInput {
   longitude: number | null;
   streetName: string;
   wardCommune: string;
+  /** Optional list of legacy pre-01/07/2025 wards mapped from a current post-01/07/2025 unit */
+  legacyWardCandidates?: string[];
   districtCity: string;
   roadSegment?: string;
   landType?: string;
@@ -557,7 +559,27 @@ function evaluateRecordMatch(params: {
       : 'none';
   const effectiveStreetMatch = streetMatch !== 'none' ? streetMatch : fullAddrStreetMatch;
 
-  const wardMatch = matchNormalizedAdmin(query.wardCommune, `${recWard} ${recFullAddress}`);
+  const wardCandidates = Array.from(
+    new Set(
+      [query.wardCommune, ...(query.legacyWardCandidates || [])]
+        .map((v) => (v || '').trim())
+        .filter((v) => stripAdminPrefix(v).length >= 2)
+    )
+  );
+  let wardMatch: 'exact' | 'partial' | 'none' = 'none';
+  for (const candidateWard of wardCandidates) {
+    const m = matchNormalizedAdmin(candidateWard, `${recWard} ${recFullAddress}`);
+    if (m === 'exact') {
+      wardMatch = 'exact';
+      break;
+    }
+    if (m === 'partial') {
+      wardMatch = 'partial';
+    }
+  }
+  const hasExplicitWardQuery = wardCandidates.some(
+    (w) => stripAdminPrefix(w).length >= 3
+  );
   const districtMatch = matchNormalizedAdmin(
     query.districtCity,
     `${recDistrict} ${recFullAddress}`
@@ -581,11 +603,12 @@ function evaluateRecordMatch(params: {
   const recIsDistrictWide =
     isDistrictWideWardLabel(recWard) && stripAdminPrefix(recStreet).length === 0;
 
-  // If user explicitly provided a ward/commune AND record has a ward/commune AND they clearly conflict
+  // If user explicitly provided a ward/commune (or mapped new unit -> legacy wards)
+  // AND record has a ward/commune AND they clearly conflict
   // (district-wide agricultural tariffs like "Toàn huyện" do not conflict with wards in that district)
   const hasWardConflict =
     !recIsDistrictWide &&
-    stripAdminPrefix(query.wardCommune).length >= 3 &&
+    hasExplicitWardQuery &&
     stripAdminPrefix(recWard).length >= 3 &&
     wardMatch === 'none';
 
@@ -624,7 +647,7 @@ function evaluateRecordMatch(params: {
     effectiveStreetMatch !== 'none' &&
     !hasWardConflict &&
     !hasDistrictConflict &&
-    (wardMatch !== 'none' || !stripAdminPrefix(query.wardCommune));
+    (wardMatch !== 'none' || !hasExplicitWardQuery);
 
   const textSameWardNearby =
     wardMatch !== 'none' && !hasDistrictConflict;
@@ -732,6 +755,7 @@ export function runUnifiedLandPriceLookup(params: {
   const hasQueryLocationText = Boolean(
     stripAdminPrefix(query.streetName) ||
       stripAdminPrefix(query.wardCommune) ||
+      (query.legacyWardCandidates || []).some((w) => stripAdminPrefix(w).length >= 2) ||
       stripAdminPrefix(query.districtCity)
   );
 
