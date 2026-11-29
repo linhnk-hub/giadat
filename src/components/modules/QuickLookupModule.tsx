@@ -985,7 +985,7 @@ export const QuickLookupModule: React.FC = () => {
       {serverDatasetStatus === 'loading' && (
         <div className="banking-card px-4 py-3 flex items-center gap-2.5 text-sm text-[#4B5563]">
           <Loader2 className="h-4 w-4 animate-spin text-[#09a463] shrink-0" />
-          <span>Đang tải dữ liệu giá đất chính thức từ Cloud Firestore...</span>
+          <span>Đang chuẩn bị dữ liệu</span>
         </div>
       )}
 
