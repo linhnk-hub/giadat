@@ -18,7 +18,10 @@ export type SupportedRegionId =
   | 'nha_trang'
   | 'cam_lam'
   | 'cam_ranh'
-  | 'khanh_son';
+  | 'khanh_son'
+  | 'van_ninh'
+  | 'ninh_hoa'
+  | 'khanh_vinh';
 
 export interface RegionalImportConfig {
   id: SupportedRegionId;
@@ -75,6 +78,33 @@ export const SUPPORTED_IMPORT_REGIONS: readonly RegionalImportConfig[] = [
     expectedFileName: 'bang_gia_dat_khanh_son.xlsx',
     codePrefix: 'KS',
     aliases: ['khanh son', 'huyen khanh son', 'h khanh son', 'khanh_son'],
+  },
+  {
+    id: 'van_ninh',
+    shortName: 'Vạn Ninh',
+    displayLabel: 'Huyện Vạn Ninh',
+    canonicalDistrict: 'Huyện Vạn Ninh',
+    expectedFileName: 'bang_gia_dat_van_ninh.xlsx',
+    codePrefix: 'VN',
+    aliases: ['van ninh', 'huyen van ninh', 'h van ninh', 'van_ninh'],
+  },
+  {
+    id: 'ninh_hoa',
+    shortName: 'Ninh Hòa',
+    displayLabel: 'Thị xã Ninh Hòa',
+    canonicalDistrict: 'Thị xã Ninh Hòa',
+    expectedFileName: 'bang_gia_dat_ninh_hoa.xlsx',
+    codePrefix: 'NH',
+    aliases: ['ninh hoa', 'thi xa ninh hoa', 'tx ninh hoa', 'ninh_hoa'],
+  },
+  {
+    id: 'khanh_vinh',
+    shortName: 'Khánh Vĩnh',
+    displayLabel: 'Huyện Khánh Vĩnh',
+    canonicalDistrict: 'Huyện Khánh Vĩnh',
+    expectedFileName: 'bang_gia_dat_khanh_vinh.xlsx',
+    codePrefix: 'KV',
+    aliases: ['khanh vinh', 'huyen khanh vinh', 'h khanh vinh', 'khanh_vinh'],
   },
 ] as const;
 
@@ -196,14 +226,17 @@ export async function readRegionalExcelFileSheets(file: File): Promise<WorkbookS
 }
 
 /**
- * Detects which of the 5 supported Khánh Hòa regions a piece of text mentions.
+ * Detects which of the 8 supported Khánh Hòa regions a piece of text mentions.
+ * Uses token boundary matching to avoid accidental partial-word collisions.
  */
 export function detectSupportedRegionFromText(text: string): SupportedRegionId | null {
   const norm = normalizeToken(text);
   if (!norm) return null;
+  const padded = ` ${norm} `;
   for (const cfg of SUPPORTED_IMPORT_REGIONS) {
     for (const alias of cfg.aliases) {
-      if (norm.includes(alias.replace(/_/g, ' '))) {
+      const normalizedAlias = alias.replace(/_/g, ' ').trim();
+      if (padded.includes(` ${normalizedAlias} `)) {
         return cfg.id;
       }
     }
@@ -272,6 +305,7 @@ function detectHeaderRowIndexInSheet(rows: string[][]): number {
   const headerKeywords = [
     'ma du lieu',
     'ma dinh danh',
+    'ma dl',
     'ten duong',
     'ten tuyen duong',
     'tuyen duong',
@@ -515,7 +549,10 @@ export function classifyRegionalWorkbookSheets(
     const headersJoined = normalizeHeaderCell(headers.join(' '));
     const dataRows = ws.rows
       .slice(headerIdx + 1)
-      .filter((r) => r.some((c) => c.trim().length > 0));
+      .filter((r) => {
+        const nonEmptyCount = r.reduce((acc, c) => (c.trim().length > 0 ? acc + 1 : acc), 0);
+        return nonEmptyCount >= 2;
+      });
 
     let stateScore = 0;
     let ecovisScore = 0;
@@ -523,10 +560,21 @@ export function classifyRegionalWorkbookSheets(
     if (nameNorm.includes('nq 15') || nameNorm.includes('nq15') || nameNorm.includes('nha nuoc')) {
       stateScore += 50;
     }
-    if (firstRowNorm.includes('nghi quyet 15') || firstRowNorm.includes('nq 15')) {
+    if (
+      firstRowNorm.includes('nghi quyet 15') ||
+      firstRowNorm.includes('nghi quyet so 15') ||
+      firstRowNorm.includes('nq 15') ||
+      firstRowNorm.includes('nq15')
+    ) {
       stateScore += 30;
     }
-    if (headersJoined.includes('gia dat o nq 15') || headersJoined.includes('trang nq 15') || headersJoined.includes('so trang nq 15')) {
+    if (
+      headersJoined.includes('gia dat o nq 15') ||
+      headersJoined.includes('gia dat o nq15') ||
+      headersJoined.includes('trang nq 15') ||
+      headersJoined.includes('so trang nq 15') ||
+      headersJoined.includes('so trang nq15')
+    ) {
       stateScore += 35;
     }
     if (headersJoined.includes('gia dat o vt1') && !headersJoined.includes('ecovis')) {
@@ -539,7 +587,13 @@ export function classifyRegionalWorkbookSheets(
     if (firstRowNorm.includes('ecovis') || firstRowNorm.includes('khao sat thi truong')) {
       ecovisScore += 30;
     }
-    if (headersJoined.includes('gia ecovis') || headersJoined.includes('gia dat o ecovis') || headersJoined.includes('gia thi truong ecovis') || headersJoined.includes('phu luc ecovis')) {
+    if (
+      headersJoined.includes('gia ecovis') ||
+      headersJoined.includes('gia dat o ecovis') ||
+      headersJoined.includes('don gia ecovis') ||
+      headersJoined.includes('gia thi truong ecovis') ||
+      headersJoined.includes('phu luc ecovis')
+    ) {
       ecovisScore += 40;
     }
 
@@ -648,7 +702,38 @@ function splitCombinedSegment(rawSegment: string): {
   };
 }
 
-function inferEcovisLandTypeFromAppendixOrName(appendix: string, streetOrLandName: string): string {
+/**
+ * Detects interleaved Roman-numeral / section group banner rows inside regional sheets
+ * (e.g. "I. ĐẤT Ở ĐÔ THỊ THỊ TRẤN KHÁNH VĨNH (PHỤ LỤC 9.1)" with all other columns empty).
+ */
+function isInterleavedSectionDividerRow(
+  row: string[],
+  priceColIndices: number[],
+  colCode: number,
+  colStreet: number
+): boolean {
+  const nonEmptyIndices: number[] = [];
+  for (let i = 0; i < row.length; i++) {
+    if ((row[i] || '').trim().length > 0) {
+      nonEmptyIndices.push(i);
+    }
+  }
+  if (nonEmptyIndices.length !== 1) return false;
+  const hasAnyPrice = priceColIndices.some((idx) => idx >= 0 && cleanPlaceholder(row[idx] || '').length > 0);
+  if (hasAnyPrice) return false;
+  const hasCode = colCode >= 0 && nonEmptyIndices[0] === colCode;
+  const hasStreet = colStreet >= 0 && nonEmptyIndices[0] === colStreet;
+  if (hasCode || hasStreet) return false;
+  return true;
+}
+
+function inferLandTypeFromCodeAppendixOrName(
+  recordCode: string,
+  appendix: string,
+  streetOrLandName: string,
+  fallback: string
+): string {
+  const codeUpper = (recordCode || '').trim().toUpperCase();
   const appNorm = normalizeHeaderCell(appendix);
   const nameNorm = normalizeHeaderCell(streetOrLandName);
 
@@ -657,21 +742,46 @@ function inferEcovisLandTypeFromAppendixOrName(appendix: string, streetOrLandNam
     nameNorm.includes('dat rung') ||
     nameNorm.includes('dat nuoi trong') ||
     nameNorm.includes('dat nong nghiep') ||
+    codeUpper.includes('_NN_') ||
     appNorm.includes('pl 8 4') ||
-    appNorm.includes('phu luc 8 4')
+    appNorm.includes('phu luc 8 4') ||
+    appNorm.includes('pl 9 4') ||
+    appNorm.includes('phu luc 9 4')
   ) {
     return 'Đất nông nghiệp';
   }
-  if (appNorm.includes('pl 8 1') || appNorm.includes('phu luc 8 1')) {
+  if (
+    codeUpper.includes('_KCN_') ||
+    codeUpper.includes('_CCN_') ||
+    nameNorm.includes('khu cong nghiep') ||
+    nameNorm.includes('cum cong nghiep') ||
+    appNorm.includes('dieu 8')
+  ) {
+    return 'Đất SXKD phi nông nghiệp';
+  }
+  if (codeUpper.includes('_KDT_') || appNorm.includes('pl 7 4') || appNorm.includes('phu luc 7 4')) {
+    return 'Đất ở khu quy hoạch dân cư';
+  }
+  if (
+    codeUpper.includes('_DT_') ||
+    /\b(?:pl|phu luc)\s*\d+\s*1\b/.test(appNorm)
+  ) {
     return 'Đất ở tại đô thị';
   }
-  if (appNorm.includes('pl 8 2') || appNorm.includes('phu luc 8 2')) {
+  if (
+    codeUpper.includes('_TC_') ||
+    codeUpper.includes('_VT_') ||
+    /\b(?:pl|phu luc)\s*\d+\s*2\b/.test(appNorm)
+  ) {
     return 'Đất ở ven trục chính giao thông nông thôn';
   }
-  if (appNorm.includes('pl 8 3') || appNorm.includes('phu luc 8 3')) {
+  if (
+    codeUpper.includes('_NT_') ||
+    /\b(?:pl|phu luc)\s*\d+\s*3\b/.test(appNorm)
+  ) {
     return 'Đất ở tại nông thôn';
   }
-  return 'Đất ở';
+  return fallback;
 }
 
 function parsePriceCellStrictly(rawValue: string): {
@@ -747,7 +857,7 @@ function parseStatePriceSheet(
   }
 
   const colCode = findFlexibleColumn(headers, [
-    (h) => h === 'ma du lieu' || h === 'ma dinh danh',
+    (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl',
     (h) => h.includes('ma du lieu') || h.includes('ma dinh danh'),
   ]);
   const colDistrict = findFlexibleColumn(headers, [
@@ -757,7 +867,7 @@ function parseStatePriceSheet(
   const colWard = findFlexibleColumn(headers, [
     (h) => h === 'phuong xa' || h === 'xa phuong' || h === 'xa thi tran',
     (h) => h === 'dia ban cu',
-    (h) => h.includes('phuong xa') || h.includes('xa thi tran') || h.includes('xa phuong'),
+    (h) => (h.includes('phuong xa') || h.includes('xa thi tran') || h.includes('xa phuong')) && !h.includes('moi'),
   ]);
   const colWardNew = findFlexibleColumn(headers, [
     (h) => h === 'dia ban moi' || h === 'dia gioi moi' || h.includes('phuong xa moi'),
@@ -786,18 +896,45 @@ function parseStatePriceSheet(
   const colPos = findFlexibleColumn(headers, [(h) => h === 'vi tri' || h.includes('vi tri')]);
   const colUnit = findFlexibleColumn(headers, [(h) => h === 'don vi tinh' || h === 'dvt goc' || h === 'don vi']);
   const colDoc = findFlexibleColumn(headers, [
-    (h) => h.includes('can cu van ban') || h.includes('can cu phap ly') || h.includes('tai lieu nguon') || h.includes('van ban phap ly'),
+    (h) =>
+      h.includes('can cu van ban') ||
+      h.includes('can cu phap ly') ||
+      h.includes('van ban can cu') ||
+      h.includes('tai lieu nguon') ||
+      h.includes('van ban phap ly'),
   ]);
   const colPage = findFlexibleColumn(headers, [
-    (h) => h.includes('trang nq 15') || h.includes('so trang nq 15') || h.includes('trang pdf') || h.includes('so trang pdf') || h.includes('trang phu luc'),
+    (h) =>
+      h.includes('trang nq 15') ||
+      h.includes('trang nq15') ||
+      h.includes('so trang nq 15') ||
+      h.includes('so trang nq15') ||
+      h.includes('trang pdf') ||
+      h.includes('so trang pdf') ||
+      h.includes('trang phu luc'),
   ]);
   const colEff = findFlexibleColumn(headers, [(h) => h.includes('thoi diem') || h.includes('ngay hieu luc')]);
+  const colSxkdFallback = findFlexibleColumn(headers, [
+    (h) => h.includes('gia') && h.includes('sxkd') && !h.includes('ecovis'),
+  ]);
+  const colTmdvFallback = findFlexibleColumn(headers, [
+    (h) => h.includes('gia') && h.includes('tmdv') && !h.includes('ecovis'),
+  ]);
+
+  const priceColIndices =
+    priceInfo.layout === 'long_single_position'
+      ? [priceInfo.singlePriceCol, colSxkdFallback, colTmdvFallback].filter((i) => i >= 0)
+      : priceInfo.widePositionCols.map((c) => c.colIndex);
 
   const nowIso = new Date().toISOString();
   const indexedRows = sheet.rows
     .map((row, idx) => ({ row, excelRowNumber: idx + 1 }))
     .slice(headerIdx + 1)
-    .filter(({ row }) => row.some((c) => c.trim().length > 0));
+    .filter(
+      ({ row }) =>
+        row.some((c) => c.trim().length > 0) &&
+        !isInterleavedSectionDividerRow(row, priceColIndices, colCode, colStreet)
+    );
 
   for (const { row, excelRowNumber } of indexedRows) {
     const rawCode = colCode !== -1 ? cleanPlaceholder(row[colCode] || '') : '';
@@ -812,7 +949,9 @@ function parseStatePriceSheet(
         ? rawLandDetail.length >= 6 && rawLandDetail.toLowerCase() !== 'đất ở'
           ? rawLandDetail
           : `${rawLandGroup}`
-        : rawLandDetail || rawLandGroup || 'Chưa phân loại';
+        : rawLandDetail ||
+          rawLandGroup ||
+          inferLandTypeFromCodeAppendixOrName(rawCode, '', rawStreet, 'Chưa phân loại');
 
     // Keep ward descriptive without losing old/new administrative names
     let wardCommune = rawWard || rawWardNew || 'Toàn địa bàn';
@@ -852,9 +991,9 @@ function parseStatePriceSheet(
       (colDoc !== -1 ? cleanPlaceholder(row[colDoc] || '') : '') || meta.defaultSourceDocument;
     const rawPage = colPage !== -1 ? cleanPlaceholder(row[colPage] || '') : '';
     const sourcePageOrAppendix = rawPage
-      ? /^tr|trang|phụ lục|phu luc|điều|dieu/i.test(rawPage)
-        ? rawPage
-        : `Trang ${rawPage}`
+      ? /^\d/.test(rawPage)
+        ? `Trang ${rawPage}`
+        : rawPage
       : `Sheet ${sheet.sheet}`;
     const unit = (colUnit !== -1 ? cleanPlaceholder(row[colUnit] || '') : '') || 'đ/m²';
     const effectiveDate =
@@ -897,7 +1036,33 @@ function parseStatePriceSheet(
     };
 
     if (priceInfo.layout === 'long_single_position') {
-      const priceRes = parsePriceCellStrictly(row[priceInfo.singlePriceCol] || '');
+      let priceRes = parsePriceCellStrictly(row[priceInfo.singlePriceCol] || '');
+      // For explicit industrial/SXKD or TMDV rows (e.g. Cụm công nghiệp Sông Cầu in Khánh Vĩnh)
+      // whose residential price column is 0 and official NQ 15 price is stored in the SXKD/TMDV column:
+      if (priceRes.kind === 'empty_or_zero') {
+        const landContextNorm = normalizeHeaderCell(`${landType} ${streetName} ${rawCode}`);
+        if (
+          colSxkdFallback !== -1 &&
+          (landContextNorm.includes('sxkd') ||
+            landContextNorm.includes('cum cong nghiep') ||
+            landContextNorm.includes('khu cong nghiep') ||
+            landContextNorm.includes('ccn') ||
+            landContextNorm.includes('kcn'))
+        ) {
+          const sxkdRes = parsePriceCellStrictly(row[colSxkdFallback] || '');
+          if (sxkdRes.kind === 'positive') {
+            priceRes = sxkdRes;
+          }
+        } else if (
+          colTmdvFallback !== -1 &&
+          (landContextNorm.includes('tmdv') || landContextNorm.includes('thuong mai dich vu'))
+        ) {
+          const tmdvRes = parsePriceCellStrictly(row[colTmdvFallback] || '');
+          if (tmdvRes.kind === 'positive') {
+            priceRes = tmdvRes;
+          }
+        }
+      }
       if (priceRes.kind === 'empty_or_zero') {
         skippedZeroOrEmpty += 1;
         continue;
@@ -1012,7 +1177,7 @@ function parseEcovisSheet(
   }
 
   const colCode = findFlexibleColumn(headers, [
-    (h) => h === 'ma du lieu' || h === 'ma dinh danh',
+    (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl',
     (h) => h.includes('ma du lieu') || h.includes('ma dinh danh'),
   ]);
   const colDistrict = findFlexibleColumn(headers, [
@@ -1022,7 +1187,9 @@ function parseEcovisSheet(
   const colWard = findFlexibleColumn(headers, [
     (h) => h === 'phuong xa' || h === 'xa phuong' || h === 'xa thi tran',
     (h) => h === 'dia ban phan bo' || h === 'dia ban cu',
-    (h) => h.includes('phuong xa') && !h.includes('moi'),
+    (h) =>
+      (h.includes('phuong xa') || h.includes('xa thi tran') || h.includes('xa phuong')) &&
+      !h.includes('moi'),
   ]);
   const colWardNew = findFlexibleColumn(headers, [
     (h) =>
@@ -1069,11 +1236,20 @@ function parseEcovisSheet(
   const colPage = findFlexibleColumn(headers, [(h) => h === 'trang pdf' || h === 'so trang']);
   const colDate = findFlexibleColumn(headers, [(h) => h.includes('thoi diem') || h.includes('ngay khao sat')]);
 
+  const priceColIndices =
+    priceInfo.layout === 'long_single_position'
+      ? [priceInfo.singlePriceCol]
+      : priceInfo.widePositionCols.map((c) => c.colIndex);
+
   const nowIso = new Date().toISOString();
   const indexedRows = sheet.rows
     .map((row, idx) => ({ row, excelRowNumber: idx + 1 }))
     .slice(headerIdx + 1)
-    .filter(({ row }) => row.some((c) => c.trim().length > 0));
+    .filter(
+      ({ row }) =>
+        row.some((c) => c.trim().length > 0) &&
+        !isInterleavedSectionDividerRow(row, priceColIndices, colCode, colStreet)
+    );
 
   for (const { row, excelRowNumber } of indexedRows) {
     const rawCode = colCode !== -1 ? cleanPlaceholder(row[colCode] || '') : '';
@@ -1086,7 +1262,7 @@ function parseEcovisSheet(
     const rawLandType = colLandType !== -1 ? cleanPlaceholder(row[colLandType] || '') : '';
 
     const landType =
-      rawLandType || inferEcovisLandTypeFromAppendixOrName(rawAppendix, rawStreet);
+      rawLandType || inferLandTypeFromCodeAppendixOrName(rawCode, rawAppendix, rawStreet, 'Đất ở');
 
     let wardCommune = rawWard || rawWardNew || 'Toàn địa bàn';
     if (
@@ -1226,9 +1402,10 @@ function parseEcovisSheet(
 }
 
 /**
- * Verifies that the workbook content genuinely matches the Admin-selected region.
- * Checks sheet names, Tong Quan / Web Tra Cuu metadata, district columns, record code prefixes,
- * ward names, and filename to prevent importing the wrong region.
+ * Verifies that the actual workbook content genuinely matches the Admin-selected region.
+ * Evaluates workbook content (sheet names, banner rows, Tong Quan metadata, district columns,
+ * record code prefixes, and ward names) independently from the filename, and rejects the import
+ * if the filename contradicts the actual workbook content or if no region can be identified.
  */
 export function verifyWorkbookRegionMatch(
   sheets: WorkbookSheetInput[],
@@ -1236,29 +1413,26 @@ export function verifyWorkbookRegionMatch(
   selectedRegionId: SupportedRegionId
 ): RegionalMatchCheck {
   const selectedCfg = getRegionalConfig(selectedRegionId);
-  const scores = new Map<SupportedRegionId, number>();
+  const contentScores = new Map<SupportedRegionId, number>();
   const evidenceMap = new Map<SupportedRegionId, string[]>();
 
-  const addEvidence = (regionId: SupportedRegionId, weight: number, note: string) => {
-    scores.set(regionId, (scores.get(regionId) ?? 0) + weight);
+  const addContentEvidence = (regionId: SupportedRegionId, weight: number, note: string) => {
+    contentScores.set(regionId, (contentScores.get(regionId) ?? 0) + weight);
     const list = evidenceMap.get(regionId) ?? [];
-    if (list.length < 4 && !list.includes(note)) {
+    if (list.length < 5 && !list.includes(note)) {
       list.push(note);
       evidenceMap.set(regionId, list);
     }
   };
 
-  // 1. Filename evidence
-  const fromFileName = detectSupportedRegionFromText(fileName);
-  if (fromFileName) {
-    addEvidence(fromFileName, 15, `Tên file "${fileName}"`);
-  }
+  // 1. Filename signal (tracked separately to detect filename-vs-content contradictions)
+  const fileNameRegion = detectSupportedRegionFromText(fileName);
 
-  // 2. Sheet names & overview / flat table / district columns / record codes
+  // 2. Actual workbook content signals: sheet names, banners, overview, district/code/ward columns
   for (const ws of sheets) {
     const fromSheetName = detectSupportedRegionFromText(ws.sheet);
     if (fromSheetName) {
-      addEvidence(fromSheetName, 30, `Tên sheet "${ws.sheet}"`);
+      addContentEvidence(fromSheetName, 30, `Tên sheet "${ws.sheet}"`);
     }
 
     const nameNorm = normalizeHeaderCell(ws.sheet);
@@ -1269,24 +1443,39 @@ export function verifyWorkbookRegionMatch(
         .join(' ');
       const fromOverview = detectSupportedRegionFromText(topText);
       if (fromOverview) {
-        addEvidence(fromOverview, 25, `Sheet "${ws.sheet}"`);
+        addContentEvidence(fromOverview, 25, `Sheet "${ws.sheet}"`);
       }
     }
 
-    // Inspect up to 25 data rows for district cells, record codes, and wards
     const headerIdx = detectHeaderRowIndexInSheet(ws.rows);
+
+    // Check banner row(s) above the header if present (e.g. Ninh Hòa, Khánh Vĩnh, PROMPT04)
+    if (headerIdx > 0) {
+      const bannerText = ws.rows
+        .slice(0, headerIdx)
+        .map((r) => r.join(' '))
+        .join(' ');
+      const fromBanner = detectSupportedRegionFromText(bannerText);
+      if (fromBanner) {
+        addContentEvidence(fromBanner, 25, `Tiêu đề sheet "${ws.sheet}"`);
+      }
+    }
+
     const headers = (ws.rows[headerIdx] || []).map((c) => c.trim());
     const colDistrict = findFlexibleColumn(headers, [
       (h) => h === 'dia ban' || h === 'huyen thi' || h === 'huyen tp' || h === 'dia ban tai lieu',
     ]);
     const colCode = findFlexibleColumn(headers, [
-      (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'record id',
+      (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl' || h === 'record id',
     ]);
     const colWard = findFlexibleColumn(headers, [
       (h) => h === 'phuong xa' || h === 'xa phuong' || h === 'xa thi tran' || h === 'dia ban cu',
+      (h) =>
+        (h.includes('phuong xa') || h.includes('xa thi tran') || h.includes('xa phuong')) &&
+        !h.includes('moi'),
     ]);
 
-    const sampleRows = ws.rows.slice(headerIdx + 1, headerIdx + 26);
+    const sampleRows = ws.rows.slice(headerIdx + 1, headerIdx + 35);
     const districtHits = new Map<SupportedRegionId, number>();
     const codePrefixHits = new Map<SupportedRegionId, number>();
     const wardHits = new Map<SupportedRegionId, number>();
@@ -1309,7 +1498,12 @@ export function verifyWorkbookRegionMatch(
       }
       if (colWard !== -1 && r[colWard]) {
         const wNorm = normalizeToken(r[colWard]);
+        const directWardRegion = detectSupportedRegionFromText(r[colWard]);
+        if (directWardRegion) {
+          wardHits.set(directWardRegion, (wardHits.get(directWardRegion) ?? 0) + 1);
+        }
         for (const cfg of SUPPORTED_IMPORT_REGIONS) {
+          if (cfg.id === directWardRegion) continue;
           const pre2025 = KHANH_HOA_ADMIN_UNITS_PRE_2025.find((d) => d.name === cfg.canonicalDistrict);
           if (!pre2025) continue;
           const matched = pre2025.wards.some((w) => {
@@ -1324,17 +1518,23 @@ export function verifyWorkbookRegionMatch(
     }
 
     districtHits.forEach((cnt, reg) => {
-      if (cnt >= 2) addEvidence(reg, 25, `Cột địa bàn trong "${ws.sheet}" (${cnt} dòng mẫu)`);
+      if (cnt >= 2) addContentEvidence(reg, 25, `Cột địa bàn trong "${ws.sheet}" (${cnt} dòng mẫu)`);
     });
     codePrefixHits.forEach((cnt, reg) => {
-      if (cnt >= 3) addEvidence(reg, 15, `Tiền tố mã dữ liệu "${getRegionalConfig(reg).codePrefix}" trong "${ws.sheet}"`);
+      if (cnt >= 3) {
+        addContentEvidence(
+          reg,
+          15,
+          `Tiền tố mã dữ liệu "${getRegionalConfig(reg).codePrefix}" trong "${ws.sheet}"`
+        );
+      }
     });
     wardHits.forEach((cnt, reg) => {
-      if (cnt >= 3) addEvidence(reg, 15, `Danh mục xã/phường trong "${ws.sheet}"`);
+      if (cnt >= 3) addContentEvidence(reg, 15, `Danh mục xã/phường trong "${ws.sheet}"`);
     });
   }
 
-  const ranked = Array.from(scores.entries()).sort((a, b) => b[1] - a[1]);
+  const ranked = Array.from(contentScores.entries()).sort((a, b) => b[1] - a[1]);
   if (ranked.length === 0) {
     return {
       ok: false,
@@ -1342,13 +1542,31 @@ export function verifyWorkbookRegionMatch(
       detectedRegionId: null,
       detectedRegionLabel: null,
       conflictingRegions: [],
-      evidence: [],
-      message: `Không nhận diện được thông tin địa bàn trong tệp "${fileName}". Vui lòng kiểm tra lại đúng tệp dữ liệu của ${selectedCfg.displayLabel}.`,
+      evidence: fileNameRegion ? [`Tên file "${fileName}" (chưa đủ bằng chứng nội dung)`] : [],
+      message: `Không nhận diện được địa bàn từ nội dung thực tế trong tệp "${fileName}". Hệ thống không chỉ dựa vào tên file; vui lòng kiểm tra lại đúng tệp dữ liệu của ${selectedCfg.displayLabel}.`,
     };
   }
 
   const [topRegionId, topScore] = ranked[0];
   const topCfg = getRegionalConfig(topRegionId);
+
+  // Explicit filename vs actual workbook content contradiction check
+  if (fileNameRegion !== null && fileNameRegion !== topRegionId) {
+    const fileRegionCfg = getRegionalConfig(fileNameRegion);
+    return {
+      ok: false,
+      selectedRegionId,
+      detectedRegionId: topRegionId,
+      detectedRegionLabel: topCfg.displayLabel,
+      conflictingRegions: [fileNameRegion, topRegionId].filter((id) => id !== selectedRegionId),
+      evidence: [
+        `Tên file "${fileName}" gợi ý ${fileRegionCfg.displayLabel}`,
+        ...(evidenceMap.get(topRegionId) ?? []),
+      ],
+      message: `Mâu thuẫn giữa tên file và nội dung workbook! Tên file "${fileName}" ghi ${fileRegionCfg.displayLabel}, nhưng nội dung thực tế bên trong thuộc ${topCfg.displayLabel}. Hệ thống đã từ chối import để tránh ghi nhầm dữ liệu.`,
+    };
+  }
+
   const conflictingRegions = ranked
     .filter(([regId, sc]) => regId !== selectedRegionId && sc >= 25)
     .map(([regId]) => regId);
@@ -1361,11 +1579,11 @@ export function verifyWorkbookRegionMatch(
       detectedRegionLabel: topCfg.displayLabel,
       conflictingRegions,
       evidence: evidenceMap.get(topRegionId) ?? [],
-      message: `Sai địa bàn! Tệp "${fileName}" được nhận diện thuộc ${topCfg.displayLabel} (không khớp địa bàn đang chọn: ${selectedCfg.displayLabel}). Hệ thống đã chặn import để tránh ghi nhầm dữ liệu.`,
+      message: `Sai địa bàn! Nội dung tệp "${fileName}" được nhận diện thuộc ${topCfg.displayLabel} (không khớp địa bàn đang chọn: ${selectedCfg.displayLabel}). Hệ thống đã chặn import để tránh ghi nhầm dữ liệu.`,
     };
   }
 
-  if (conflictingRegions.length > 0 && (scores.get(conflictingRegions[0]) ?? 0) >= topScore * 0.6) {
+  if (conflictingRegions.length > 0 && (contentScores.get(conflictingRegions[0]) ?? 0) >= topScore * 0.6) {
     const conflictLabels = conflictingRegions.map((id) => getRegionalConfig(id).displayLabel).join(', ');
     return {
       ok: false,
@@ -1378,14 +1596,19 @@ export function verifyWorkbookRegionMatch(
     };
   }
 
+  const finalEvidence = [...(evidenceMap.get(topRegionId) ?? [])];
+  if (fileNameRegion === topRegionId && finalEvidence.length < 5) {
+    finalEvidence.push(`Tên file "${fileName}" khớp địa bàn`);
+  }
+
   return {
     ok: true,
     selectedRegionId,
     detectedRegionId: topRegionId,
     detectedRegionLabel: topCfg.displayLabel,
     conflictingRegions: [],
-    evidence: evidenceMap.get(topRegionId) ?? [],
-    message: `Khớp địa bàn ${selectedCfg.displayLabel}.`,
+    evidence: finalEvidence,
+    message: `Khớp địa bàn ${selectedCfg.displayLabel} (đối chiếu từ nội dung workbook).`,
   };
 }
 

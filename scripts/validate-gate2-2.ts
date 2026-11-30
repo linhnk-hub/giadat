@@ -2510,7 +2510,7 @@ async function runGate22Verification(): Promise<void> {
     }));
   };
 
-  // 2.2.9-1: Parse & validate ALL 5 real regional Excel files in /giadat/ + Firestore schema compatibility
+  // 2.2.9-1 & 2.2.9.1: Parse & validate ALL 8 real regional Excel files in /giadat/ + Firestore schema compatibility
   const regionalExpectations: Array<{
     regionId: SupportedRegionId;
     file: string;
@@ -2522,6 +2522,9 @@ async function runGate22Verification(): Promise<void> {
     { regionId: 'cam_lam', file: 'bang_gia_dat_cam_lam.xlsx', expectedState: 287, expectedEcovis: 325 },
     { regionId: 'cam_ranh', file: 'bang_gia_dat_cam_ranh.xlsx', expectedState: 466, expectedEcovis: 286 },
     { regionId: 'khanh_son', file: 'bang_gia_dat_khanh_son.xlsx', expectedState: 214, expectedEcovis: 209 },
+    { regionId: 'van_ninh', file: 'bang_gia_dat_van_ninh.xlsx', expectedState: 104, expectedEcovis: 103 },
+    { regionId: 'ninh_hoa', file: 'bang_gia_dat_ninh_hoa.xlsx', expectedState: 97, expectedEcovis: 291 },
+    { regionId: 'khanh_vinh', file: 'bang_gia_dat_khanh_vinh.xlsx', expectedState: 110, expectedEcovis: 323 },
   ];
 
   const parsedByRegion = new Map<SupportedRegionId, ReturnType<typeof parseRegionalExcelWorkbook>>();
@@ -2559,8 +2562,8 @@ async function runGate22Verification(): Promise<void> {
   }
 
   assert(
-    SUPPORTED_IMPORT_REGIONS.length === 5 && allRecordsPassFirestoreSchema,
-    '2.2.9-1.schema 100% bản ghi trích xuất từ cả 5 file Excel địa bàn đạt chuẩn schema Cloud Firestore (/dataset_records)'
+    SUPPORTED_IMPORT_REGIONS.length === 8 && allRecordsPassFirestoreSchema,
+    '2.2.9-1.schema 100% bản ghi trích xuất từ cả 8 file Excel địa bàn đạt chuẩn schema Cloud Firestore (/dataset_records)'
   );
 
   // 2.2.9-2: Wrong region upload MUST be blocked
@@ -2811,6 +2814,176 @@ async function runGate22Verification(): Promise<void> {
       dataMgmtSource229.includes('Xuất JSON') &&
       firestoreRulesSource229.includes('allow delete: if false;'),
     '2.2.9-6 Đã gỡ bỏ hoàn toàn "Tải mẫu Excel" & "Tải mẫu JSON", có đầy đủ nút "Xóa dữ liệu" + modal xác nhận + luồng "Nhập Excel theo địa bàn", giữ nguyên Xuất JSON & firestore.rules'
+  );
+
+  // =========================================================================
+  // GATE 2.2.9.1 — EXPAND REGIONAL EXCEL IMPORT TO 8 AREAS
+  // =========================================================================
+  console.log('\n--- GATE 2.2.9.1: 8-AREA REGIONAL EXCEL IMPORT & CONTENT VALIDATION ---');
+
+  // 2.2.9.1-1: Verify 3 new workbooks' specific structural quirks (Mã DL, Banner R3, Section dividers, CCN SXKD, VT1-VT3)
+  const vnParsed = parsedByRegion.get('van_ninh')!;
+  const nhParsed = parsedByRegion.get('ninh_hoa')!;
+  const kvParsed = parsedByRegion.get('khanh_vinh')!;
+  const kvCcnRecord = kvParsed.statePrice.validRecords.find((r) => r.recordCode === 'KV_CCN_01');
+
+  assert(
+    vnParsed.statePrice.validRecords[0]?.recordCode === 'VN_DT_01' &&
+      vnParsed.ecovis.skippedZeroOrEmptyPriceCells === 1 &&
+      vnParsed.statePrice.issues.length === 0 &&
+      vnParsed.ecovis.issues.length === 0 &&
+      nhParsed.statePrice.headerRowNumber === 3 &&
+      nhParsed.ecovis.headerRowNumber === 3 &&
+      nhParsed.ecovis.layout === 'wide_multi_position' &&
+      nhParsed.ecovis.validRecords.some((r) => r.recordCode === 'NH_DT_01_VT3') &&
+      kvParsed.statePrice.sourceDataRows === 110 &&
+      kvParsed.ecovis.sourceDataRows === 109 &&
+      kvParsed.statePrice.issues.length === 0 &&
+      kvParsed.ecovis.issues.length === 0 &&
+      kvCcnRecord?.unitPrice === 200772 &&
+      kvParsed.ecovis.validRecords.every((r) => r.wardCommune !== 'Toàn địa bàn') &&
+      kvParsed.ecovis.skippedZeroOrEmptyPriceCells === 4,
+    '2.2.9.1-1 Xử lý chuẩn cấu trúc đặc thù của 3 file mới (Vạn Ninh Mã DL & bỏ qua giá 0; Ninh Hòa header R3 & ECOVIS VT1–VT3; Khánh Vĩnh bỏ qua dòng tiêu đề La Mã, giữ CCN Sông Cầu 200.772 & Địa Bàn Xã/Thị Trấn)'
+  );
+
+  // 2.2.9.1-2: Strict cross-region & filename-vs-content contradiction blocking for 3 new areas
+  const vnSheets = await readGiadatSheets('bang_gia_dat_van_ninh.xlsx');
+  const nhSheets = await readGiadatSheets('bang_gia_dat_ninh_hoa.xlsx');
+  const kvSheets = await readGiadatSheets('bang_gia_dat_khanh_vinh.xlsx');
+
+  const vnWrongRegion = parseRegionalExcelWorkbook(vnSheets, 'bang_gia_dat_van_ninh.xlsx', 'ninh_hoa');
+  const nhWrongRegion = parseRegionalExcelWorkbook(nhSheets, 'bang_gia_dat_ninh_hoa.xlsx', 'van_ninh');
+  const kvWrongRegion = parseRegionalExcelWorkbook(kvSheets, 'bang_gia_dat_khanh_vinh.xlsx', 'khanh_son');
+  // Filename claims Vạn Ninh, but actual workbook content is Ninh Hòa -> MUST reject even if selectedRegion is van_ninh OR ninh_hoa!
+  const fileContentConflict = parseRegionalExcelWorkbook(nhSheets, 'bang_gia_dat_van_ninh.xlsx', 'van_ninh');
+  const fileContentConflict2 = parseRegionalExcelWorkbook(nhSheets, 'bang_gia_dat_van_ninh.xlsx', 'ninh_hoa');
+  // Unknown workbook with no region evidence in content (even if filename says van_ninh) -> MUST reject!
+  const unknownWorkbook = parseRegionalExcelWorkbook(
+    [
+      {
+        sheet: 'DuLieuChung',
+        rows: [
+          ['Mã DL', 'Tên đường', 'Đơn giá Đất ở NQ 15 (đ/m²)'],
+          ['XX_01', 'Đường Mẫu', '1500000'],
+        ],
+      },
+    ],
+    'bang_gia_dat_van_ninh.xlsx',
+    'van_ninh'
+  );
+
+  assert(
+    vnWrongRegion.regionCheck.ok === false &&
+      vnWrongRegion.regionCheck.detectedRegionId === 'van_ninh' &&
+      nhWrongRegion.regionCheck.ok === false &&
+      nhWrongRegion.regionCheck.detectedRegionId === 'ninh_hoa' &&
+      kvWrongRegion.regionCheck.ok === false &&
+      kvWrongRegion.regionCheck.detectedRegionId === 'khanh_vinh' &&
+      fileContentConflict.regionCheck.ok === false &&
+      fileContentConflict.blockingErrors.some((e) => e.includes('Mâu thuẫn giữa tên file và nội dung')) &&
+      fileContentConflict2.regionCheck.ok === false &&
+      fileContentConflict2.blockingErrors.some((e) => e.includes('Mâu thuẫn giữa tên file và nội dung')) &&
+      unknownWorkbook.regionCheck.ok === false &&
+      unknownWorkbook.canProceedToMerge === false,
+    '2.2.9.1-2 Kiểm tra địa bàn dựa trên nội dung thực tế: chặn Vạn Ninh↔Ninh Hòa, Khánh Vĩnh↔Khánh Sơn, chặn mâu thuẫn tên file vs nội dung và chặn workbook không rõ địa bàn'
+  );
+
+  // 2.2.9.1-3: Full 8-region cumulative import isolation + GPS & recordCode preservation on re-upload
+  let cumulativeState: StateLandPriceRecord[] = [];
+  let cumulativeEcovis: EcovisRecord[] = [];
+  const allRegionIds: SupportedRegionId[] = [
+    'dien_khanh',
+    'nha_trang',
+    'cam_lam',
+    'cam_ranh',
+    'khanh_son',
+    'van_ninh',
+    'ninh_hoa',
+    'khanh_vinh',
+  ];
+  for (const regId of allRegionIds) {
+    const parsed = parsedByRegion.get(regId)!;
+    const spPlan = buildRegionalDatasetMergePlan<StateLandPriceRecord>({
+      datasetKind: 'state_price',
+      regionId: regId,
+      mode: 'replace_region',
+      existingRecords: cumulativeState,
+      incomingRecords: parsed.statePrice.validRecords,
+    });
+    const ecoPlan = buildRegionalDatasetMergePlan<EcovisRecord>({
+      datasetKind: 'ecovis',
+      regionId: regId,
+      mode: 'replace_region',
+      existingRecords: cumulativeEcovis,
+      incomingRecords: parsed.ecovis.validRecords,
+    });
+    cumulativeState = spPlan.finalRecords;
+    cumulativeEcovis = ecoPlan.finalRecords;
+  }
+
+  const expectedTotalState8 = 279 + 90 + 287 + 466 + 214 + 104 + 97 + 110; // 1647
+  const expectedTotalEcovis8 = 309 + 95 + 325 + 286 + 209 + 103 + 291 + 323; // 1941
+
+  // Attach GPS coordinate to one Vạn Ninh record, then re-import Vạn Ninh -> GPS & other 7 regions preserved, 0 duplicates!
+  const withGpsState = cumulativeState.map((r) =>
+    r.recordCode === 'VN_DT_01'
+      ? { ...r, latitude: 12.6951, longitude: 109.2248, coordinateNote: 'GPS TT Vạn Giã' }
+      : r
+  );
+  const vnReuploadPlan = buildRegionalDatasetMergePlan<StateLandPriceRecord>({
+    datasetKind: 'state_price',
+    regionId: 'van_ninh',
+    mode: 'replace_region',
+    existingRecords: withGpsState,
+    incomingRecords: vnParsed.statePrice.validRecords,
+  });
+  const preservedVnGps = vnReuploadPlan.finalRecords.find((r) => r.recordCode === 'VN_DT_01');
+
+  // Re-import Ninh Hòa into 8-region dataset -> other 7 regions preserved untouched, 0 duplicates!
+  const nhReuploadPlan = buildRegionalDatasetMergePlan<EcovisRecord>({
+    datasetKind: 'ecovis',
+    regionId: 'ninh_hoa',
+    mode: 'replace_region',
+    existingRecords: cumulativeEcovis,
+    incomingRecords: nhParsed.ecovis.validRecords,
+  });
+
+  // Check unique recordCodes across entire 8-region combined dataset
+  const uniqueStateCodes8 = new Set(cumulativeState.map((r) => r.recordCode.toUpperCase())).size;
+  const uniqueEcovisCodes8 = new Set(cumulativeEcovis.map((r) => r.recordCode.toUpperCase())).size;
+
+  // Check parseVersionMetadataDetails fallback for all 3 new regions
+  const metaVn = parseVersionMetadataDetails({
+    versionLabel: 'Giá Nhà nước Vạn Ninh',
+    sourceFileName: 'bang_gia_dat_van_ninh.xlsx',
+    notes: '',
+  });
+  const metaNh = parseVersionMetadataDetails({
+    versionLabel: 'Giá ECOVIS Ninh Hòa',
+    sourceFileName: 'bang_gia_dat_ninh_hoa.xlsx',
+    notes: '',
+  });
+  const metaKv = parseVersionMetadataDetails({
+    versionLabel: 'Giá Nhà nước Khánh Vĩnh',
+    sourceFileName: 'bang_gia_dat_khanh_vinh.xlsx',
+    notes: '',
+  });
+
+  assert(
+    cumulativeState.length === expectedTotalState8 &&
+      cumulativeEcovis.length === expectedTotalEcovis8 &&
+      uniqueStateCodes8 === expectedTotalState8 &&
+      uniqueEcovisCodes8 === expectedTotalEcovis8 &&
+      vnReuploadPlan.isExactNoOpReupload === true &&
+      vnReuploadPlan.otherRegionsPreservedCount === expectedTotalState8 - 104 &&
+      preservedVnGps?.latitude === 12.6951 &&
+      preservedVnGps?.longitude === 109.2248 &&
+      nhReuploadPlan.isExactNoOpReupload === true &&
+      nhReuploadPlan.otherRegionsPreservedCount === expectedTotalEcovis8 - 291 &&
+      metaVn.regionLabel === 'Huyện Vạn Ninh' &&
+      metaNh.regionLabel === 'Thị xã Ninh Hòa' &&
+      metaKv.regionLabel === 'Huyện Khánh Vĩnh',
+    `2.2.9.1-3 Hợp nhất trọn vẹn 8 địa bàn (${expectedTotalState8} NN + ${expectedTotalEcovis8} ECOVIS, 0 trùng mã), re-import bảo toàn 7 địa bàn còn lại + tọa độ GPS + nhận diện metadata 3 địa bàn mới`
   );
 
   console.log('\n==================================================================');

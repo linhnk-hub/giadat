@@ -959,15 +959,15 @@ export const DataManagementModule: React.FC = () => {
           </div>
         </div>
 
-        {/* TAB A: REGIONAL EXCEL IMPORT (5 KHÁNH HÒA REGIONS) */}
+        {/* TAB A: REGIONAL EXCEL IMPORT (8 KHÁNH HÒA REGIONS) */}
         {importTab === 'regional_excel' && (
           <div className="space-y-4">
             {/* Step 1: Select Region */}
             <div className="space-y-2">
               <div className="text-xs font-semibold text-[#1F2429]">
-                Bước 1. Chọn địa bàn cần nhập / cập nhật dữ liệu
+                Bước 1. Chọn địa bàn cần nhập / cập nhật dữ liệu (8 địa bàn Khánh Hòa)
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {SUPPORTED_IMPORT_REGIONS.map((region) => {
                   const isSelected = selectedRegionId === region.id;
                   return (

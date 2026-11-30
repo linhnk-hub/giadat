@@ -2385,6 +2385,9 @@ export function parseVersionMetadataDetails(
     else if (haystack.includes('cam lam')) regionLabel = 'Huyện Cam Lâm';
     else if (haystack.includes('cam ranh')) regionLabel = 'Thành phố Cam Ranh';
     else if (haystack.includes('khanh son')) regionLabel = 'Huyện Khánh Sơn';
+    else if (haystack.includes('van ninh')) regionLabel = 'Huyện Vạn Ninh';
+    else if (haystack.includes('ninh hoa')) regionLabel = 'Thị xã Ninh Hòa';
+    else if (haystack.includes('khanh vinh')) regionLabel = 'Huyện Khánh Vĩnh';
     else regionLabel = 'Toàn tỉnh / Đa địa bàn';
   }
 
