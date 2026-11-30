@@ -81,6 +81,7 @@ import {
 } from '../../utils/osmRoadGeometry';
 import {
   matchCoordinateToPriceSegments,
+  type PriceTableSegmentSummary,
   type VerifiedSegmentAnchor,
 } from '../../utils/roadSegmentMatcher';
 import { fetchVerifiedSegmentAnchorsWithStatus } from '../../services/segmentAnchorStore';
@@ -221,6 +222,59 @@ export function resolveOcrCoordinateState(params: {
   };
 }
 
+export type ManualAddressPanelEvent =
+  | 'initial_load'
+  | 'photo_uploaded'
+  | 'lookup_results_ready'
+  | 'ocr_confirmed'
+  | 'user_open_manual'
+  | 'user_close_manual'
+  | 'user_toggle_manual';
+
+export interface ManualAddressSnapshot {
+  latInput: string;
+  lngInput: string;
+  currentAdminUnit: string;
+  districtCity: string;
+  wardCommune: string;
+  streetName: string;
+  landType: string;
+}
+
+/**
+ * Pure state resolver enforcing Gate 2.2.3 Task 2 (Do Not Auto-Open Manual Address Input):
+ * - Initial page load, photo upload, OCR confirmation, and lookup results return NEVER auto-open the manual form.
+ * - Only explicit user actions (`user_open_manual` / `user_toggle_manual`) open the manual form.
+ * - Closing the manual form (`user_close_manual` / `user_toggle_manual`) returns to results view without losing any address or coordinate data.
+ */
+export function resolveManualAddressPanelState(params: {
+  prevOpen: boolean;
+  event: ManualAddressPanelEvent;
+  snapshot: ManualAddressSnapshot;
+}): {
+  isOpen: boolean;
+  snapshot: ManualAddressSnapshot;
+} {
+  const { prevOpen, event, snapshot } = params;
+  switch (event) {
+    case 'initial_load':
+      return { isOpen: false, snapshot: { ...snapshot } };
+    case 'photo_uploaded':
+    case 'lookup_results_ready':
+    case 'ocr_confirmed':
+      // Never auto-open the manual address form when a photo is uploaded or results are returned
+      return { isOpen: prevOpen, snapshot: { ...snapshot } };
+    case 'user_open_manual':
+      return { isOpen: true, snapshot: { ...snapshot } };
+    case 'user_close_manual':
+      return { isOpen: false, snapshot: { ...snapshot } };
+    case 'user_toggle_manual':
+      return { isOpen: !prevOpen, snapshot: { ...snapshot } };
+    default:
+      return { isOpen: prevOpen, snapshot: { ...snapshot } };
+  }
+}
+
 function formatPriceRange(min: number | null, max: number | null): string {
   if (min === null || max === null) return 'Chưa có số liệu';
   if (min === max) return formatCurrencyVnd(min);
@@ -295,6 +349,8 @@ export const QuickLookupModule: React.FC = () => {
   const [landType, setLandType] = useState('');
   const [radiusMeters, setRadiusMeters] = useState(1000);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [selectedRoadSegment, setSelectedRoadSegment] =
+    useState<PriceTableSegmentSummary | null>(null);
 
   // Targeted Firestore query results for datasets > 500 rows
   const [targetedRecords, setTargetedRecords] = useState<{
@@ -646,6 +702,7 @@ export const QuickLookupModule: React.FC = () => {
       setLatInput(String(ocrResult.latitude));
       setLngInput(String(ocrResult.longitude));
       setActiveCoordSource('ocr');
+      setSelectedRoadSegment(null);
       void runReverseGeocode(ocrResult.latitude, ocrResult.longitude, {
         overwriteAddress: !ocrResult.hasAddress,
       });
@@ -656,13 +713,6 @@ export const QuickLookupModule: React.FC = () => {
     }
 
     setOcrConfirmed(true);
-    setShowAdvancedFilters(true);
-    window.setTimeout(() => {
-      locationSectionRef.current?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
-      });
-    }, 80);
   }, [ocrResult, applyReconciledLocationToForm, runReverseGeocode]);
 
   const handleUseExifCoords = useCallback(() => {
@@ -774,21 +824,21 @@ export const QuickLookupModule: React.FC = () => {
         setLatInput(String(exifLat));
         setLngInput(String(exifLng));
         setActiveCoordSource('exif');
+        setSelectedRoadSegment(null);
         // Clear previous address fields so new GPS reverse geocode populates fresh location
         setCurrentAdminUnit('');
         setDistrictCity('');
         setWardCommune('');
         setStreetName('');
-        setShowAdvancedFilters(true);
         void runReverseGeocode(exifLat, exifLng, { runId });
       } else {
         setLatInput('');
         setLngInput('');
+        setSelectedRoadSegment(null);
         setCurrentAdminUnit('');
         setDistrictCity('');
         setWardCommune('');
         setStreetName('');
-        setShowAdvancedFilters(true);
       }
     } finally {
       if (photoRunIdRef.current === runId) {
@@ -835,16 +885,6 @@ export const QuickLookupModule: React.FC = () => {
       if (!parsed.hasCoordinates && exifLat === null) {
         setOcrConfirmed(true);
       }
-    }
-
-    // If neither EXIF nor OCR found anything usable, gently guide user to manual selection
-    if (exifLat === null && !parsed.hasCoordinates && !parsed.hasAddress) {
-      window.setTimeout(() => {
-        locationSectionRef.current?.scrollIntoView({
-          behavior: 'smooth',
-          block: 'nearest',
-        });
-      }, 120);
     }
   };
 
@@ -1017,6 +1057,22 @@ export const QuickLookupModule: React.FC = () => {
     [latInput, lngInput]
   );
 
+  const handleSelectRoadSegment = useCallback(
+    (segment: PriceTableSegmentSummary) => {
+      setSelectedRoadSegment(segment);
+      if (segment.streetName && segment.streetName !== '-') {
+        setStreetName(segment.streetName);
+      }
+      if (!districtCity.trim() && (segment.canonicalDistrict || segment.districtCity)) {
+        setDistrictCity(segment.canonicalDistrict || segment.districtCity);
+      }
+      if (!wardCommune.trim() && (segment.canonicalWard || segment.wardCommune)) {
+        setWardCommune(segment.canonicalWard || segment.wardCommune);
+      }
+    },
+    [districtCity, wardCommune]
+  );
+
   const lookupResult = useMemo(
     () =>
       runUnifiedLandPriceLookup({
@@ -1027,6 +1083,7 @@ export const QuickLookupModule: React.FC = () => {
           wardCommune,
           legacyWardCandidates: effectiveLegacyWardCandidates,
           streetName,
+          roadSegment: selectedRoadSegment?.roadSegment || undefined,
           landType,
           radiusMeters,
         },
@@ -1041,6 +1098,7 @@ export const QuickLookupModule: React.FC = () => {
       wardCommune,
       effectiveLegacyWardCandidates,
       streetName,
+      selectedRoadSegment,
       landType,
       radiusMeters,
       effectiveStateRecords,
@@ -1107,6 +1165,8 @@ export const QuickLookupModule: React.FC = () => {
     setWardCommune('');
     setStreetName('');
     setLandType('');
+    setSelectedRoadSegment(null);
+    setShowAdvancedFilters(false);
     setTargetedRecords(null);
     setTargetedQueryError(null);
     setExpandStateNearby(false);
@@ -1159,7 +1219,7 @@ export const QuickLookupModule: React.FC = () => {
         <div className="rounded-md border border-[#E5D3A8] bg-[#FFFBEB] px-4 py-3 text-[13px] text-[#784A0A] flex items-start gap-2.5">
           <Info className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
           <div>
-            Kho dữ liệu Cloud Firestore hiện chưa có phiên bản giá đất nào được kích hoạt. Khi Quản trị viên nạp và kích hoạt dữ liệu chính thức, kết quả sẽ hiển thị ngay tại đây.
+            Kho dữ liệu Cloud Firestore hiện chưa có phiên bản giá đất nào được kích hoạt.
           </div>
         </div>
       )}
@@ -1215,7 +1275,7 @@ export const QuickLookupModule: React.FC = () => {
               className="banking-btn-secondary w-full !min-h-[48px]"
             >
               <Search className="h-4 w-4" />
-              <span>Nhập thủ công</span>
+              <span>{showAdvancedFilters ? 'Đóng nhập thủ công' : 'Nhập thủ công'}</span>
             </button>
           </div>
 
@@ -1409,7 +1469,7 @@ export const QuickLookupModule: React.FC = () => {
                                           setLngInput(String(cand.longitude));
                                           setActiveCoordSource('ocr');
                                           setOcrConfirmed(true);
-                                          setShowAdvancedFilters(true);
+                                          setSelectedRoadSegment(null);
                                           void runReverseGeocode(cand.latitude, cand.longitude, {
                                             overwriteAddress: !ocrResult.hasAddress,
                                           });
@@ -1685,25 +1745,34 @@ export const QuickLookupModule: React.FC = () => {
             </div>
           )}
 
-          {/* Address Section (Current official Khánh Hòa units + legacy pre-01/07/2025 support) */}
-          {(showAdvancedFilters || photo !== null || hasAnyActiveInput) && (
+          {/* Address Section (Manual input opened explicitly by user action only) */}
+          {showAdvancedFilters && (
             <div
               ref={locationSectionRef}
               className="pt-3 border-t border-[#E2E5E9] space-y-3 scroll-mt-20"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-[14px] font-semibold text-[#1F2429]">
-                  Địa chỉ
+                  Địa chỉ (Nhập thủ công)
                 </h3>
-                {isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
+                <div className="flex flex-wrap items-center gap-3">
+                  {isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
+                    <button
+                      type="button"
+                      onClick={() => void runReverseGeocode(parsedLat!, parsedLng!, { overwriteAddress: true })}
+                      className="text-xs font-medium text-[#0B5D3F] hover:underline cursor-pointer"
+                    >
+                      Định danh lại từ GPS
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void runReverseGeocode(parsedLat!, parsedLng!, { overwriteAddress: true })}
-                    className="text-xs font-medium text-[#0B5D3F] hover:underline cursor-pointer"
+                    onClick={() => setShowAdvancedFilters(false)}
+                    className="text-xs font-medium text-[#4B5563] hover:text-[#1F2429] hover:underline cursor-pointer"
                   >
-                    Định danh lại từ GPS
+                    Đóng nhập thủ công
                   </button>
-                )}
+                </div>
               </div>
 
               {/* Hàng 1: Địa chỉ hiện hành (65 đơn vị Tỉnh Khánh Hòa) + Tuyến đường + Loại đất */}
@@ -1727,7 +1796,15 @@ export const QuickLookupModule: React.FC = () => {
                   options={streetOptions}
                   placeholder="Chọn hoặc tìm tên đường..."
                   emptyOptionsHint="Không có tuyến đường tương ứng trong danh sách — bạn có thể nhập thủ công."
-                  onChange={setStreetName}
+                  onChange={(nextStreet) => {
+                    setStreetName(nextStreet);
+                    if (
+                      selectedRoadSegment &&
+                      selectedRoadSegment.streetName !== nextStreet
+                    ) {
+                      setSelectedRoadSegment(null);
+                    }
+                  }}
                 />
 
                 <SearchableSelect
@@ -1881,7 +1958,7 @@ export const QuickLookupModule: React.FC = () => {
       {/* STEP 2: Three Independent Land Price Pillars */}
       {hasAnyActiveInput && (
         <div className="space-y-4">
-          {/* Interactive OpenStreetMap Parcel Location + Verified Road-Segment Price Comparison */}
+          {/* Interactive OpenStreetMap Parcel Location + User-Selectable Road-Segment Price Comparison */}
           {isValidCoordinatePair(parsedLat, parsedLng) && (
             <ParcelMapAndSegmentCard
               latitude={parsedLat!}
@@ -1891,9 +1968,12 @@ export const QuickLookupModule: React.FC = () => {
               districtCity={districtCity}
               wardCommune={wardCommune}
               ocrStreetName={ocrResult?.address.streetName ?? null}
+              selectedLandType={landType}
               loadingOsm={loadingOsmRoads}
               osmResult={osmRoadsResult}
               segmentMatch={coordinateSegmentMatch}
+              selectedSegmentKey={selectedRoadSegment?.segmentKey ?? null}
+              onSelectSegment={handleSelectRoadSegment}
             />
           )}
 

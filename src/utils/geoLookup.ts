@@ -584,10 +584,28 @@ function evaluateRecordMatch(params: {
     query.districtCity,
     `${recDistrict} ${recFullAddress}`
   );
-  const segmentMatch =
-    query.roadSegment && recSegment
-      ? matchNormalizedAdmin(query.roadSegment, recSegment)
+  const normalizeSegmentForCompare = (s: string): string =>
+    stripAdminPrefix(s)
+      .replace(/\b(doan|tu|den|toi)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const normQuerySeg = query.roadSegment ? normalizeSegmentForCompare(query.roadSegment) : '';
+  const normRecSeg = recSegment ? normalizeSegmentForCompare(recSegment) : '';
+  const segmentMatch: 'exact' | 'partial' | 'none' =
+    normQuerySeg && normRecSeg
+      ? normQuerySeg === normRecSeg
+        ? 'exact'
+        : normQuerySeg.length >= 3 &&
+          (normRecSeg.includes(normQuerySeg) || normQuerySeg.includes(normRecSeg))
+        ? 'partial'
+        : 'none'
       : 'none';
+  const hasExplicitSegmentQuery = normQuerySeg.length >= 3;
+  const hasSegmentConflict =
+    hasExplicitSegmentQuery &&
+    normRecSeg.length >= 3 &&
+    segmentMatch === 'none';
   const landTypeMatch =
     query.landType && recLandType
       ? matchNormalizedAdmin(query.landType, recLandType)
@@ -645,6 +663,7 @@ function evaluateRecordMatch(params: {
   // 2. Structured text location match (street + ward/commune + district)
   const textExactStreet =
     effectiveStreetMatch !== 'none' &&
+    !hasSegmentConflict &&
     !hasWardConflict &&
     !hasDistrictConflict &&
     (wardMatch !== 'none' || !hasExplicitWardQuery);

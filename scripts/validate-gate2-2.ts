@@ -24,9 +24,12 @@ import {
 } from '../src/components/modules/RoadSegmentAdminPanel';
 import {
   parseNumericCoord,
+  resolveManualAddressPanelState,
   resolveNextCoordSourceAfterEdit,
   resolveOcrCoordinateState,
+  type ManualAddressSnapshot,
 } from '../src/components/modules/QuickLookupModule';
+import { resolveRoadSegmentSelectionState } from '../src/components/modules/ParcelMapAndSegmentCard';
 import {
   fetchOsmRoadsAroundPoint,
   searchNominatimKhanhHoaCandidatesDetailed,
@@ -44,7 +47,10 @@ import {
   aggregateOcrPassResults,
   mergeOcrResults,
 } from '../src/utils/browserImageOcr';
-import { detectExifOcrConflict } from '../src/utils/geoLookup';
+import {
+  detectExifOcrConflict,
+  runUnifiedLandPriceLookup,
+} from '../src/utils/geoLookup';
 import {
   removeVerifiedSegmentAnchor,
   resolveSegmentAnchorsWithCache,
@@ -54,8 +60,10 @@ import {
 import {
   buildSegmentKey,
   computeAnchorHash,
+  matchCoordinateToPriceSegments,
   type VerifiedSegmentAnchor,
 } from '../src/utils/roadSegmentMatcher';
+import type { EcovisRecord, StateLandPriceRecord } from '../src/types/valuation';
 
 let passedCount = 0;
 let failedCount = 0;
@@ -897,6 +905,322 @@ async function runGate22Verification(): Promise<void> {
       parseNumericCoord('12.005860') === 12.00586 &&
       parseNumericCoord('108,940467') === 108.940467,
     'parseNumericCoord and parseNum enforce identical strict numeric coordinate validation'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 10. GATE 2.2.3 — NHÓM A: USER-DRIVEN ROAD SELECTION & NO ADMIN WAITING UX
+  // ---------------------------------------------------------------------------
+  console.log('\n10. Gate 2.2.3 — Nhóm A: User-Driven Road Selection & Removal of Admin Waiting UX:');
+
+  const mockStateSeg1: StateLandPriceRecord = {
+    id: 'st-ld-1',
+    recordCode: 'ST-LD-1',
+    legalDocumentName: 'NQ 15/2025/NQ-HĐND',
+    districtCity: 'Huyện Khánh Sơn',
+    wardCommune: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    roadSegment: 'Từ Ngã ba đường Lê Duẩn - Hai Bà Trưng đến Giáp Cầu Thành',
+    startPoint: 'Ngã ba đường Lê Duẩn - Hai Bà Trưng',
+    endPoint: 'Giáp Cầu Thành',
+    landType: 'Đất ở tại đô thị (ODT)',
+    position: 'Vị trí 1',
+    unitPrice: 7_200_000,
+    unit: 'đ/m²',
+    sourcePageOrAppendix: 'Phụ lục 1',
+    effectiveDate: '2025-01-01',
+    importedAt: '2025-01-01',
+    versionId: 'v1',
+  };
+
+  const mockStateSeg2: StateLandPriceRecord = {
+    id: 'st-ld-2',
+    recordCode: 'ST-LD-2',
+    legalDocumentName: 'NQ 15/2025/NQ-HĐND',
+    districtCity: 'Huyện Khánh Sơn',
+    wardCommune: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    roadSegment: 'Từ Giáp Cầu Thành đến Ngã ba đi thôn Tà Lương',
+    startPoint: 'Giáp Cầu Thành',
+    endPoint: 'Ngã ba đi thôn Tà Lương',
+    landType: 'Đất ở tại đô thị (ODT)',
+    position: 'Vị trí 1',
+    unitPrice: 4_500_000,
+    unit: 'đ/m²',
+    sourcePageOrAppendix: 'Phụ lục 1',
+    effectiveDate: '2025-01-01',
+    importedAt: '2025-01-01',
+    versionId: 'v1',
+  };
+
+  const mockEcovisSeg1: EcovisRecord = {
+    id: 'ec-ld-1',
+    recordCode: 'EC-LD-1',
+    districtCity: 'Huyện Khánh Sơn',
+    wardCommune: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    roadSegment: 'Từ Ngã ba đường Lê Duẩn - Hai Bà Trưng – Giáp Cầu Thành',
+    landType: 'Đất ở tại đô thị (ODT)',
+    position: 'Vị trí 1',
+    surveyUnitPrice: 18_000_000,
+    unit: 'đ/m²',
+    sourceDocument: 'Khảo sát ECOVIS',
+    appendixAndPage: 'Phụ lục A',
+    surveyOrReportDate: '2025-01-01',
+    importedAt: '2025-01-01',
+    versionId: 'v1',
+  };
+
+  const mockEcovisSeg2: EcovisRecord = {
+    id: 'ec-ld-2',
+    recordCode: 'EC-LD-2',
+    districtCity: 'Huyện Khánh Sơn',
+    wardCommune: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    roadSegment: 'Từ Giáp Cầu Thành – Ngã ba đi thôn Tà Lương',
+    landType: 'Đất ở tại đô thị (ODT)',
+    position: 'Vị trí 1',
+    surveyUnitPrice: 11_500_000,
+    unit: 'đ/m²',
+    sourceDocument: 'Khảo sát ECOVIS',
+    appendixAndPage: 'Phụ lục A',
+    surveyOrReportDate: '2025-01-01',
+    importedAt: '2025-01-01',
+    versionId: 'v1',
+  };
+
+  const anchorSeg1: VerifiedSegmentAnchor = {
+    segmentKey: leDuanSeg1Key,
+    anchorHash: computeAnchorHash(leDuanSeg1Key),
+    startLat: 12.00586,
+    startLng: 108.940467,
+    endLat: 12.006223,
+    endLng: 108.942966,
+    verifiedAt: '2026-11-29',
+    verifiedBy: 'Admin',
+  };
+
+  // A.1 Single matching segment with coordinate -> auto-concludes single segment, no Admin waiting content
+  const matchSingleVerified = matchCoordinateToPriceSegments({
+    latitude: 12.00605,
+    longitude: 108.9417,
+    osmWays: [mockLeDuanWay],
+    stateRecords: [mockStateSeg1, mockStateSeg2],
+    ecovisRecords: [mockEcovisSeg1, mockEcovisSeg2],
+    verifiedAnchors: [anchorSeg1],
+  });
+  const selSingle = resolveRoadSegmentSelectionState({
+    segmentMatch: matchSingleVerified,
+    selectedSegmentKey: null,
+  });
+  assert(
+    matchSingleVerified.status === 'matched_verified' &&
+      selSingle.mode === 'auto_concluded_single' &&
+      selSingle.activeSegment?.segmentKey === leDuanSeg1Key &&
+      !matchSingleVerified.conclusionLabel.includes('Admin') &&
+      !matchSingleVerified.reasonDetail.includes('Admin') &&
+      !matchSingleVerified.reasonDetail.includes('Quản trị viên'),
+    'A.1 Coordinate with 1 matching segment auto-concludes cleanly without any Admin waiting message'
+  );
+
+  // A.2 Coordinate with multiple matching segments -> displays suggestion list for user to pick, never auto-picks
+  const matchMultiSuggested = matchCoordinateToPriceSegments({
+    latitude: 12.00605,
+    longitude: 108.9417,
+    osmWays: [mockLeDuanWay],
+    stateRecords: [mockStateSeg1, mockStateSeg2],
+    ecovisRecords: [mockEcovisSeg1, mockEcovisSeg2],
+    verifiedAnchors: [],
+  });
+  const selBeforePick = resolveRoadSegmentSelectionState({
+    segmentMatch: matchMultiSuggested,
+    selectedSegmentKey: null,
+  });
+  assert(
+    matchMultiSuggested.concludedSegment === null &&
+      selBeforePick.mode === 'awaiting_user_selection' &&
+      selBeforePick.activeSegment === null &&
+      selBeforePick.suggestedSegments.length === 2 &&
+      !matchMultiSuggested.reasonDetail.includes('Admin') &&
+      !matchMultiSuggested.reasonDetail.includes('Quản trị viên'),
+    'A.2 Coordinate with multiple candidate segments presents suggestion list and does NOT auto-select'
+  );
+
+  // A.3 Insufficient basis to determine road segment -> never auto-selects a wrong road segment
+  const matchInsufficient = matchCoordinateToPriceSegments({
+    latitude: 12.15,
+    longitude: 109.05,
+    osmWays: [],
+    stateRecords: [mockStateSeg1, mockStateSeg2],
+    ecovisRecords: [mockEcovisSeg1, mockEcovisSeg2],
+    verifiedAnchors: [],
+  });
+  const selInsufficient = resolveRoadSegmentSelectionState({
+    segmentMatch: matchInsufficient,
+    selectedSegmentKey: null,
+  });
+  assert(
+    matchInsufficient.concludedSegment === null &&
+      selInsufficient.mode === 'insufficient_basis' &&
+      selInsufficient.activeSegment === null &&
+      !matchInsufficient.reasonDetail.includes('Admin') &&
+      !matchInsufficient.reasonDetail.includes('Quản trị viên'),
+    'A.3 Insufficient basis does NOT auto-select any wrong road segment and contains zero Admin waiting content'
+  );
+
+  // A.4 User selects a road segment -> system continues lookup on the exact selected segment
+  const selAfterUserPickSeg2 = resolveRoadSegmentSelectionState({
+    segmentMatch: matchMultiSuggested,
+    selectedSegmentKey: leDuanSeg2Key,
+  });
+  const lookupForPickedSeg2 = runUnifiedLandPriceLookup({
+    query: {
+      latitude: 12.00605,
+      longitude: 108.9417,
+      districtCity: 'Huyện Khánh Sơn',
+      wardCommune: 'Thị trấn Tô Hạp',
+      streetName: 'Đường Lê Duẩn',
+      roadSegment: selAfterUserPickSeg2.activeSegment?.roadSegment,
+      radiusMeters: 1000,
+    },
+    stateRecords: [mockStateSeg1, mockStateSeg2],
+    ecovisRecords: [mockEcovisSeg1, mockEcovisSeg2],
+    marketListings: [],
+  });
+  assert(
+    selAfterUserPickSeg2.mode === 'user_selected_suggested' &&
+      selAfterUserPickSeg2.activeSegment?.anchorHash === '94f51c32' &&
+      selAfterUserPickSeg2.matchedStateRecords.length === 1 &&
+      selAfterUserPickSeg2.matchedStateRecords[0].id === 'st-ld-2' &&
+      lookupForPickedSeg2.statePrice.exactMatches.length === 1 &&
+      lookupForPickedSeg2.statePrice.exactMatches[0].record.id === 'st-ld-2' &&
+      lookupForPickedSeg2.ecovis.exactMatches.length === 1 &&
+      lookupForPickedSeg2.ecovis.exactMatches[0].record.id === 'ec-ld-2',
+    'A.4 When user selects a road segment, both segment card and unified lookup narrow exact matches to that chosen segment'
+  );
+
+  // A.5 Verify user-facing source files contain zero "Chờ Admin xác minh tọa độ" or Admin coordinate waiting messages
+  const parcelCardSource = fs.readFileSync(
+    new URL('../src/components/modules/ParcelMapAndSegmentCard.tsx', import.meta.url),
+    'utf8'
+  );
+  const matcherSource = fs.readFileSync(
+    new URL('../src/utils/roadSegmentMatcher.ts', import.meta.url),
+    'utf8'
+  );
+  const forbiddenWaitingPatterns = [
+    /Chờ Admin xác minh tọa độ/i,
+    /chưa được Quản trị viên xác minh tọa độ/i,
+    /Chưa có đoạn đường nào trong bảng giá được Quản trị viên xác minh/i,
+    /Đã quản trị viên xác minh/i,
+    /cần Admin xác định phạm vi/i,
+    /cần Admin bổ sung thủ công/i,
+  ];
+  const hasAnyForbiddenWaitingText = forbiddenWaitingPatterns.some(
+    (re) =>
+      re.test(parcelCardSource) ||
+      re.test(matcherSource) ||
+      re.test(quickLookupSource)
+  );
+  assert(
+    !hasAnyForbiddenWaitingText,
+    'A.5 Zero Admin coordinate waiting messages remain in user-facing lookup modules'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 11. GATE 2.2.3 — NHÓM B: MANUAL ADDRESS INPUT VISIBILITY & DATA PRESERVATION
+  // ---------------------------------------------------------------------------
+  console.log('\n11. Gate 2.2.3 — Nhóm B: Manual Address Input Visibility & Data Preservation:');
+
+  const sampleSnapshot: ManualAddressSnapshot = {
+    latInput: '12.005860',
+    lngInput: '108.940467',
+    currentAdminUnit: 'Xã Khánh Sơn',
+    districtCity: 'Huyện Khánh Sơn',
+    wardCommune: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    landType: 'Đất ở tại đô thị (ODT)',
+  };
+
+  // B.1 Initial page load -> manual address form is NOT auto-opened
+  const stInit = resolveManualAddressPanelState({
+    prevOpen: false,
+    event: 'initial_load',
+    snapshot: sampleSnapshot,
+  });
+  assert(
+    stInit.isOpen === false,
+    'B.1 On initial lookup page load, manual address input form is closed (isOpen=false)'
+  );
+
+  // B.2 Photo uploaded -> manual address form does NOT auto-open
+  const stAfterUpload = resolveManualAddressPanelState({
+    prevOpen: stInit.isOpen,
+    event: 'photo_uploaded',
+    snapshot: sampleSnapshot,
+  });
+  assert(
+    stAfterUpload.isOpen === false,
+    'B.2 After uploading a photo, manual address input form does NOT auto-open'
+  );
+
+  // B.3 Lookup results returned / OCR confirmed -> prioritizes results, does NOT auto-open manual form
+  const stAfterResults = resolveManualAddressPanelState({
+    prevOpen: stAfterUpload.isOpen,
+    event: 'lookup_results_ready',
+    snapshot: sampleSnapshot,
+  });
+  const stAfterOcrConfirm = resolveManualAddressPanelState({
+    prevOpen: stAfterResults.isOpen,
+    event: 'ocr_confirmed',
+    snapshot: sampleSnapshot,
+  });
+  assert(
+    stAfterResults.isOpen === false && stAfterOcrConfirm.isOpen === false,
+    'B.3 When lookup results return or OCR is confirmed, UI prioritizes results and does NOT auto-open manual form'
+  );
+
+  // B.4 User explicitly clicks "Nhập thủ công" -> manual form opens normally
+  const stUserOpened = resolveManualAddressPanelState({
+    prevOpen: stAfterOcrConfirm.isOpen,
+    event: 'user_open_manual',
+    snapshot: sampleSnapshot,
+  });
+  assert(
+    stUserOpened.isOpen === true,
+    'B.4 When user actively clicks "Nhập thủ công", manual address form opens (isOpen=true)'
+  );
+
+  // B.5 User closes manual form -> returns to results view
+  const stUserClosed = resolveManualAddressPanelState({
+    prevOpen: stUserOpened.isOpen,
+    event: 'user_close_manual',
+    snapshot: sampleSnapshot,
+  });
+  assert(
+    stUserClosed.isOpen === false,
+    'B.5 When user closes manual address form, UI returns cleanly to lookup results view (isOpen=false)'
+  );
+
+  // B.6 All recognized/entered address & coordinate fields are preserved 100% across open/close transitions,
+  // and QuickLookupModule.tsx strictly gates the manual section on `showAdvancedFilters`
+  const snapshotPreserved =
+    stUserClosed.snapshot.latInput === sampleSnapshot.latInput &&
+    stUserClosed.snapshot.lngInput === sampleSnapshot.lngInput &&
+    stUserClosed.snapshot.currentAdminUnit === sampleSnapshot.currentAdminUnit &&
+    stUserClosed.snapshot.districtCity === sampleSnapshot.districtCity &&
+    stUserClosed.snapshot.wardCommune === sampleSnapshot.wardCommune &&
+    stUserClosed.snapshot.streetName === sampleSnapshot.streetName &&
+    stUserClosed.snapshot.landType === sampleSnapshot.landType;
+
+  const hasOldAutoOpenCondition = quickLookupSource.includes(
+    '(showAdvancedFilters || photo !== null || hasAnyActiveInput)'
+  );
+  const hasAutoSetAdvancedTrue =
+    quickLookupSource.includes('setShowAdvancedFilters(true)');
+
+  assert(
+    snapshotPreserved && !hasOldAutoOpenCondition && !hasAutoSetAdvancedTrue,
+    'B.6 Address and coordinate data are preserved 100%, and QuickLookupModule never auto-opens showAdvancedFilters'
   );
 
   console.log('\n==================================================================');

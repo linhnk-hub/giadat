@@ -9,13 +9,15 @@ import {
   Route,
   ShieldCheck,
 } from 'lucide-react';
-import { formatCurrencyVnd } from '../../utils/formatters';
+import type { EcovisRecord, StateLandPriceRecord } from '../../types/valuation';
+import { formatCurrencyVnd, normalizeVietnameseText } from '../../utils/formatters';
 import { formatDistanceVi } from '../../utils/geoLookup';
 import type { OsmRoadsAroundResult } from '../../utils/osmRoadGeometry';
 import {
   UNMATCHED_SEGMENT_MESSAGE,
   type CoordinateSegmentMatchResult,
   type MatchedSegmentCandidate,
+  type PriceTableSegmentSummary,
 } from '../../utils/roadSegmentMatcher';
 import {
   OsmInteractiveMap,
@@ -31,9 +33,170 @@ interface ParcelMapAndSegmentCardProps {
   districtCity: string;
   wardCommune: string;
   ocrStreetName?: string | null;
+  selectedLandType?: string;
   loadingOsm: boolean;
   osmResult: OsmRoadsAroundResult | null;
   segmentMatch: CoordinateSegmentMatchResult | null;
+  selectedSegmentKey?: string | null;
+  onSelectSegment?: (segment: PriceTableSegmentSummary) => void;
+}
+
+function filterRecordByLandType(recordLandType: string, selectedLandType?: string): boolean {
+  const filter = (selectedLandType || '').trim();
+  if (!filter) return true;
+  const normFilter = normalizeVietnameseText(filter);
+  if (normFilter === 'tat ca' || normFilter === 'tat ca loai dat') return true;
+  const normRec = normalizeVietnameseText(recordLandType);
+  if (!normRec) return false;
+  return normRec === normFilter || normRec.includes(normFilter) || normFilter.includes(normRec);
+}
+
+export interface ResolvedRoadSegmentSelectionState {
+  mode:
+    | 'auto_concluded_single'
+    | 'user_selected_verified'
+    | 'user_selected_suggested'
+    | 'awaiting_user_selection'
+    | 'insufficient_basis';
+  activeVerifiedCandidate: MatchedSegmentCandidate | null;
+  activeSuggestedSegment: PriceTableSegmentSummary | null;
+  activeSegment: PriceTableSegmentSummary | null;
+  suggestedSegments: PriceTableSegmentSummary[];
+  matchedStateRecords: StateLandPriceRecord[];
+  matchedEcovisRecords: EcovisRecord[];
+  matchedLandTypes: string[];
+}
+
+/**
+ * Pure state resolver for Gate 2.2.3 User-Driven Road Segment Selection:
+ * - Single unambiguous verified segment -> auto_concluded_single
+ * - Multiple candidates (verified or coordinate-based suggested segments) -> never auto-selects;
+ *   lists suggestions and resolves the exact segment once the user selects `selectedSegmentKey`.
+ * - Insufficient basis -> never auto-selects a wrong segment.
+ */
+export function resolveRoadSegmentSelectionState(params: {
+  segmentMatch: CoordinateSegmentMatchResult | null;
+  selectedSegmentKey: string | null;
+  selectedLandType?: string;
+}): ResolvedRoadSegmentSelectionState {
+  const { segmentMatch, selectedSegmentKey, selectedLandType = '' } = params;
+  if (!segmentMatch) {
+    return {
+      mode: 'insufficient_basis',
+      activeVerifiedCandidate: null,
+      activeSuggestedSegment: null,
+      activeSegment: null,
+      suggestedSegments: [],
+      matchedStateRecords: [],
+      matchedEcovisRecords: [],
+      matchedLandTypes: [],
+    };
+  }
+
+  // 1. Single unambiguous verified match -> auto-concluded
+  if (segmentMatch.concludedSegment) {
+    const c = segmentMatch.concludedSegment;
+    return {
+      mode: 'auto_concluded_single',
+      activeVerifiedCandidate: c,
+      activeSuggestedSegment: null,
+      activeSegment: c.segment,
+      suggestedSegments: [c.segment],
+      matchedStateRecords: c.matchedStateRecords,
+      matchedEcovisRecords: c.matchedEcovisRecords,
+      matchedLandTypes: c.matchedLandTypes,
+    };
+  }
+
+  // 2. Multiple verified candidates -> user selects from verifiedCandidates
+  if (segmentMatch.status === 'ambiguous_multiple_segments') {
+    const chosenCand = selectedSegmentKey
+      ? segmentMatch.verifiedCandidates.find(
+          (c) => c.segment.segmentKey === selectedSegmentKey
+        ) ?? null
+      : null;
+
+    if (chosenCand) {
+      return {
+        mode: 'user_selected_verified',
+        activeVerifiedCandidate: chosenCand,
+        activeSuggestedSegment: null,
+        activeSegment: chosenCand.segment,
+        suggestedSegments: segmentMatch.verifiedCandidates.map((c) => c.segment),
+        matchedStateRecords: chosenCand.matchedStateRecords,
+        matchedEcovisRecords: chosenCand.matchedEcovisRecords,
+        matchedLandTypes: chosenCand.matchedLandTypes,
+      };
+    }
+
+    return {
+      mode: 'awaiting_user_selection',
+      activeVerifiedCandidate: null,
+      activeSuggestedSegment: null,
+      activeSegment: null,
+      suggestedSegments: segmentMatch.verifiedCandidates.map((c) => c.segment),
+      matchedStateRecords: [],
+      matchedEcovisRecords: [],
+      matchedLandTypes: [],
+    };
+  }
+
+  // 3. Coordinate-based suggested segments from price table (`unverifiedStreetSegments`)
+  if (segmentMatch.unverifiedStreetSegments.length > 0) {
+    const chosenSeg = selectedSegmentKey
+      ? segmentMatch.unverifiedStreetSegments.find(
+          (s) => s.segmentKey === selectedSegmentKey
+        ) ?? null
+      : null;
+
+    if (chosenSeg) {
+      const matchedStateRecords = chosenSeg.stateRecords.filter((r) =>
+        filterRecordByLandType(r.landType, selectedLandType)
+      );
+      const matchedEcovisRecords = chosenSeg.ecovisRecords.filter((r) =>
+        filterRecordByLandType(r.landType, selectedLandType)
+      );
+      const matchedLandTypes = Array.from(
+        new Set([
+          ...matchedStateRecords.map((r) => r.landType.trim()).filter(Boolean),
+          ...matchedEcovisRecords.map((r) => r.landType.trim()).filter(Boolean),
+        ])
+      );
+      return {
+        mode: 'user_selected_suggested',
+        activeVerifiedCandidate: null,
+        activeSuggestedSegment: chosenSeg,
+        activeSegment: chosenSeg,
+        suggestedSegments: segmentMatch.unverifiedStreetSegments,
+        matchedStateRecords,
+        matchedEcovisRecords,
+        matchedLandTypes,
+      };
+    }
+
+    return {
+      mode: 'awaiting_user_selection',
+      activeVerifiedCandidate: null,
+      activeSuggestedSegment: null,
+      activeSegment: null,
+      suggestedSegments: segmentMatch.unverifiedStreetSegments,
+      matchedStateRecords: [],
+      matchedEcovisRecords: [],
+      matchedLandTypes: [],
+    };
+  }
+
+  // 4. Insufficient basis to determine or suggest any road segment
+  return {
+    mode: 'insufficient_basis',
+    activeVerifiedCandidate: null,
+    activeSuggestedSegment: null,
+    activeSegment: null,
+    suggestedSegments: [],
+    matchedStateRecords: [],
+    matchedEcovisRecords: [],
+    matchedLandTypes: [],
+  };
 }
 
 function getCoordSourceLabel(source: 'exif' | 'ocr' | 'manual'): string {
@@ -50,28 +213,34 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   districtCity,
   wardCommune,
   ocrStreetName,
+  selectedLandType = '',
   loadingOsm,
   osmResult,
   segmentMatch,
+  selectedSegmentKey,
+  onSelectSegment,
 }) => {
-  // When multiple verified segments match (ambiguous boundary), allow user to select one explicitly
-  const [userSelectedCandidateKey, setUserSelectedCandidateKey] = useState<string | null>(null);
+  const [internalSelectedKey, setInternalSelectedKey] = useState<string | null>(null);
+  const effectiveSelectedKey =
+    selectedSegmentKey !== undefined ? selectedSegmentKey : internalSelectedKey;
 
-  const activeDisplayCandidate: MatchedSegmentCandidate | null = useMemo(() => {
-    if (!segmentMatch) return null;
-    if (segmentMatch.concludedSegment) return segmentMatch.concludedSegment;
-    if (
-      segmentMatch.status === 'ambiguous_multiple_segments' &&
-      userSelectedCandidateKey
-    ) {
-      return (
-        segmentMatch.verifiedCandidates.find(
-          (c) => c.segment.segmentKey === userSelectedCandidateKey
-        ) ?? null
-      );
-    }
-    return null;
-  }, [segmentMatch, userSelectedCandidateKey]);
+  const handleChooseSegment = (segment: PriceTableSegmentSummary) => {
+    setInternalSelectedKey(segment.segmentKey);
+    onSelectSegment?.(segment);
+  };
+
+  const selectionState = useMemo(
+    () =>
+      resolveRoadSegmentSelectionState({
+        segmentMatch,
+        selectedSegmentKey: effectiveSelectedKey,
+        selectedLandType,
+      }),
+    [segmentMatch, effectiveSelectedKey, selectedLandType]
+  );
+
+  const activeDisplayCandidate = selectionState.activeVerifiedCandidate;
+  const activeSuggestedSegment = selectionState.activeSuggestedSegment;
 
   // Build map vector overlays: nearby roads, nearest road, matched segment & perpendicular projection line
   const mapPolylines = useMemo<OsmMapPolylineOverlay[]>(() => {
@@ -327,22 +496,30 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
           {segmentMatch && (
             <span
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
-                segmentMatch.isVerifiedConclusion
+                selectionState.mode === 'auto_concluded_single' ||
+                selectionState.mode === 'user_selected_verified' ||
+                selectionState.mode === 'user_selected_suggested'
                   ? 'bg-[#E8F5EE] text-[#0B5D3F]'
-                  : segmentMatch.status === 'ambiguous_multiple_segments'
+                  : selectionState.mode === 'awaiting_user_selection'
                   ? 'bg-[#FEF3C7] text-[#92400E]'
                   : 'bg-[#F3F4F6] text-[#4B5563]'
               }`}
             >
-              {segmentMatch.isVerifiedConclusion ? (
+              {selectionState.mode === 'auto_concluded_single' ? (
                 <>
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  Đã quản trị viên xác minh
+                  Đã xác định đoạn đường
                 </>
-              ) : segmentMatch.status === 'ambiguous_multiple_segments' ? (
+              ) : selectionState.mode === 'user_selected_verified' ||
+                selectionState.mode === 'user_selected_suggested' ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Đoạn đường đã chọn
+                </>
+              ) : selectionState.mode === 'awaiting_user_selection' ? (
                 <>
                   <AlertTriangle className="h-3.5 w-3.5" />
-                  Nhiều ứng viên — cần xác nhận
+                  Chọn đoạn đường gợi ý ({selectionState.suggestedSegments.length} đoạn)
                 </>
               ) : (
                 'Chưa đủ căn cứ kết luận tự động'
@@ -366,7 +543,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
                     <div className="space-y-1">
                       <div className="font-semibold">
-                        Có {segmentMatch.verifiedCandidates.length} đoạn đường ứng viên phù hợp — vui lòng chọn đúng đoạn thực tế của lô đất
+                        Hệ thống gợi ý {segmentMatch.verifiedCandidates.length} đoạn đường phù hợp — vui lòng chọn đoạn đường tương ứng với vị trí thực tế
                       </div>
                       <div>{segmentMatch.reasonDetail}</div>
                     </div>
@@ -375,14 +552,12 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   <div className="grid grid-cols-1 gap-2">
                     {segmentMatch.verifiedCandidates.map((cand) => {
                       const selected =
-                        userSelectedCandidateKey === cand.segment.segmentKey;
+                        effectiveSelectedKey === cand.segment.segmentKey;
                       return (
                         <button
                           key={cand.segment.segmentKey}
                           type="button"
-                          onClick={() =>
-                            setUserSelectedCandidateKey(cand.segment.segmentKey)
-                          }
+                          onClick={() => handleChooseSegment(cand.segment)}
                           className={`w-full text-left rounded-md border p-3 transition-colors cursor-pointer ${
                             selected
                               ? 'border-[#0B5D3F] bg-[#F2F8F5]'
@@ -418,51 +593,89 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                 />
               )}
 
-              {/* Case 3: Unmatched / unverified / outside segment / insufficient data */}
+              {/* Case 3: Coordinate-based suggested segments or insufficient basis */}
               {!activeDisplayCandidate &&
                 segmentMatch.status !== 'ambiguous_multiple_segments' && (
                   <div className="space-y-3">
-                    <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#05633B] flex items-start gap-2.5">
-                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
-                      <div className="space-y-1">
-                        <div className="font-bold text-[13px]">
-                          {UNMATCHED_SEGMENT_MESSAGE}
-                        </div>
-                        <div className="leading-relaxed">
-                          {segmentMatch.reasonDetail}
+                    {!activeSuggestedSegment && (
+                      <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#05633B] flex items-start gap-2.5">
+                        <Info className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
+                        <div className="space-y-1">
+                          <div className="font-bold text-[13px]">
+                            {segmentMatch.unverifiedStreetSegments.length > 0
+                              ? 'Chọn đoạn đường phù hợp từ danh sách gợi ý'
+                              : UNMATCHED_SEGMENT_MESSAGE}
+                          </div>
+                          <div className="leading-relaxed">
+                            {segmentMatch.reasonDetail}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    )}
 
-                    {/* Transparent reference list of unverified segments on the same street */}
+                    {/* User-selectable list of suggested road segments matching the current coordinate/street */}
                     {segmentMatch.unverifiedStreetSegments.length > 0 && (
                       <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3 space-y-2">
                         <div className="text-xs font-semibold text-[#374151]">
-                          Các đoạn đường hiện có trong bảng giá trên tuyến này (trạng thái: chưa xác minh tọa độ — chỉ tham khảo, KHÔNG tự động kết luận giá):
+                          Đoạn đường gợi ý theo vị trí ({segmentMatch.unverifiedStreetSegments.length} đoạn) — bấm chọn đoạn đường phù hợp để tra cứu:
                         </div>
-                        <div className="divide-y divide-[#E2E5E9] rounded border border-[#E2E5E9] bg-white">
-                          {segmentMatch.unverifiedStreetSegments.map((seg) => (
-                            <div
-                              key={seg.segmentKey}
-                              className="p-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-semibold text-[#1F2429]">
-                                  {seg.streetName} · {seg.roadSegment || '(Chưa có mô tả đoạn)'}
+                        <div className="grid grid-cols-1 gap-2">
+                          {segmentMatch.unverifiedStreetSegments.map((seg) => {
+                            const isSelected = effectiveSelectedKey === seg.segmentKey;
+                            return (
+                              <button
+                                key={seg.segmentKey}
+                                type="button"
+                                onClick={() => handleChooseSegment(seg)}
+                                className={`w-full text-left rounded-md border p-3 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'border-[#0B5D3F] bg-[#F2F8F5]'
+                                    : 'border-[#E2E5E9] bg-white hover:bg-[#F8F9FA]'
+                                }`}
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="font-semibold text-[#1F2429]">
+                                    {seg.streetName} · {seg.roadSegment || '(Toàn tuyến)'}
+                                  </div>
+                                  <div className="text-[11px] text-[#6B7280]">
+                                    Điểm đầu: {seg.startPoint || '—'} · Điểm cuối: {seg.endPoint || '—'} · Loại đất: {seg.landTypes.join(', ') || '—'}
+                                  </div>
+                                  <div className="text-[11px] text-[#4B5563]">
+                                    {seg.stateRecords.length} dòng Nhà nước · {seg.ecovisRecords.length} dòng ECOVIS
+                                  </div>
                                 </div>
-                                <div className="text-[11px] text-[#6B7280]">
-                                  Điểm đầu: {seg.startPoint || '—'} · Điểm cuối: {seg.endPoint || '—'} · Loại đất: {seg.landTypes.join(', ') || '—'}
-                                </div>
-                              </div>
-                              <span className="shrink-0 rounded bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-semibold text-[#92400E]">
-                                {seg.status === 'needs_data'
-                                  ? 'Cần bổ sung dữ liệu'
-                                  : 'Chờ Admin xác minh tọa độ'}
-                              </span>
-                            </div>
-                          ))}
+                                <span
+                                  className={`shrink-0 inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold ${
+                                    isSelected
+                                      ? 'bg-[#0B5D3F] text-white'
+                                      : 'border border-[#0B5D3F] bg-white text-[#0B5D3F]'
+                                  }`}
+                                >
+                                  {isSelected ? (
+                                    <>
+                                      <CheckCircle2 className="h-3.5 w-3.5" />
+                                      Đang chọn
+                                    </>
+                                  ) : (
+                                    'Chọn đoạn đường này'
+                                  )}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
+                    )}
+
+                    {/* Detailed price breakdown once user selects a suggested segment */}
+                    {activeSuggestedSegment && (
+                      <SuggestedSegmentDetails
+                        segment={activeSuggestedSegment}
+                        matchedStateRecords={selectionState.matchedStateRecords}
+                        matchedEcovisRecords={selectionState.matchedEcovisRecords}
+                        matchedLandTypes={selectionState.matchedLandTypes}
+                        showingAllLandTypes={segmentMatch.showingAllLandTypes}
+                      />
                     )}
                   </div>
                 )}
@@ -488,7 +701,7 @@ const VerifiedSegmentDetails: React.FC<{
         <div>
           <span className="font-semibold">
             {userConfirmedFromAmbiguous
-              ? 'Đoạn đường người dùng đã xác nhận từ danh sách ứng viên: '
+              ? 'Đoạn đường người dùng đã chọn: '
               : 'Đã xác định đoạn đường khớp tọa độ GPS: '}
           </span>
           <span>
@@ -531,27 +744,106 @@ const VerifiedSegmentDetails: React.FC<{
         </div>
       </div>
 
-      {showingAllLandTypes && candidate.matchedLandTypes.length > 0 && (
+      <SegmentPriceTables
+        matchedStateRecords={candidate.matchedStateRecords}
+        matchedEcovisRecords={candidate.matchedEcovisRecords}
+        matchedLandTypes={candidate.matchedLandTypes}
+        showingAllLandTypes={showingAllLandTypes}
+      />
+    </div>
+  );
+};
+
+const SuggestedSegmentDetails: React.FC<{
+  segment: PriceTableSegmentSummary;
+  matchedStateRecords: StateLandPriceRecord[];
+  matchedEcovisRecords: EcovisRecord[];
+  matchedLandTypes: string[];
+  showingAllLandTypes: boolean;
+}> = ({
+  segment,
+  matchedStateRecords,
+  matchedEcovisRecords,
+  matchedLandTypes,
+  showingAllLandTypes,
+}) => {
+  return (
+    <div className="space-y-3">
+      <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-3.5 py-2.5 text-xs text-[#174632] flex items-start gap-2">
+        <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
+        <div>
+          <span className="font-semibold">Đoạn đường người dùng đã chọn: </span>
+          <span>
+            {segment.streetName} ({segment.roadSegment || 'Toàn tuyến'})
+          </span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+          <div className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</div>
+          <div className="mt-0.5 font-semibold text-[#1F2429]">{segment.streetName}</div>
+          <div className="text-[11px] text-[#4B5563]">
+            {[segment.canonicalWard || segment.wardCommune, segment.canonicalDistrict || segment.districtCity]
+              .filter(Boolean)
+              .join(', ')}
+          </div>
+        </div>
+
+        <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+          <div className="text-[11px] text-[#6B7280]">Điểm đầu – Điểm cuối</div>
+          <div className="mt-0.5 font-medium text-[#1F2429]">
+            <span className="text-[#0B5D3F] font-semibold">A:</span> {segment.startPoint || '—'}
+          </div>
+          <div className="font-medium text-[#1F2429]">
+            <span className="text-[#B45309] font-semibold">B:</span> {segment.endPoint || '—'}
+          </div>
+        </div>
+      </div>
+
+      <SegmentPriceTables
+        matchedStateRecords={matchedStateRecords}
+        matchedEcovisRecords={matchedEcovisRecords}
+        matchedLandTypes={matchedLandTypes}
+        showingAllLandTypes={showingAllLandTypes}
+      />
+    </div>
+  );
+};
+
+const SegmentPriceTables: React.FC<{
+  matchedStateRecords: StateLandPriceRecord[];
+  matchedEcovisRecords: EcovisRecord[];
+  matchedLandTypes: string[];
+  showingAllLandTypes: boolean;
+}> = ({
+  matchedStateRecords,
+  matchedEcovisRecords,
+  matchedLandTypes,
+  showingAllLandTypes,
+}) => {
+  return (
+    <>
+      {showingAllLandTypes && matchedLandTypes.length > 0 && (
         <div className="text-[11px] text-[#4B5563] bg-[#F8F9FA] border border-[#E2E5E9] rounded px-3 py-1.5">
-          Đang chọn <strong>"Tất cả loại đất"</strong> — hiển thị đầy đủ các loại đất khớp trên đoạn đường này ({candidate.matchedLandTypes.join('; ')}), không tự động chọn một loại đất duy nhất.
+          Đang chọn <strong>"Tất cả loại đất"</strong> — hiển thị đầy đủ các loại đất khớp trên đoạn đường này ({matchedLandTypes.join('; ')}), không tự động chọn một loại đất duy nhất.
         </div>
       )}
 
-      {/* Matched State Price & ECOVIS rows for this verified segment */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* State Price rows on this segment */}
         <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
           <div className="px-3 py-2 bg-[#ECFDF5] border-b border-[#A7F3D0] text-xs font-semibold text-[#09a463] flex items-center justify-between">
-            <span>Bảng giá Nhà nước ({candidate.matchedStateRecords.length} dòng)</span>
+            <span>Bảng giá Nhà nước ({matchedStateRecords.length} dòng)</span>
             <span className="text-[10px] font-normal">Độc lập theo vị trí</span>
           </div>
-          {candidate.matchedStateRecords.length === 0 ? (
+          {matchedStateRecords.length === 0 ? (
             <div className="p-3 text-xs text-[#6B7280]">
               Không có dòng giá Nhà nước khớp bộ lọc loại đất trên đoạn này.
             </div>
           ) : (
             <div className="divide-y divide-[#E2E5E9]">
-              {candidate.matchedStateRecords.map((r) => (
+              {matchedStateRecords.map((r) => (
                 <div key={r.id} className="p-2.5 flex items-start justify-between gap-2 text-xs">
                   <div className="min-w-0">
                     <div className="font-semibold text-[#1F2429]">
@@ -573,16 +865,16 @@ const VerifiedSegmentDetails: React.FC<{
         {/* ECOVIS rows on this segment */}
         <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
           <div className="px-3 py-2 bg-[#F2F8F5] border-b border-[#D4E4DC] text-xs font-semibold text-[#0B5D3F] flex items-center justify-between">
-            <span>Khảo sát ECOVIS ({candidate.matchedEcovisRecords.length} dòng)</span>
+            <span>Khảo sát ECOVIS ({matchedEcovisRecords.length} dòng)</span>
             <span className="text-[10px] font-normal">Độc lập theo vị trí</span>
           </div>
-          {candidate.matchedEcovisRecords.length === 0 ? (
+          {matchedEcovisRecords.length === 0 ? (
             <div className="p-3 text-xs text-[#6B7280]">
               Không có dòng khảo sát ECOVIS khớp bộ lọc loại đất trên đoạn này.
             </div>
           ) : (
             <div className="divide-y divide-[#E2E5E9]">
-              {candidate.matchedEcovisRecords.map((r) => (
+              {matchedEcovisRecords.map((r) => (
                 <div key={r.id} className="p-2.5 flex items-start justify-between gap-2 text-xs">
                   <div className="min-w-0">
                     <div className="font-semibold text-[#1F2429]">
@@ -601,6 +893,6 @@ const VerifiedSegmentDetails: React.FC<{
           )}
         </div>
       </div>
-    </div>
+    </>
   );
 };

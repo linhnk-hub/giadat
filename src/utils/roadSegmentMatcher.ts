@@ -239,7 +239,7 @@ export function parseRoadSegmentEndpoints(record: {
       rawRoadSegment: rawSeg,
       hasClearEndpoints: false,
       needsDataReason:
-        'Mô tả đoạn đường chung chung ("Toàn tuyến" / "Khu vực"), cần Admin xác định phạm vi thực tế.',
+        'Mô tả đoạn đường chung chung ("Toàn tuyến" / "Khu vực"), chưa có mốc điểm đầu – điểm cuối cụ thể.',
     };
   }
 
@@ -298,7 +298,7 @@ export function parseRoadSegmentEndpoints(record: {
     rawRoadSegment: rawSeg,
     hasClearEndpoints: false,
     needsDataReason:
-      'Không tách được rõ ràng Điểm đầu và Điểm cuối từ mô tả đoạn đường; cần Admin bổ sung thủ công.',
+      'Mô tả đoạn đường chưa tách biệt rõ Điểm đầu và Điểm cuối.',
   };
 }
 
@@ -620,26 +620,92 @@ export function matchCoordinateToPriceSegments(params: {
     (s) => s.status === 'verified' && s.verifiedAnchor !== null
   );
 
+  const hasMatchingLandTypeRecords = (seg: PriceTableSegmentSummary): boolean => {
+    if (!selectedLandType.trim()) return true;
+    return (
+      seg.stateRecords.some((r) => matchesSelectedLandType(r.landType, selectedLandType)) ||
+      seg.ecovisRecords.some((r) => matchesSelectedLandType(r.landType, selectedLandType))
+    );
+  };
+
   // Find reference street name from OSM geometry first, then form selection (never as final conclusion)
-  const referenceStreetForHints =
+  const primaryStreetHint =
     nearestNamedOsmRoadName(nearestNamedRoad, nearestRoad) || selectedStreetName.trim();
 
-  const unverifiedStreetSegments = referenceStreetForHints
-    ? allSegments.filter(
+  // Gather candidate street names around the coordinate (primary street first, then nearby named OSM roads <= 250m)
+  const candidateStreetHints: string[] = [];
+  if (primaryStreetHint) {
+    candidateStreetHints.push(primaryStreetHint);
+  }
+  if (selectedStreetName.trim() && !candidateStreetHints.includes(selectedStreetName.trim())) {
+    candidateStreetHints.push(selectedStreetName.trim());
+  }
+  if (osmWays.length > 0) {
+    const nearbyNamedWays: Array<{ name: string; dist: number }> = [];
+    for (const way of osmWays) {
+      const roadName = (way.name || '').trim();
+      if (!roadName || way.geometry.length < 2) continue;
+      const proj = projectPointOntoPolyline(queryPt, way.geometry);
+      if (!proj || proj.perpendicularDistanceMeters > 250) continue;
+      nearbyNamedWays.push({ name: roadName, dist: proj.perpendicularDistanceMeters });
+    }
+    nearbyNamedWays.sort((a, b) => a.dist - b.dist);
+    for (const item of nearbyNamedWays) {
+      if (!candidateStreetHints.some((h) => doesOsmWayMatchStreetName(h, item.name))) {
+        candidateStreetHints.push(item.name);
+      }
+    }
+  }
+
+  let referenceStreetForHints = primaryStreetHint;
+  let unverifiedStreetSegments: PriceTableSegmentSummary[] = [];
+
+  for (const hintStreet of candidateStreetHints) {
+    const matchedForHint = allSegments.filter(
+      (s) =>
+        s.status !== 'verified' &&
+        s.streetName !== '-' &&
+        doesOsmWayMatchStreetName(s.streetName, hintStreet) &&
+        matchesAdminAreaFilter(
+          s,
+          selectedDistrict,
+          selectedWard,
+          selectedLegacyWardCandidates
+        ) &&
+        hasMatchingLandTypeRecords(s)
+    );
+    if (matchedForHint.length > 0) {
+      referenceStreetForHints = hintStreet;
+      unverifiedStreetSegments = matchedForHint;
+      break;
+    }
+  }
+
+  // Fallback: if no specific street matched yet, but ward/district context is available from coordinates/reverse-geocode,
+  // suggest segments in that ward/district so the user can choose the appropriate segment directly.
+  if (
+    unverifiedStreetSegments.length === 0 &&
+    (selectedWard.trim() ||
+      selectedLegacyWardCandidates.length > 0 ||
+      selectedDistrict.trim())
+  ) {
+    unverifiedStreetSegments = allSegments
+      .filter(
         (s) =>
           s.status !== 'verified' &&
           s.streetName !== '-' &&
-          doesOsmWayMatchStreetName(s.streetName, referenceStreetForHints) &&
           matchesAdminAreaFilter(
             s,
             selectedDistrict,
             selectedWard,
             selectedLegacyWardCandidates
-          )
+          ) &&
+          hasMatchingLandTypeRecords(s)
       )
-    : [];
+      .slice(0, 15);
+  }
 
-  // Step 3: Evaluate every Admin-verified segment geometrically
+  // Step 3: Evaluate every verified segment geometrically
   const candidates: MatchedSegmentCandidate[] = [];
 
   for (const segment of verifiedSegments) {
@@ -742,8 +808,8 @@ export function matchCoordinateToPriceSegments(params: {
       matchedPositions,
       matchReason:
         geometrySource === 'osm_polyline'
-          ? `Chiếu lên hình học OSM đoạn đã xác minh (cách tim đoạn ${proj.perpendicularDistanceMeters.toFixed(1)} m, cách điểm đầu ${Math.round(proj.distanceAlongPolylineMeters)} m / ${Math.round(segmentLengthMeters)} m).`
-          : `Chiếu lên đoạn tuyến đã Admin xác minh (cách trục đoạn ${proj.perpendicularDistanceMeters.toFixed(1)} m, cách điểm đầu ${Math.round(proj.distanceAlongPolylineMeters)} m / ${Math.round(segmentLengthMeters)} m).`,
+          ? `Chiếu lên hình học OSM của đoạn đường (cách tim đoạn ${proj.perpendicularDistanceMeters.toFixed(1)} m, cách điểm đầu ${Math.round(proj.distanceAlongPolylineMeters)} m / ${Math.round(segmentLengthMeters)} m).`
+          : `Chiếu lên trục đoạn đường (cách trục đoạn ${proj.perpendicularDistanceMeters.toFixed(1)} m, cách điểm đầu ${Math.round(proj.distanceAlongPolylineMeters)} m / ${Math.round(segmentLengthMeters)} m).`,
     });
   }
 
@@ -763,13 +829,13 @@ export function matchCoordinateToPriceSegments(params: {
     ) {
       return {
         status: 'ambiguous_multiple_segments',
-        conclusionLabel: 'Có nhiều đoạn đường ứng viên — cần người dùng xác nhận',
-        reasonDetail: `Tọa độ nằm gần ranh giới giữa ${candidates.length} đoạn đường đã xác minh (${candidates
+        conclusionLabel: 'Có nhiều đoạn đường phù hợp — vui lòng chọn đoạn đường',
+        reasonDetail: `Tọa độ nằm gần ranh giới giữa ${candidates.length} đoạn đường phù hợp (${candidates
           .map(
             (c) =>
               `${c.segment.streetName} [${c.segment.roadSegment}] cách ${c.perpendicularDistanceMeters.toFixed(1)} m`
           )
-          .join('; ')}). Hệ thống không tự động chọn giá cao hơn hoặc thấp hơn.`,
+          .join('; ')}). Vui lòng chọn đoạn đường tương ứng với vị trí thực tế.`,
         nearestOsmRoad: nearestRoad,
         nearestNamedOsmRoad: nearestNamedRoad,
         roadProximityClass,
@@ -785,7 +851,7 @@ export function matchCoordinateToPriceSegments(params: {
     // One verified segment clearly dominates by > 35m and second is > 30m away
     return {
       status: 'matched_verified',
-      conclusionLabel: `Khớp đoạn đường đã xác minh: ${best.segment.streetName} (${best.segment.roadSegment})`,
+      conclusionLabel: `Đã xác định đoạn đường phù hợp: ${best.segment.streetName} (${best.segment.roadSegment})`,
       reasonDetail: best.matchReason,
       nearestOsmRoad: nearestRoad,
       nearestNamedOsmRoad: nearestNamedRoad,
@@ -804,7 +870,7 @@ export function matchCoordinateToPriceSegments(params: {
     const only = candidates[0];
     return {
       status: 'matched_verified',
-      conclusionLabel: `Khớp đoạn đường đã xác minh: ${only.segment.streetName} (${only.segment.roadSegment})`,
+      conclusionLabel: `Đã xác định đoạn đường phù hợp: ${only.segment.streetName} (${only.segment.roadSegment})`,
       reasonDetail: only.matchReason,
       nearestOsmRoad: nearestRoad,
       nearestNamedOsmRoad: nearestNamedRoad,
@@ -818,15 +884,15 @@ export function matchCoordinateToPriceSegments(params: {
     };
   }
 
-  // Case C: No verified segment matched. Distinguish WHY honestly.
-  if (unverifiedStreetSegments.length > 0 && roadProximityClass !== 'outside_road') {
+  // Case C: No single segment auto-concluded -> offer suggested road segments for user selection without Admin waiting text
+  if (unverifiedStreetSegments.length > 0) {
     const hasNeedsDataOnly = unverifiedStreetSegments.every((s) => s.status === 'needs_data');
     return {
       status: hasNeedsDataOnly ? 'insufficient_data' : 'unverified_only',
       conclusionLabel: UNMATCHED_SEGMENT_MESSAGE,
-      reasonDetail: hasNeedsDataOnly
-        ? `Các dòng bảng giá của tuyến "${referenceStreetForHints}" hiện thiếu mô tả điểm đầu – điểm cuối rõ ràng (thuộc danh sách "Cần bổ sung dữ liệu"), nên hệ thống không tự kết luận đoạn đường và mức giá.`
-        : `Tuyến "${referenceStreetForHints}" có ${unverifiedStreetSegments.length} đoạn trong bảng giá nhưng chưa được Quản trị viên xác minh tọa độ điểm đầu – điểm cuối trên bản đồ. Hệ thống không tự động kết luận giá chỉ dựa trên tên đường.`,
+      reasonDetail: referenceStreetForHints
+        ? `Hệ thống tìm thấy ${unverifiedStreetSegments.length} đoạn đường gợi ý trên tuyến "${referenceStreetForHints}" phù hợp với vị trí hiện tại. Vui lòng chọn đoạn đường phù hợp bên dưới để xem chi tiết bảng giá.`
+        : `Hệ thống tìm thấy ${unverifiedStreetSegments.length} đoạn đường gợi ý trong khu vực. Vui lòng chọn đoạn đường phù hợp bên dưới để tiếp tục tra cứu.`,
       nearestOsmRoad: nearestRoad,
       nearestNamedOsmRoad: nearestNamedRoad,
       roadProximityClass,
@@ -845,8 +911,8 @@ export function matchCoordinateToPriceSegments(params: {
       conclusionLabel: UNMATCHED_SEGMENT_MESSAGE,
       reasonDetail:
         roadProximityClass === 'outside_road'
-          ? `Tọa độ (${latitude.toFixed(6)}, ${longitude.toFixed(6)}) nằm ngoài phạm vi các tuyến/đoạn đường đã xác minh trong bảng giá (không nằm trong hành lang ${maxPerpendicularDistanceMeters} m của đoạn đã xác minh).`
-          : `Tọa độ (${latitude.toFixed(6)}, ${longitude.toFixed(6)}) nằm ngoài khoảng điểm đầu – điểm cuối của các đoạn đường đã xác minh trên địa bàn này.`,
+          ? `Tọa độ (${latitude.toFixed(6)}, ${longitude.toFixed(6)}) nằm ngoài hành lang (${maxPerpendicularDistanceMeters} m) của các đoạn đường có mốc tọa độ trong bảng giá.`
+          : `Tọa độ (${latitude.toFixed(6)}, ${longitude.toFixed(6)}) nằm ngoài khoảng điểm đầu – điểm cuối của các đoạn đường có mốc tọa độ trên địa bàn này.`,
       nearestOsmRoad: nearestRoad,
       nearestNamedOsmRoad: nearestNamedRoad,
       roadProximityClass,
@@ -863,7 +929,7 @@ export function matchCoordinateToPriceSegments(params: {
     status: 'insufficient_data',
     conclusionLabel: UNMATCHED_SEGMENT_MESSAGE,
     reasonDetail:
-      'Chưa có đoạn đường nào trong bảng giá được Quản trị viên xác minh tọa độ điểm đầu – điểm cuối cho khu vực này. Hệ thống chỉ đối chiếu tự động khi đoạn đường đã có tọa độ xác minh.',
+      'Chưa đủ căn cứ tự động xác định đoạn đường tại tọa độ này. Bạn có thể chọn đoạn đường gợi ý hoặc mở mục "Nhập thủ công" để chọn tuyến đường / địa bàn cần tra cứu.',
     nearestOsmRoad: nearestRoad,
     nearestNamedOsmRoad: nearestNamedRoad,
     roadProximityClass,
