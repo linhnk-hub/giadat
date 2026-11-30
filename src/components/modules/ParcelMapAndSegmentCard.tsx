@@ -7,11 +7,13 @@ import {
   ChevronUp,
   Compass,
   ExternalLink,
+  Globe,
   Info,
   Landmark,
   Loader2,
   MapPin,
   Route,
+  Search,
   ShieldCheck,
   Store,
 } from 'lucide-react';
@@ -28,6 +30,12 @@ import type {
   MarketSurveyComparableItem,
   MarketSurveySearchResult,
 } from '../../utils/marketSurveySearch';
+import {
+  buildLocationMarketWebSearchPlan,
+  type LocationMarketWebSearchPlan,
+  type MarketWebQueryCategory,
+  type MarketWebSearchQueryItem,
+} from '../../utils/marketWebSearch';
 import type { OsmRoadsAroundResult } from '../../utils/osmRoadGeometry';
 import {
   UNMATCHED_SEGMENT_MESSAGE,
@@ -517,6 +525,36 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
     [fallbackStateRecords, fallbackEcovisRecords]
   );
 
+  const marketWebSearchPlan = useMemo<LocationMarketWebSearchPlan>(() => {
+    const activeSeg = activeDisplayCandidate?.segment ?? activeSuggestedSegment ?? null;
+    return buildLocationMarketWebSearchPlan({
+      latitude,
+      longitude,
+      streetName: activeSeg?.streetName || streetName,
+      nearestOsmRoadName: nearestRoad?.roadName || null,
+      ocrStreetName: ocrStreetName || null,
+      roadSegment: activeSeg?.roadSegment || null,
+      currentUnitName: currentUnitName || null,
+      wardCommune: activeSeg?.canonicalWard || activeSeg?.wardCommune || wardCommune,
+      districtCity: activeSeg?.canonicalDistrict || activeSeg?.districtCity || districtCity,
+      landType: selectedLandType || activeSeg?.landTypes?.[0] || null,
+      selectedLandPosition: effectiveSelectedPosition,
+    });
+  }, [
+    activeDisplayCandidate,
+    activeSuggestedSegment,
+    latitude,
+    longitude,
+    streetName,
+    nearestRoad,
+    ocrStreetName,
+    currentUnitName,
+    wardCommune,
+    districtCity,
+    selectedLandType,
+    effectiveSelectedPosition,
+  ]);
+
   return (
     <div className="space-y-4">
       {/* SECTION A: VỊ TRÍ LÔ ĐẤT TRÊN BẢN ĐỒ */}
@@ -744,6 +782,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   selectedLandPosition={effectiveSelectedPosition}
                   onSelectLandPosition={handleChooseLandPosition}
                   marketSearchResult={marketSearchResult}
+                  marketWebSearchPlan={marketWebSearchPlan}
                 />
               )}
 
@@ -842,6 +881,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                         selectedLandPosition={effectiveSelectedPosition}
                         onSelectLandPosition={handleChooseLandPosition}
                         marketSearchResult={marketSearchResult}
+                        marketWebSearchPlan={marketWebSearchPlan}
                       />
                     ) : (
                       /* Unified 3-group result layout even before a specific segment is clicked or during manual lookup */
@@ -853,6 +893,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                         selectedLandPosition={effectiveSelectedPosition}
                         onSelectLandPosition={handleChooseLandPosition}
                         marketSearchResult={marketSearchResult}
+                        marketWebSearchPlan={marketWebSearchPlan}
                       />
                     )}
                   </div>
@@ -869,6 +910,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                     selectedLandPosition={effectiveSelectedPosition}
                     onSelectLandPosition={handleChooseLandPosition}
                     marketSearchResult={marketSearchResult}
+                    marketWebSearchPlan={marketWebSearchPlan}
                   />
                 )}
             </>
@@ -886,6 +928,7 @@ const VerifiedSegmentDetails: React.FC<{
   selectedLandPosition: LandPositionOption | null;
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
+  marketWebSearchPlan: LocationMarketWebSearchPlan;
 }> = ({
   candidate,
   showingAllLandTypes,
@@ -893,6 +936,7 @@ const VerifiedSegmentDetails: React.FC<{
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
+  marketWebSearchPlan,
 }) => {
   const { segment } = candidate;
 
@@ -954,6 +998,7 @@ const VerifiedSegmentDetails: React.FC<{
         selectedLandPosition={selectedLandPosition}
         onSelectLandPosition={onSelectLandPosition}
         marketSearchResult={marketSearchResult}
+        marketWebSearchPlan={marketWebSearchPlan}
       />
     </div>
   );
@@ -968,6 +1013,7 @@ const SuggestedSegmentDetails: React.FC<{
   selectedLandPosition: LandPositionOption | null;
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
+  marketWebSearchPlan: LocationMarketWebSearchPlan;
 }> = ({
   segment,
   matchedStateRecords,
@@ -977,6 +1023,7 @@ const SuggestedSegmentDetails: React.FC<{
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
+  marketWebSearchPlan,
 }) => {
   return (
     <div className="space-y-3.5">
@@ -1021,6 +1068,7 @@ const SuggestedSegmentDetails: React.FC<{
         selectedLandPosition={selectedLandPosition}
         onSelectLandPosition={onSelectLandPosition}
         marketSearchResult={marketSearchResult}
+        marketWebSearchPlan={marketWebSearchPlan}
       />
     </div>
   );
@@ -1034,6 +1082,7 @@ const SegmentPriceTables: React.FC<{
   selectedLandPosition: LandPositionOption | null;
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
+  marketWebSearchPlan: LocationMarketWebSearchPlan;
 }> = ({
   matchedStateRecords,
   matchedEcovisRecords,
@@ -1042,8 +1091,34 @@ const SegmentPriceTables: React.FC<{
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
+  marketWebSearchPlan,
 }) => {
   const [showPositionExplanation, setShowPositionExplanation] = useState(false);
+  const [webSearchCategory, setWebSearchCategory] = useState<MarketWebQueryCategory>('street');
+
+  const activeWebSearchTab: MarketWebQueryCategory = useMemo(() => {
+    if (webSearchCategory === 'street' && marketWebSearchPlan.byStreet.length === 0) {
+      if (marketWebSearchPlan.byWardDistrict.length > 0) return 'ward_district';
+      return 'area';
+    }
+    if (webSearchCategory === 'ward_district' && marketWebSearchPlan.byWardDistrict.length === 0) {
+      return 'area';
+    }
+    return webSearchCategory;
+  }, [webSearchCategory, marketWebSearchPlan]);
+
+  const activeWebSearchQueries: MarketWebSearchQueryItem[] = useMemo(() => {
+    switch (activeWebSearchTab) {
+      case 'street':
+        return marketWebSearchPlan.byStreet;
+      case 'ward_district':
+        return marketWebSearchPlan.byWardDistrict;
+      case 'area':
+        return marketWebSearchPlan.byArea;
+      case 'source':
+        return marketWebSearchPlan.bySource;
+    }
+  }, [activeWebSearchTab, marketWebSearchPlan]);
 
   const filteredStateRecords = useMemo(
     () => filterRecordsByLandPosition(matchedStateRecords, selectedLandPosition),
@@ -1269,21 +1344,28 @@ const SegmentPriceTables: React.FC<{
             <Store className="h-3.5 w-3.5 shrink-0" />
             <span>GIÁ THỊ TRƯỜNG (THAM KHẢO)</span>
           </span>
-          {marketSearchResult?.disclaimer && (
-            <span className="text-[10px] font-normal text-[#6B7280]">
-              {marketSearchResult.disclaimer}
-            </span>
-          )}
+          <span className="text-[10px] font-normal text-[#6B7280]">
+            {marketSearchResult?.disclaimer ||
+              'Đây là giá rao bán tham khảo, không phải giá giao dịch thành công.'}
+          </span>
         </div>
 
-        <div className="p-3.5 space-y-3">
+        <div className="p-3.5 space-y-3.5">
+          {/* A. Dữ liệu tin rao thực tế đã lưu trong hệ thống & thống kê đồng nhất */}
           {marketSearchResult &&
           marketSearchResult.hasMatches &&
           marketSearchResult.summary ? (
-            <>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="space-y-2.5">
+              {marketSearchResult.summary.lowSampleWarning && (
+                <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2 text-[11px] text-[#784A0A] flex items-start gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                  <span>{marketSearchResult.summary.lowSampleWarning}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
                 <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                  <div className="text-[11px] text-[#6B7280]">Khoảng đơn giá rao bán</div>
+                  <div className="text-[11px] text-[#6B7280]">Khoảng đơn giá rao bán (Min – Max)</div>
                   <div className="mt-0.5 font-mono font-bold text-sm text-[#1F2429]">
                     {marketSearchResult.summary.minUnitPrice !== null &&
                     marketSearchResult.summary.maxUnitPrice !== null
@@ -1300,7 +1382,7 @@ const SegmentPriceTables: React.FC<{
 
                 <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
                   <div className="text-[11px] text-[#6B7280]">
-                    Trung vị đơn giá ({marketSearchResult.summary.unitPriceSampleCount} mẫu đủ dữ liệu)
+                    Đơn giá trung vị/m² ({marketSearchResult.summary.unitPriceSampleCount} mẫu)
                   </div>
                   <div className="mt-0.5 font-mono font-bold text-sm text-[#0B5D3F]">
                     {marketSearchResult.summary.medianUnitPrice !== null
@@ -1310,9 +1392,29 @@ const SegmentPriceTables: React.FC<{
                 </div>
 
                 <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                  <div className="text-[11px] text-[#6B7280]">Số lượng mẫu &amp; phạm vi so sánh</div>
+                  <div className="text-[11px] text-[#6B7280]">Khoảng giá phổ biến (P25–P75)</div>
+                  <div className="mt-0.5 font-mono font-semibold text-[#1F2429]">
+                    {marketSearchResult.summary.commonPriceRangeMin !== null &&
+                    marketSearchResult.summary.commonPriceRangeMax !== null
+                      ? `${formatPriceRange(
+                          marketSearchResult.summary.commonPriceRangeMin,
+                          marketSearchResult.summary.commonPriceRangeMax
+                        )} /m²`
+                      : 'Cần tối thiểu 4 mẫu hợp lệ'}
+                  </div>
+                </div>
+
+                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                  <div className="text-[11px] text-[#6B7280]">Số tin &amp; phạm vi thống kê</div>
                   <div className="mt-0.5 font-semibold text-[#1F2429]">
-                    {marketSearchResult.summary.sampleCount} tin rao hợp lệ
+                    {marketSearchResult.summary.sampleCount} tin cùng nhóm
+                    {marketSearchResult.summary.totalMatchedCount >
+                      marketSearchResult.summary.sampleCount && (
+                      <span className="font-normal text-[#6B7280]">
+                        {' '}
+                        / {marketSearchResult.summary.totalMatchedCount} tin khớp
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-[#4B5563]">
                     {marketSearchResult.summary.comparisonScopeLabel}
@@ -1320,18 +1422,140 @@ const SegmentPriceTables: React.FC<{
                 </div>
               </div>
 
+              {marketSearchResult.summary.excludedIncompatibleLandTypeCount > 0 && (
+                <div className="text-[11px] text-[#4B5563] flex items-center gap-1.5">
+                  <Info className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
+                  <span>
+                    Đã tách riêng {marketSearchResult.summary.excludedIncompatibleLandTypeCount} tin
+                    khác loại đất khỏi tập thống kê để tránh sai lệch đơn giá.
+                  </span>
+                </div>
+              )}
+
               <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
                 {marketSearchResult.items.slice(0, 15).map((item) => (
                   <MarketComparableRow key={item.record.id} item={item} />
                 ))}
               </div>
-            </>
+            </div>
           ) : (
             <div className="text-xs font-medium text-[#4B5563]">
               {EMPTY_MARKET_REFERENCE_TEXT}
             </div>
           )}
 
+          {/* B. Tìm kiếm giá thị trường trên web theo vị trí đang tra cứu */}
+          {marketWebSearchPlan.location.hasLocation && (
+            <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1F2429]">
+                  <Globe className="h-3.5 w-3.5 text-[#09a463] shrink-0" />
+                  <span>Tìm kiếm giá thị trường trên web</span>
+                </div>
+                <span className="text-[11px] text-[#4B5563]">
+                  Vị trí: <strong className="text-[#1F2429]">{marketWebSearchPlan.location.primaryLocationLabel}</strong>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Nhóm truy vấn tìm kiếm giá thị trường">
+                {marketWebSearchPlan.byStreet.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeWebSearchTab === 'street'}
+                    onClick={() => setWebSearchCategory('street')}
+                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      activeWebSearchTab === 'street'
+                        ? 'border-[#09a463] bg-[#09a463] text-white'
+                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                    }`}
+                  >
+                    Tìm theo tên đường ({marketWebSearchPlan.byStreet.length})
+                  </button>
+                )}
+                {marketWebSearchPlan.byWardDistrict.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeWebSearchTab === 'ward_district'}
+                    onClick={() => setWebSearchCategory('ward_district')}
+                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      activeWebSearchTab === 'ward_district'
+                        ? 'border-[#09a463] bg-[#09a463] text-white'
+                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                    }`}
+                  >
+                    Tìm theo xã/huyện ({marketWebSearchPlan.byWardDistrict.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeWebSearchTab === 'area'}
+                  onClick={() => setWebSearchCategory('area')}
+                  className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    activeWebSearchTab === 'area'
+                      ? 'border-[#09a463] bg-[#09a463] text-white'
+                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                  }`}
+                >
+                  Tìm theo khu vực ({marketWebSearchPlan.byArea.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeWebSearchTab === 'source'}
+                  onClick={() => setWebSearchCategory('source')}
+                  className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    activeWebSearchTab === 'source'
+                      ? 'border-[#09a463] bg-[#09a463] text-white'
+                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                  }`}
+                >
+                  Tìm theo từng nguồn ({marketWebSearchPlan.bySource.length})
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {activeWebSearchQueries.map((item) => {
+                  const safeSearchUrl = sanitizeExternalUrl(item.searchUrl);
+                  if (!safeSearchUrl) return null;
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded border border-[#E2E5E9] bg-white px-2.5 py-2 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#1F2429] truncate flex items-center gap-1">
+                          <Search className="h-3 w-3 text-[#6B7280] shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </div>
+                        <div className="text-[10px] text-[#6B7280] truncate" title={item.query}>
+                          {item.query}
+                        </div>
+                      </div>
+                      <a
+                        href={safeSearchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-1 text-[11px] font-medium text-[#05633B] hover:bg-[#D1FAE5] transition-colors whitespace-nowrap"
+                      >
+                        Mở kết quả tìm kiếm
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="text-[10px] text-[#6B7280] flex items-start gap-1.5 leading-relaxed">
+                <Info className="h-3 w-3 shrink-0 mt-0.5 text-[#6B7280]" />
+                <span>{marketWebSearchPlan.transparencyNotice}</span>
+              </div>
+            </div>
+          )}
+
+          {/* C. Trạng thái các nguồn Admin đã cấu hình (hiển thị minh bạch, không báo đã lấy dữ liệu nếu bị chặn) */}
           {marketSearchResult &&
             marketSearchResult.configuredSourceStatuses.length > 0 && (
               <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5 space-y-1.5 text-[11px]">
@@ -1398,6 +1622,11 @@ const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ i
           >
             {item.matchTierLabel}
           </span>
+          {item.propertyType && item.propertyType !== 'Chưa phân loại' && (
+            <span className="inline-flex items-center rounded border border-[#E5E7EB] bg-[#F8F9FA] px-1.5 py-0.5 text-[10px] font-medium text-[#4B5563]">
+              {item.propertyType}
+            </span>
+          )}
           {safeUrl && (
             <a
               href={safeUrl}
@@ -1428,7 +1657,7 @@ const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ i
         <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
           {item.postedDate && <span>Ngày đăng tin: {item.postedDate}</span>}
           {item.discoveredDate && (
-            <span>Cập nhật hệ thống: {formatDateTimeVi(item.discoveredDate)}</span>
+            <span>Thời gian thu thập: {formatDateTimeVi(item.discoveredDate)}</span>
           )}
           {item.matchedSameSegment ? (
             <span className="text-[#0B5D3F]">Khớp đoạn đường</span>

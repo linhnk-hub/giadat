@@ -44,9 +44,15 @@ import {
   doesListingMatchSingleConfiguredUrl,
   EMPTY_MARKET_SURVEY_MESSAGE,
   findMatchingConfiguredSourceUrl,
+  normalizeMarketLandCategory,
   parseStructuredVietnamesePriceAndArea,
   searchMarketSurveyListings,
 } from '../src/utils/marketSurveySearch';
+import {
+  buildLocationMarketWebSearchPlan,
+  PRIORITY_MARKET_WEB_SOURCES,
+  resolveMarketWebSearchLocation,
+} from '../src/utils/marketWebSearch';
 import {
   selectWorkbookSheetForDataset,
   validateAndPreviewImport,
@@ -2189,6 +2195,279 @@ async function runGate22Verification(): Promise<void> {
       computeAnchorHash(leDuanSeg1Key) === '68121dec' &&
       computeAnchorHash(leDuanSeg2Key) === '94f51c32',
     `2.2.6-G3.1 Bảo toàn tuyệt đối 214 bản ghi Nhà nước + 209 bản ghi ECOVIS = 423 bản ghi, 97 nhóm đoạn đường và 2 đoạn đường Lê Duẩn tách biệt (workbook: ${leDuanHashes.join(', ')}; canonical keys: 68121dec, 94f51c32)`
+  );
+
+  // =========================================================================
+  // 23. GATE 2.2.7 — LOCATION-BASED MARKET SEARCH & MARKET PRICE ANALYSIS
+  // =========================================================================
+  console.log('\n--- 23. GATE 2.2.7: Location-Based Market Search & Market Price Analysis ---');
+
+  // 2.2.7-1: Dynamic query generation from active parcel location & 7 priority sources in exact order
+  const leDuanSearchPlan = buildLocationMarketWebSearchPlan({
+    streetName: 'Đường Lê Duẩn',
+    wardCommune: 'Thị trấn Tô Hạp',
+    districtCity: 'Huyện Khánh Sơn',
+    landType: 'Đất ở tại đô thị (ODT)',
+    selectedLandPosition: 'Vị trí 1',
+  });
+  const expectedDomains = [
+    'nhatot.com',
+    'alonhadat.com.vn',
+    'mogi.vn',
+    'meeyland.com',
+    'homedy.com',
+    'batdongsan.com.vn',
+    'guland.vn',
+  ];
+  const actualPriorityDomains = PRIORITY_MARKET_WEB_SOURCES.map((s) => s.domain);
+  const actualSourceQueryDomains = leDuanSearchPlan.bySource.map((q) => q.sourceDomain);
+  const allLeDuanQueryTexts = leDuanSearchPlan.allQueries.map((q) => q.query).join(' | ');
+
+  assert(
+    leDuanSearchPlan.location.hasLocation === true &&
+      leDuanSearchPlan.byStreet.length >= 2 &&
+      leDuanSearchPlan.byWardDistrict.length >= 2 &&
+      leDuanSearchPlan.byArea.length >= 2 &&
+      leDuanSearchPlan.bySource.length === 7 &&
+      JSON.stringify(actualPriorityDomains) === JSON.stringify(expectedDomains) &&
+      JSON.stringify(actualSourceQueryDomains) === JSON.stringify(expectedDomains) &&
+      allLeDuanQueryTexts.includes('Đường Lê Duẩn') &&
+      allLeDuanQueryTexts.includes('Thị trấn Tô Hạp') &&
+      allLeDuanQueryTexts.includes('Huyện Khánh Sơn') &&
+      allLeDuanQueryTexts.includes('Khánh Hòa') &&
+      allLeDuanQueryTexts.includes('đất thổ cư') &&
+      allLeDuanQueryTexts.includes('đất mặt tiền') &&
+      allLeDuanQueryTexts.includes('đất trong hẻm') &&
+      allLeDuanQueryTexts.includes('nhà đất chính chủ') &&
+      leDuanSearchPlan.bySource.every(
+        (q) => q.sourceDomain && q.query.startsWith(`site:${q.sourceDomain} `)
+      ),
+    `2.2.7-1 Sinh truy vấn động theo vị trí đất đầy đủ (tên đường, xã/huyện, khu vực, mặt tiền/hẻm/chính chủ và đủ 7 nguồn ưu tiên đúng thứ tự)`
+  );
+
+  // 2.2.7-2: Zero hardcoded locations (empty input returns no queries; changing location updates all queries)
+  const emptyLocationPlan = buildLocationMarketWebSearchPlan({
+    streetName: '',
+    wardCommune: '',
+    districtCity: '',
+    latitude: null,
+    longitude: null,
+  });
+  const camLamPlan = buildLocationMarketWebSearchPlan({
+    streetName: 'Đường Đinh Tiên Hoàng',
+    wardCommune: 'Thị trấn Cam Đức',
+    districtCity: 'Huyện Cam Lâm',
+    landType: 'Đất trồng cây lâu năm (CLN)',
+  });
+  const emptyResolved = resolveMarketWebSearchLocation({});
+
+  assert(
+    emptyResolved.hasLocation === false &&
+      emptyLocationPlan.location.hasLocation === false &&
+      emptyLocationPlan.allQueries.length === 0 &&
+      camLamPlan.location.hasLocation === true &&
+      camLamPlan.allQueries.length > 0 &&
+      camLamPlan.allQueries.every(
+        (q) =>
+          !q.query.includes('Lê Duẩn') &&
+          !q.query.includes('Tô Hạp') &&
+          !q.query.includes('Khánh Sơn') &&
+          q.query.includes('Khánh Hòa')
+      ) &&
+      camLamPlan.byStreet.some((q) => q.query.includes('Đường Đinh Tiên Hoàng')) &&
+      camLamPlan.byWardDistrict.some(
+        (q) => q.query.includes('Thị trấn Cam Đức') && q.query.includes('đất nông nghiệp')
+      ),
+    `2.2.7-2 Không hardcode địa điểm mẫu: vị trí trống trả về 0 truy vấn, đổi vị trí sang Cam Lâm cập nhật động toàn bộ truy vấn`
+  );
+
+  // 2.2.7-3: Safe external links & UI audit (no auto-popups, transparent labeling, section order preserved)
+  const allLinksSafe = leDuanSearchPlan.allQueries.every(
+    (q) =>
+      q.deliveryMode === 'external_web_search_link' &&
+      q.searchUrl.startsWith('https://www.google.com/search?q=') &&
+      q.searchUrl.includes(encodeURIComponent('Khánh Hòa'))
+  );
+  const parcelCardSourceFor227 = fs.readFileSync(
+    'src/components/modules/ParcelMapAndSegmentCard.tsx',
+    'utf-8'
+  );
+  const marketWebSearchSourceFor227 = fs.readFileSync(
+    'src/utils/marketWebSearch.ts',
+    'utf-8'
+  );
+  const idxStateTitle227 = parcelCardSourceFor227.indexOf('BẢNG GIÁ ĐẤT NHÀ NƯỚC');
+  const idxEcovisTitle227 = parcelCardSourceFor227.indexOf('KHẢO SÁT ECOVIS');
+  const idxMarketTitle227 = parcelCardSourceFor227.indexOf('GIÁ THỊ TRƯỜNG (THAM KHẢO)');
+
+  assert(
+    allLinksSafe &&
+      !parcelCardSourceFor227.includes('window.open(') &&
+      !marketWebSearchSourceFor227.includes('window.open(') &&
+      !marketWebSearchSourceFor227.includes('fetch(') &&
+      parcelCardSourceFor227.includes('rel="noopener noreferrer"') &&
+      parcelCardSourceFor227.includes('Mở kết quả tìm kiếm') &&
+      parcelCardSourceFor227.includes('Tìm kiếm giá thị trường trên web') &&
+      idxStateTitle227 > 0 &&
+      idxEcovisTitle227 > idxStateTitle227 &&
+      idxMarketTitle227 > idxEcovisTitle227,
+    `2.2.7-3 Mọi link tìm kiếm web dùng HTTPS an toàn, mở bằng <a target="_blank" rel="noopener noreferrer">, không auto-popup, không fetch HTML trực tiếp và giữ GIÁ THỊ TRƯỜNG bên dưới KHẢO SÁT ECOVIS`
+  );
+
+  // 2.2.7-4: Blocked sources (Facebook, Batdongsan, Guland) never falsely report scraped live data
+  const blockedSourcesSearchResult = searchMarketSurveyListings([], {
+    radiusMeters: 2000,
+    streetName: 'Đường Lê Duẩn',
+    legacyWard: 'Thị trấn Tô Hạp',
+    legacyDistrict: 'Huyện Khánh Sơn',
+    landType: 'Đất ở tại đô thị (ODT)',
+    configuredSourceUrls: [
+      'https://www.facebook.com/groups/batdongsankhanhhoa',
+      'https://batdongsan.com.vn/ban-dat-khanh-hoa',
+      'https://guland.vn/mua-ban-bat-dong-san-khanh-hoa',
+    ],
+  });
+
+  assert(
+    blockedSourcesSearchResult.hasMatches === false &&
+      blockedSourcesSearchResult.items.length === 0 &&
+      blockedSourcesSearchResult.summary === null &&
+      blockedSourcesSearchResult.configuredSourceStatuses.length === 3 &&
+      blockedSourcesSearchResult.configuredSourceStatuses.every(
+        (d) => d.browserDirectQueryAllowed === false && d.status === 'browser_crawl_restricted'
+      ) &&
+      blockedSourcesSearchResult.emptyMessage === EMPTY_MARKET_SURVEY_MESSAGE,
+    `2.2.7-4 Nguồn bị chặn (Facebook, Batdongsan, Guland) không bịa dữ liệu và khai báo trung thực trạng thái browser_crawl_restricted khi chưa có bản ghi lưu trong hệ thống`
+  );
+
+  // 2.2.7-5: Market data analysis — land-type homogeneity, low-sample warning, P25-P75 common range (>=4 samples) & tier isolation
+  const make227Listing = (
+    id: string,
+    overrides: Partial<MarketListingRecord>
+  ): MarketListingRecord => ({
+    id,
+    listingCode: id,
+    sourceName: 'Nhà Tốt',
+    url: `https://www.nhatot.com/mua-ban-dat/${id}.htm`,
+    postedDate: '2026-03-10',
+    address: 'Đường Lê Duẩn, Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa',
+    wardCommune: 'Thị trấn Tô Hạp',
+    areaSqm: 100,
+    askingPriceVnd: 1500000000,
+    unitPricePerSqm: 15000000,
+    propertyType: 'Đất ở tại đô thị (ODT)',
+    locationInfo: 'Bán đất Đường Lê Duẩn, Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa',
+    verificationStatus: 'da_xac_minh_so_bo',
+    verificationNote: 'Tin rao kiểm chứng',
+    isDuplicate: false,
+    createdAt: '2026-03-15',
+    ...overrides,
+  });
+
+  // Case A: 2 residential samples + 1 agricultural outlier on the same street -> agricultural excluded from residential stats; <4 samples => common range null + low-sample warning
+  const mixedLandTypeResult = searchMarketSurveyListings(
+    [
+      make227Listing('mkt-odt-1', { askingPriceVnd: 1400000000, areaSqm: 100, unitPricePerSqm: 14000000 }),
+      make227Listing('mkt-odt-2', { askingPriceVnd: 1600000000, areaSqm: 100, unitPricePerSqm: 16000000 }),
+      make227Listing('mkt-cln-outlier', {
+        propertyType: 'Đất trồng cây lâu năm (CLN)',
+        askingPriceVnd: 300000000,
+        areaSqm: 1000,
+        unitPricePerSqm: 300000,
+      }),
+    ],
+    {
+      radiusMeters: 2000,
+      streetName: 'Đường Lê Duẩn',
+      legacyWard: 'Thị trấn Tô Hạp',
+      legacyDistrict: 'Huyện Khánh Sơn',
+      landType: 'Đất ở tại đô thị (ODT)',
+      configuredSourceUrls: [],
+    }
+  );
+
+  // Case B: 4 residential samples on same street + 1 distant district-only sample -> tier 1 pool has 4 samples, P25-P75 computed, distant outlier not mixed into stats
+  const fourSampleResult = searchMarketSurveyListings(
+    [
+      make227Listing('mkt-4-1', { askingPriceVnd: 1000000000, areaSqm: 100, unitPricePerSqm: 10000000 }),
+      make227Listing('mkt-4-2', { askingPriceVnd: 1200000000, areaSqm: 100, unitPricePerSqm: 12000000 }),
+      make227Listing('mkt-4-3', { askingPriceVnd: 1600000000, areaSqm: 100, unitPricePerSqm: 16000000 }),
+      make227Listing('mkt-4-4', { askingPriceVnd: 2000000000, areaSqm: 100, unitPricePerSqm: 20000000 }),
+      make227Listing('mkt-distant-outlier', {
+        wardCommune: 'Xã Sơn Bình',
+        address: 'Thôn Đá Trắng, Xã Sơn Bình, Huyện Khánh Sơn, Khánh Hòa',
+        locationInfo: 'Đất khu vực Xã Sơn Bình, Huyện Khánh Sơn, Khánh Hòa',
+        askingPriceVnd: 100000000,
+        areaSqm: 100,
+        unitPricePerSqm: 1000000,
+      }),
+    ],
+    {
+      radiusMeters: 2000,
+      streetName: 'Đường Lê Duẩn',
+      legacyWard: 'Thị trấn Tô Hạp',
+      legacyDistrict: 'Huyện Khánh Sơn',
+      landType: 'Đất ở tại đô thị (ODT)',
+      configuredSourceUrls: [],
+    }
+  );
+
+  assert(
+    normalizeMarketLandCategory('Đất ở tại đô thị (ODT)') === 'residential' &&
+      normalizeMarketLandCategory('Đất trồng cây lâu năm (CLN)') === 'agricultural' &&
+      mixedLandTypeResult.summary !== null &&
+      mixedLandTypeResult.summary.excludedIncompatibleLandTypeCount === 1 &&
+      mixedLandTypeResult.summary.sampleCount === 2 &&
+      mixedLandTypeResult.summary.minUnitPrice === 14000000 &&
+      mixedLandTypeResult.summary.maxUnitPrice === 16000000 &&
+      mixedLandTypeResult.summary.medianUnitPrice === 15000000 &&
+      mixedLandTypeResult.summary.commonPriceRangeMin === null &&
+      mixedLandTypeResult.summary.commonPriceRangeMax === null &&
+      mixedLandTypeResult.summary.sampleConfidence === 'low' &&
+      mixedLandTypeResult.summary.lowSampleWarning !== null &&
+      fourSampleResult.summary !== null &&
+      fourSampleResult.summary.sampleCount === 4 &&
+      fourSampleResult.summary.totalMatchedCount === 5 &&
+      fourSampleResult.summary.minUnitPrice === 10000000 &&
+      fourSampleResult.summary.maxUnitPrice === 20000000 &&
+      fourSampleResult.summary.medianUnitPrice === 14000000 &&
+      fourSampleResult.summary.commonPriceRangeMin === 11500000 &&
+      fourSampleResult.summary.commonPriceRangeMax === 17000000 &&
+      fourSampleResult.summary.sampleConfidence === 'sufficient' &&
+      fourSampleResult.summary.lowSampleWarning === null &&
+      fourSampleResult.disclaimer.includes('không phải giá giao dịch thành công'),
+    `2.2.7-5 Phân tích giá thị trường chuẩn xác: tách riêng loại đất khác nhóm, tách cấp độ vị trí, cảnh báo khi <4 mẫu, tính khoảng giá phổ biến P25–P75 khi >=4 mẫu và giữ cảnh báo giá rao bán ≠ giá giao dịch`
+  );
+
+  // 2.2.7-6: Unit price is NEVER invented when area or asking price is missing/invalid
+  const incompleteListingResult = searchMarketSurveyListings(
+    [
+      make227Listing('mkt-no-area', {
+        askingPriceVnd: 1500000000,
+        areaSqm: null,
+        unitPricePerSqm: null,
+        locationInfo: 'Bán đất Đường Lê Duẩn, Thị trấn Tô Hạp, thương lượng',
+      }),
+    ],
+    {
+      radiusMeters: 2000,
+      streetName: 'Đường Lê Duẩn',
+      legacyWard: 'Thị trấn Tô Hạp',
+      legacyDistrict: 'Huyện Khánh Sơn',
+      landType: 'Đất ở tại đô thị (ODT)',
+      configuredSourceUrls: [],
+    }
+  );
+
+  assert(
+    incompleteListingResult.items.length === 1 &&
+      incompleteListingResult.items[0].unitPricePerSqm === null &&
+      incompleteListingResult.summary !== null &&
+      incompleteListingResult.summary.unitPriceSampleCount === 0 &&
+      incompleteListingResult.summary.minUnitPrice === null &&
+      incompleteListingResult.summary.medianUnitPrice === null &&
+      incompleteListingResult.summary.sampleConfidence === 'insufficient',
+    `2.2.7-6 Không tự suy diễn đơn giá/m² khi tin rao thiếu giá rao hoặc diện tích hợp lệ`
   );
 
   console.log('\n==================================================================');

@@ -13,6 +13,18 @@ export type MarketMatchTier =
   | 'same_area_or_ward'
   | 'district_reference';
 
+export type MarketLandCategory =
+  | 'residential'
+  | 'commercial_service'
+  | 'agricultural'
+  | 'other';
+
+export type MarketSampleConfidence =
+  | 'insufficient'
+  | 'low'
+  | 'moderate'
+  | 'sufficient';
+
 export interface MarketSurveyQuery {
   latitude?: number | null;
   longitude?: number | null;
@@ -24,22 +36,29 @@ export interface MarketSurveyQuery {
   streetName?: string;
   roadSegment?: string;
   addressText?: string;
+  landType?: string;
   configuredSourceUrls: string[];
 }
 
 export interface MarketSurveyComparableItem {
   record: MarketListingRecord;
   sourceUrl: string;
+  sourceName: string;
   sourceDomain: string;
   matchedConfiguredSourceUrl: string | null;
   askingPriceVnd: number | null;
   areaSqm: number | null;
   unitPricePerSqm: number | null;
+  address: string;
+  streetName: string;
+  wardCommune: string;
+  propertyType: string;
+  landCategory: MarketLandCategory;
   locationLabel: string;
   distanceMeters: number | null;
   /** Chỉ hiển thị khi nguồn tin gốc có ngày đăng tin rõ ràng */
   postedDate: string | null;
-  /** Ngày hệ thống ghi nhận / cập nhật tin */
+  /** Ngày hệ thống ghi nhận / thu thập tin */
   discoveredDate: string | null;
   matchedSameStreet: boolean;
   matchedSameSegment: boolean;
@@ -64,12 +83,20 @@ export interface ConfiguredMarketSourceStatus {
 
 export interface MarketSurveySummaryStats {
   sampleCount: number;
+  totalMatchedCount: number;
   unitPriceSampleCount: number;
   minUnitPrice: number | null;
   maxUnitPrice: number | null;
   medianUnitPrice: number | null;
+  /** Khoảng giá phổ biến (P25–P75), chỉ tính khi có từ 4 mẫu đơn giá hợp lệ trở lên */
+  commonPriceRangeMin: number | null;
+  commonPriceRangeMax: number | null;
   minAskingPrice: number | null;
   maxAskingPrice: number | null;
+  sampleConfidence: MarketSampleConfidence;
+  lowSampleWarning: string | null;
+  excludedIncompatibleLandTypeCount: number;
+  homogeneousLandCategoryLabel: string | null;
   comparisonScopeLabel: string;
 }
 
@@ -894,14 +921,25 @@ export function searchMarketSurveyListings(
       relevanceScore += Math.max(0, 40 - Math.round((distanceMeters / effectiveRadiusMeters) * 40));
     }
 
+    const extractedStreetName = extractStreetNameFromListing(record);
+    const landCategory = normalizeMarketLandCategory(
+      `${record.propertyType || ''} ${record.locationInfo || ''}`
+    );
+
     matched.push({
       record,
       sourceUrl: record.url.trim(),
+      sourceName: (record.sourceName || '').trim() || extractDomainLabel(record.url),
       sourceDomain: extractDomainLabel(record.url),
       matchedConfiguredSourceUrl,
       askingPriceVnd,
       areaSqm,
       unitPricePerSqm,
+      address: (record.address || '').trim(),
+      streetName: extractedStreetName,
+      wardCommune: (record.wardCommune || '').trim(),
+      propertyType: (record.propertyType || '').trim() || 'Chưa phân loại',
+      landCategory,
       locationLabel: locationLabel || 'Không rõ chi tiết tuyến đường',
       distanceMeters,
       postedDate: sanitizeOptionalDate(record.postedDate),
@@ -959,12 +997,73 @@ export function searchMarketSurveyListings(
     };
   }
 
-  // Khi có kết quả khớp trực tiếp vị trí/đoạn đường hoặc cùng khu vực, chỉ tính thống kê đơn giá trên nhóm đó
-  // để tin "Tham khảo rộng trong khu vực" (chỉ cùng huyện) không làm sai lệch đơn giá vị trí đất.
-  const localMatches = matched.filter(
-    (m) => m.matchTier === 'same_location_or_segment' || m.matchTier === 'same_area_or_ward'
-  );
-  const statsPool = localMatches.length > 0 ? localMatches : matched;
+  // 1. Không gộp vị trí quá xa khác biệt lớn thành cùng một tập thống kê:
+  //    Ưu tiên Cùng vị trí / đoạn đường -> nếu chưa có thì Cùng khu vực -> cuối cùng mới tới Tham khảo rộng.
+  const sameLocationMatches = matched.filter((m) => m.matchTier === 'same_location_or_segment');
+  const sameAreaMatches = matched.filter((m) => m.matchTier === 'same_area_or_ward');
+  const localMatches = [...sameLocationMatches, ...sameAreaMatches];
+
+  let locationHomogeneousPool =
+    sameLocationMatches.length > 0
+      ? sameLocationMatches
+      : sameAreaMatches.length > 0
+      ? sameAreaMatches
+      : matched;
+
+  // Nếu cùng vị trí mới chỉ có 1 tin nhưng cùng khu vực có thêm tin cùng loại đất,
+  // vẫn ưu tiên tách riêng khi có đủ mẫu ở cùng vị trí (>= 2); chỉ mở rộng sang cùng khu vực nếu cần
+  if (sameLocationMatches.length === 1 && sameAreaMatches.length > 0) {
+    locationHomogeneousPool = localMatches;
+  }
+
+  // 2. Không gộp các loại đất khác biệt lớn (ví dụ Đất ở vs Đất nông nghiệp) vào cùng tập thống kê
+  const queryLandCategory = query.landType?.trim()
+    ? normalizeMarketLandCategory(query.landType)
+    : null;
+
+  let statsPool = locationHomogeneousPool;
+  let excludedIncompatibleLandTypeCount = 0;
+  let homogeneousLandCategoryLabel: string | null = null;
+
+  if (queryLandCategory && queryLandCategory !== 'other') {
+    const compatible = locationHomogeneousPool.filter(
+      (item) => item.landCategory === queryLandCategory || item.landCategory === 'other'
+    );
+    if (compatible.length > 0) {
+      excludedIncompatibleLandTypeCount = locationHomogeneousPool.length - compatible.length;
+      statsPool = compatible;
+      homogeneousLandCategoryLabel = getMarketLandCategoryLabel(queryLandCategory);
+    }
+  } else {
+    // Khi người dùng chưa lọc loại đất nhưng tập thống kê pha trộn Đất ở và Đất nông nghiệp,
+    // tách nhóm chủ đạo để không tính trung bình/trung vị sai lệch giữa đất thổ cư và đất nông nghiệp.
+    const distinctConcreteCategories = Array.from(
+      new Set(
+        locationHomogeneousPool
+          .map((item) => item.landCategory)
+          .filter((cat): cat is Exclude<MarketLandCategory, 'other'> => cat !== 'other')
+      )
+    );
+    if (distinctConcreteCategories.length > 1) {
+      const counts = new Map<MarketLandCategory, number>();
+      for (const item of locationHomogeneousPool) {
+        if (item.landCategory !== 'other') {
+          counts.set(item.landCategory, (counts.get(item.landCategory) || 0) + 1);
+        }
+      }
+      const dominantCategory = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (dominantCategory) {
+        const compatible = locationHomogeneousPool.filter(
+          (item) => item.landCategory === dominantCategory
+        );
+        excludedIncompatibleLandTypeCount = locationHomogeneousPool.length - compatible.length;
+        statsPool = compatible;
+        homogeneousLandCategoryLabel = getMarketLandCategoryLabel(dominantCategory);
+      }
+    } else if (distinctConcreteCategories.length === 1) {
+      homogeneousLandCategoryLabel = getMarketLandCategoryLabel(distinctConcreteCategories[0]);
+    }
+  }
 
   const unitPrices = statsPool
     .map((m) => m.unitPricePerSqm)
@@ -973,9 +1072,37 @@ export function searchMarketSurveyListings(
     .map((m) => m.askingPriceVnd)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
 
+  // Chỉ tính khoảng giá phổ biến (P25–P75) khi có >= 4 mẫu đơn giá/m² hợp lệ
+  const commonRange = computeCommonPriceRange(unitPrices);
+
+  let sampleConfidence: MarketSampleConfidence = 'insufficient';
+  let lowSampleWarning: string | null = null;
+  if (unitPrices.length >= 4) {
+    sampleConfidence = 'sufficient';
+    lowSampleWarning = null;
+  } else if (unitPrices.length === 3) {
+    sampleConfidence = 'moderate';
+    lowSampleWarning =
+      'Số mẫu còn hạn chế (3 tin rao hợp lệ có đủ đơn giá/m²). Đây là giá rao bán tham khảo, cần đối chiếu thêm trước khi nhận định.';
+  } else if (unitPrices.length > 0) {
+    sampleConfidence = 'low';
+    lowSampleWarning = `Số mẫu thấp (chỉ có ${unitPrices.length} tin rao hợp lệ có đủ đơn giá/m²). Mức giá rao bán chỉ mang tính tham khảo sơ bộ, không phải giá giao dịch.`;
+  } else {
+    sampleConfidence = 'insufficient';
+    lowSampleWarning =
+      'Chưa đủ tin rao có đồng thời Giá tổng và Diện tích hợp lệ để tính thống kê đơn giá/m².';
+  }
+
   const scopeParts: string[] = [];
-  if (localMatches.length === 0) {
+  if (sameLocationMatches.length === 0 && sameAreaMatches.length === 0) {
     scopeParts.push('Tham khảo rộng trong khu vực');
+  } else if (sameLocationMatches.length > 0 && locationHomogeneousPool === sameLocationMatches) {
+    scopeParts.push('Cùng vị trí / đoạn đường');
+  } else {
+    scopeParts.push('Cùng khu vực');
+  }
+  if (homogeneousLandCategoryLabel) {
+    scopeParts.push(homogeneousLandCategoryLabel);
   }
   if (query.streetName?.trim()) scopeParts.push(`tuyến ${query.streetName.trim()}`);
   if (query.currentUnitName?.trim()) scopeParts.push(query.currentUnitName.trim());
@@ -995,13 +1122,20 @@ export function searchMarketSurveyListings(
   }
 
   const summary: MarketSurveySummaryStats = {
-    sampleCount: matched.length,
+    sampleCount: statsPool.length,
+    totalMatchedCount: matched.length,
     unitPriceSampleCount: unitPrices.length,
     minUnitPrice: unitPrices.length > 0 ? Math.min(...unitPrices) : null,
     maxUnitPrice: unitPrices.length > 0 ? Math.max(...unitPrices) : null,
     medianUnitPrice: computeMedian(unitPrices),
+    commonPriceRangeMin: commonRange.min,
+    commonPriceRangeMax: commonRange.max,
     minAskingPrice: askingPrices.length > 0 ? Math.min(...askingPrices) : null,
     maxAskingPrice: askingPrices.length > 0 ? Math.max(...askingPrices) : null,
+    sampleConfidence,
+    lowSampleWarning,
+    excludedIncompatibleLandTypeCount,
+    homogeneousLandCategoryLabel,
     comparisonScopeLabel:
       scopeParts.length > 0 ? scopeParts.join(' · ') : 'Khu vực tra cứu',
   };
@@ -1016,5 +1150,96 @@ export function searchMarketSurveyListings(
     rejectedUnverifiableCount,
     excludedByConfiguredSourcesCount,
     configuredSourceStatuses,
+  };
+}
+
+export function normalizeMarketLandCategory(rawLandType: string): MarketLandCategory {
+  const norm = normalizeVietnameseText(rawLandType || '');
+  if (!norm) return 'other';
+  if (
+    norm.includes('odt') ||
+    norm.includes('ont') ||
+    norm.includes('dat o') ||
+    norm.includes('tho cu') ||
+    norm.includes('nha pho') ||
+    norm.includes('dat nen')
+  ) {
+    return 'residential';
+  }
+  if (
+    norm.includes('tmd') ||
+    norm.includes('skc') ||
+    norm.includes('sxk') ||
+    norm.includes('thuong mai') ||
+    norm.includes('dich vu') ||
+    norm.includes('san xuat') ||
+    norm.includes('phi nong nghiep')
+  ) {
+    return 'commercial_service';
+  }
+  if (
+    norm.includes('cln') ||
+    norm.includes('bhk') ||
+    norm.includes('luc') ||
+    norm.includes('rsx') ||
+    norm.includes('nong nghiep') ||
+    norm.includes('cay lau nam') ||
+    norm.includes('cay hang nam') ||
+    norm.includes('dat rung') ||
+    norm.includes('dat vuon') ||
+    norm.includes('dat ray')
+  ) {
+    return 'agricultural';
+  }
+  return 'other';
+}
+
+export function getMarketLandCategoryLabel(category: MarketLandCategory): string {
+  switch (category) {
+    case 'residential':
+      return 'Đất ở / Thổ cư';
+    case 'commercial_service':
+      return 'Đất TMDV / SXKD';
+    case 'agricultural':
+      return 'Đất nông nghiệp';
+    default:
+      return 'Loại đất khác';
+  }
+}
+
+function extractStreetNameFromListing(record: MarketListingRecord): string {
+  const combined = `${record.address || ''} ${record.locationInfo || ''}`.trim();
+  const match = combined.match(
+    /(?:đường|phố|đại lộ|quốc lộ|tỉnh lộ)\s+([^,;·\-\n]{2,50})/i
+  );
+  if (match) {
+    return match[0].replace(/\s+/g, ' ').trim();
+  }
+  return '';
+}
+
+function computePercentile(sortedValues: number[], percentile: number): number {
+  const index = (sortedValues.length - 1) * percentile;
+  const lower = Math.floor(index);
+  const upper = Math.ceil(index);
+  if (lower === upper) return sortedValues[lower];
+  const weight = index - lower;
+  return Math.round(sortedValues[lower] * (1 - weight) + sortedValues[upper] * weight);
+}
+
+/**
+ * Tính khoảng giá phổ biến (P25–P75) chỉ khi có từ 4 mẫu đơn giá/m² hợp lệ trở lên.
+ */
+function computeCommonPriceRange(unitPrices: number[]): {
+  min: number | null;
+  max: number | null;
+} {
+  if (unitPrices.length < 4) {
+    return { min: null, max: null };
+  }
+  const sorted = [...unitPrices].sort((a, b) => a - b);
+  return {
+    min: computePercentile(sorted, 0.25),
+    max: computePercentile(sorted, 0.75),
   };
 }

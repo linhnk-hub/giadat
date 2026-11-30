@@ -1268,6 +1268,7 @@ export const QuickLookupModule: React.FC = () => {
         legacyWardCandidates: effectiveLegacyWardCandidates,
         streetName,
         roadSegment: selectedRoadSegment?.roadSegment || '',
+        landType,
         addressText:
           ocrResult?.address.rawAddress ||
           syncedReverseGeo?.displayName ||
@@ -1285,6 +1286,7 @@ export const QuickLookupModule: React.FC = () => {
       effectiveLegacyWardCandidates,
       streetName,
       selectedRoadSegment,
+      landType,
       ocrResult,
       syncedReverseGeo,
       marketSurveySourceUrls,
