@@ -1369,7 +1369,9 @@ export async function queryTargetedRecordsFromFirestore(params: LookupFirestoreQ
       );
     }
 
-    // Branch B: Non-GPS normalized administrative key query (wardKey / districtKey)
+    // Branch B: Non-GPS normalized administrative key query (wardKey AND districtKey)
+    // Running both in parallel (deduplicated via dedupMap) ensures >500-row multi-region
+    // datasets still match "Toàn huyện" rows and composite old/new ward labels (e.g. "P. Nha Trang (cũ Lộc Thọ)").
     if (wardKey) {
       const wardQ = query(
         collection(db, FIRESTORE_COLLECTIONS.datasetRecords),
@@ -1385,7 +1387,8 @@ export async function queryTargetedRecordsFromFirestore(params: LookupFirestoreQ
           snap.docs.forEach((d) => dedupMap.set(d.id, d.data()));
         })
       );
-    } else if (districtKey) {
+    }
+    if (districtKey) {
       const distQ = query(
         collection(db, FIRESTORE_COLLECTIONS.datasetRecords),
         where('datasetKind', '==', kind),
@@ -2271,6 +2274,364 @@ export async function exportDatasetVersionBackupJson(
     throw new Error(mapFirestoreErrorMessage(error, 'Xuất bản sao lưu JSON thất bại'));
   }
 }
+
+/**
+ * Admin-only loader returning ALL records belonging to a specific `(datasetKind, versionId)`
+ * without the 500-row public query ceiling (used for safe multi-region merge/diff before import).
+ */
+export async function fetchAdminVersionRecords(
+  datasetKind: DatasetKind,
+  versionId: string
+): Promise<Array<StateLandPriceRecord | EcovisRecord | KFactorRuleRecord | MarketListingRecord>> {
+  assertAuthenticatedAdmin();
+  if (!versionId.trim()) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.datasetRecords),
+        where('datasetKind', '==', datasetKind),
+        where('versionId', '==', versionId)
+      )
+    );
+    return snap.docs.map((d) => deserializeFirestoreRecordDoc(d.data()));
+  } catch (error) {
+    throw new Error(
+      mapFirestoreErrorMessage(
+        error,
+        `Không thể tải danh sách bản ghi hiện hành của phiên bản ${versionId}`
+      )
+    );
+  }
+}
+
+// =============================================================================
+// REGIONAL VERSION METADATA HELPERS (Compatible with strict firestore.rules schema)
+// =============================================================================
+
+export interface RegionalImportNoteSummary {
+  regionLabel: string;
+  modeLabel: string;
+  newCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+  preservedOtherRegionsCount: number;
+  stateCount?: number;
+  ecovisCount?: number;
+}
+
+export interface ParsedVersionMetadataDetails {
+  regionLabel: string;
+  modeLabel: string | null;
+  summaryBadge: string | null;
+  customNotes: string;
+}
+
+export function formatRegionalImportNotes(
+  summary: RegionalImportNoteSummary,
+  customNotes?: string
+): string {
+  const parts: string[] = [
+    `Địa bàn: ${summary.regionLabel}`,
+    `Chế độ: ${summary.modeLabel}`,
+    `Mới: ${summary.newCount}, Cập nhật: ${summary.updatedCount}, Giữ/Trùng: ${summary.unchangedCount}`,
+  ];
+  if (summary.preservedOtherRegionsCount > 0) {
+    parts.push(`Địa bàn khác giữ nguyên: ${summary.preservedOtherRegionsCount}`);
+  }
+  if (typeof summary.stateCount === 'number' && typeof summary.ecovisCount === 'number') {
+    parts.push(`File: NN ${summary.stateCount} / ECOVIS ${summary.ecovisCount}`);
+  }
+  const tag = `[${parts.join(' | ')}]`;
+  const trimmedCustom = (customNotes || '').trim();
+  const combined = trimmedCustom ? `${tag} ${trimmedCustom}` : tag;
+  return trimTo(combined, 600);
+}
+
+export function parseVersionMetadataDetails(
+  ver: Pick<FirestoreDatasetVersionSummary, 'versionLabel' | 'sourceFileName' | 'notes'>
+): ParsedVersionMetadataDetails {
+  const rawNotes = (ver.notes || '').trim();
+  const tagMatch = rawNotes.match(/^\[([^\]]+)\]\s*(.*)$/);
+  let regionLabel = '';
+  let modeLabel: string | null = null;
+  let summaryBadge: string | null = null;
+  let customNotes = rawNotes;
+
+  if (tagMatch) {
+    const inside = tagMatch[1];
+    customNotes = (tagMatch[2] || '').trim();
+    const segments = inside.split('|').map((s) => s.trim());
+    const diffParts: string[] = [];
+    for (const seg of segments) {
+      if (seg.startsWith('Địa bàn:')) {
+        regionLabel = seg.replace(/^Địa bàn:\s*/, '').trim();
+      } else if (seg.startsWith('Chế độ:')) {
+        modeLabel = seg.replace(/^Chế độ:\s*/, '').trim();
+      } else {
+        diffParts.push(seg);
+      }
+    }
+    if (diffParts.length > 0) {
+      summaryBadge = diffParts.join(' · ');
+    }
+  }
+
+  if (!regionLabel) {
+    const haystack = normalizeVietnameseText(
+      `${ver.versionLabel} ${ver.sourceFileName} ${ver.notes}`
+    );
+    if (haystack.includes('dien khanh')) regionLabel = 'Huyện Diên Khánh';
+    else if (haystack.includes('nha trang')) regionLabel = 'Thành phố Nha Trang';
+    else if (haystack.includes('cam lam')) regionLabel = 'Huyện Cam Lâm';
+    else if (haystack.includes('cam ranh')) regionLabel = 'Thành phố Cam Ranh';
+    else if (haystack.includes('khanh son')) regionLabel = 'Huyện Khánh Sơn';
+    else regionLabel = 'Toàn tỉnh / Đa địa bàn';
+  }
+
+  return {
+    regionLabel,
+    modeLabel,
+    summaryBadge,
+    customNotes,
+  };
+}
+
+// =============================================================================
+// SAFE SINGLE-VERSION DELETION (GATE 2.2.9 — TASK 1 & TASK 8 RULES AWARENESS)
+// =============================================================================
+
+/**
+ * Documented Firestore Security Rules analysis for physical version deletion.
+ * Per Gate 2.2.9 Task 8, `firestore.rules` is NOT modified in this Gate;
+ * this metadata helps surface an accurate diagnostic when Rules reject deleteDoc.
+ */
+export const FIRESTORE_RULES_DELETE_PROPOSAL = {
+  blockedCollections: ['dataset_records', 'dataset_versions', 'active_versions'] as const,
+  currentPolicySummary:
+    'Hiện tại firestore.rules đang khóa cứng "allow delete: if false" đối với dataset_records, dataset_versions và active_versions nhằm bảo toàn lịch sử kiểm toán.',
+  proposedRuleChangeSummary:
+    'Cần cập nhật firestore.rules trong bước riêng (sau khi duyệt): cho phép Admin (isAdmin()) xóa bản ghi trong dataset_records thuộc phiên bản KHÔNG còn kích hoạt, và xóa metadata dataset_versions chỉ khi active_versions/{datasetKind}.activeVersionId != versionId.',
+} as const;
+
+export interface FirestoreVersionDeleteAdapter {
+  assertAdmin: () => { uid: string; email: string };
+  getVersionDoc: (versionId: string) => Promise<{ exists: boolean; data: DocumentData | null }>;
+  getActivePointerDoc: (kind: DatasetKind) => Promise<{ exists: boolean; data: DocumentData | null }>;
+  switchActivePointerToFallback: (params: {
+    datasetKind: DatasetKind;
+    fallbackVersionId: string;
+    reason: string;
+  }) => Promise<{ eventId: string; fromVersionId: string; toVersionId: string }>;
+  listRecordIdsForVersion: (datasetKind: DatasetKind, versionId: string) => Promise<string[]>;
+  deleteRecordBatch: (recordIds: string[]) => Promise<void>;
+  countRemainingRecordsForVersion: (datasetKind: DatasetKind, versionId: string) => Promise<number>;
+  deleteVersionDoc: (versionId: string) => Promise<void>;
+}
+
+export const defaultFirestoreVersionDeleteAdapter: FirestoreVersionDeleteAdapter = {
+  assertAdmin: assertAuthenticatedAdmin,
+  async getVersionDoc(versionId) {
+    const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.datasetVersions, versionId));
+    return { exists: snap.exists(), data: snap.exists() ? snap.data() : null };
+  },
+  async getActivePointerDoc(kind) {
+    const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.activeVersions, kind));
+    return { exists: snap.exists(), data: snap.exists() ? snap.data() : null };
+  },
+  async switchActivePointerToFallback({ datasetKind, fallbackVersionId, reason }) {
+    return activateOrRollbackDatasetVersion({
+      datasetKind,
+      targetVersionId: fallbackVersionId,
+      action: 'rollback',
+      reason,
+    });
+  },
+  async listRecordIdsForVersion(datasetKind, versionId) {
+    const snap = await getDocs(
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.datasetRecords),
+        where('datasetKind', '==', datasetKind),
+        where('versionId', '==', versionId)
+      )
+    );
+    return snap.docs.map((d) => d.id);
+  },
+  async deleteRecordBatch(recordIds) {
+    const batch = writeBatch(db);
+    for (const id of recordIds) {
+      batch.delete(doc(db, FIRESTORE_COLLECTIONS.datasetRecords, id));
+    }
+    await batch.commit();
+  },
+  async countRemainingRecordsForVersion(datasetKind, versionId) {
+    const countSnap = await getCountFromServer(
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.datasetRecords),
+        where('datasetKind', '==', datasetKind),
+        where('versionId', '==', versionId)
+      )
+    );
+    return countSnap.data().count;
+  },
+  async deleteVersionDoc(versionId) {
+    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.datasetVersions, versionId));
+  },
+};
+
+export interface DeleteDatasetVersionParams {
+  datasetKind: DatasetKind;
+  versionId: string;
+  /** Required ONLY when deleting the currently active version so public lookup switches safely first. */
+  fallbackVersionId?: string | null;
+}
+
+export interface DeleteDatasetVersionResult {
+  versionId: string;
+  datasetKind: DatasetKind;
+  deletedRecordCount: number;
+  switchedActiveToVersionId: string | null;
+  activationEventId: string | null;
+}
+
+/**
+ * Safely deletes ONE specific dataset version and all of its associated `/dataset_records`.
+ * Safety guarantees:
+ * 1. Admin authentication verified first.
+ * 2. Scoped strictly to ONE `(datasetKind, versionId)` — never bulk deletes or touches other versions.
+ * 3. If the target version is currently active:
+ *    - Requires an explicit `fallbackVersionId` (another committed version of the same kind).
+ *    - Atomically switches `/active_versions/{datasetKind}` to `fallbackVersionId` BEFORE deleting.
+ *    - Blocks deletion if no fallback version is provided (prevents dangling active pointer / broken lookup).
+ * 4. Strict ordered deletion preventing orphan records or orphan metadata:
+ *    - Deletes `/dataset_records` in chunks (<= 400).
+ *    - Verifies 0 records remain BEFORE deleting `/dataset_versions/{versionId}`.
+ * 5. Clear diagnostic if current `firestore.rules` (`allow delete: if false`) blocks physical deletion.
+ */
+export async function deleteDatasetVersionSafely(
+  params: DeleteDatasetVersionParams,
+  options?: { adapter?: FirestoreVersionDeleteAdapter }
+): Promise<DeleteDatasetVersionResult> {
+  const adapter = options?.adapter ?? defaultFirestoreVersionDeleteAdapter;
+  adapter.assertAdmin();
+
+  const { datasetKind, versionId, fallbackVersionId } = params;
+  const trimmedId = versionId.trim();
+  if (!trimmedId) {
+    throw new Error('Mã phiên bản cần xóa không hợp lệ.');
+  }
+
+  const versionSnap = await adapter.getVersionDoc(trimmedId);
+  if (!versionSnap.exists || !versionSnap.data) {
+    throw new Error(`Không tìm thấy phiên bản "${trimmedId}" trong Cloud Firestore.`);
+  }
+  if (versionSnap.data.datasetKind !== datasetKind) {
+    throw new Error(
+      `Phiên bản "${trimmedId}" không thuộc nhóm dữ liệu "${datasetKind}". Đã hủy để tránh xóa nhầm.`
+    );
+  }
+
+  const activeSnap = await adapter.getActivePointerDoc(datasetKind);
+  const currentActiveId = activeSnap.exists ? String(activeSnap.data?.activeVersionId ?? '') : '';
+  const isTargetActive = currentActiveId === trimmedId;
+
+  let switchedActiveToVersionId: string | null = null;
+  let activationEventId: string | null = null;
+
+  if (isTargetActive) {
+    const cleanFallback = (fallbackVersionId || '').trim();
+    if (!cleanFallback || cleanFallback === trimmedId) {
+      throw new Error(
+        `Phiên bản "${trimmedId}" đang được kích hoạt làm dữ liệu tra cứu công khai. Vui lòng chọn một phiên bản đã xác nhận khác để chuyển đổi thay thế trước khi xóa (không được xóa phiên bản đang kích hoạt duy nhất).`
+      );
+    }
+
+    const fbSnap = await adapter.getVersionDoc(cleanFallback);
+    if (!fbSnap.exists || !fbSnap.data) {
+      throw new Error(`Không tìm thấy phiên bản thay thế "${cleanFallback}".`);
+    }
+    if (fbSnap.data.datasetKind !== datasetKind || fbSnap.data.commitState !== 'committed') {
+      throw new Error(
+        `Phiên bản thay thế "${cleanFallback}" phải cùng nhóm "${datasetKind}" và ở trạng thái đã xác nhận (committed).`
+      );
+    }
+
+    const switchRes = await adapter.switchActivePointerToFallback({
+      datasetKind,
+      fallbackVersionId: cleanFallback,
+      reason: `Chuyển dữ liệu hiện hành sang ${cleanFallback} trước khi xóa phiên bản ${trimmedId}`,
+    });
+    switchedActiveToVersionId = cleanFallback;
+    activationEventId = switchRes.eventId;
+  }
+
+  try {
+    const recordIds = await adapter.listRecordIdsForVersion(datasetKind, trimmedId);
+    const batches = chunkArray(recordIds, FIRESTORE_WRITE_BATCH_CHUNK_SIZE);
+
+    let deletedRecordCount = 0;
+    for (const batchIds of batches) {
+      await adapter.deleteRecordBatch(batchIds);
+      deletedRecordCount += batchIds.length;
+    }
+
+    const remaining = await adapter.countRemainingRecordsForVersion(datasetKind, trimmedId);
+    if (remaining > 0) {
+      throw new Error(
+        `Chưa xóa hết bản ghi dữ liệu của phiên bản "${trimmedId}" (còn ${remaining} bản ghi). Hệ thống giữ lại metadata phiên bản để tránh dữ liệu mồ côi — vui lòng thử lại.`
+      );
+    }
+
+    await adapter.deleteVersionDoc(trimmedId);
+
+    return {
+      versionId: trimmedId,
+      datasetKind,
+      deletedRecordCount,
+      switchedActiveToVersionId,
+      activationEventId,
+    };
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error ?? '');
+    const lower = raw.toLowerCase();
+    if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+      throw new Error(
+        `Cloud Firestore Rules hiện tại đang chặn thao tác xóa vật lý (allow delete: if false trên dataset_records và dataset_versions để bảo toàn lịch sử). Chưa có bản ghi hay metadata nào bị xóa dở dang. Cần duyệt và triển khai cập nhật firestore.rules cho quyền xóa Admin trước khi xóa vật lý phiên bản "${trimmedId}".`
+      );
+    }
+    if (raw.includes('Chưa xóa hết bản ghi dữ liệu')) {
+      throw error;
+    }
+    throw new Error(mapFirestoreErrorMessage(error, `Xóa phiên bản "${trimmedId}" thất bại`));
+  }
+}
+
+/**
+ * Transitions an incomplete `staging` version to `aborted` (already allowed under current firestore.rules).
+ */
+export async function abortStagingDatasetVersion(versionId: string): Promise<void> {
+  assertAuthenticatedAdmin();
+  const trimmedId = versionId.trim();
+  const ref = doc(db, FIRESTORE_COLLECTIONS.datasetVersions, trimmedId);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      throw new Error(`Không tìm thấy phiên bản "${trimmedId}".`);
+    }
+    if (snap.data().commitState !== 'staging') {
+      throw new Error(
+        `Chỉ có thể hủy (abort) phiên bản đang ở trạng thái staging. Phiên bản "${trimmedId}" hiện là "${String(snap.data().commitState)}".`
+      );
+    }
+    await updateDoc(ref, {
+      commitState: 'aborted',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    throw new Error(mapFirestoreErrorMessage(error, `Hủy phiên bản staging "${trimmedId}" thất bại`));
+  }
+}
+
+
 
 export async function createPdfReferenceDocument(
   pdf: Omit<PdfReferenceDocument, 'id' | 'uploadedAt'> & { id?: string }

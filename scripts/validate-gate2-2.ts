@@ -59,6 +59,19 @@ import {
   type WorkbookSheetInput,
 } from '../src/utils/importExport';
 import {
+  buildRegionalDatasetMergePlan,
+  parseRegionalExcelWorkbook,
+  SUPPORTED_IMPORT_REGIONS,
+  type SupportedRegionId,
+} from '../src/utils/regionalExcelImport';
+import {
+  buildFirestoreRecordDoc,
+  deleteDatasetVersionSafely,
+  formatRegionalImportNotes,
+  parseVersionMetadataDetails,
+  type FirestoreVersionDeleteAdapter,
+} from '../src/services/firestoreDatasetStore';
+import {
   fetchOsmRoadsAroundPoint,
   searchNominatimKhanhHoaCandidatesDetailed,
   type OsmRoadWay,
@@ -2124,10 +2137,15 @@ async function runGate22Verification(): Promise<void> {
   // ---------------------------------------------------------------------------
   console.log('\n22. Gate 2.2.6 — G3: Canonical Dataset Integrity (214 State, 209 ECOVIS, 423 Total, 97 Road Segments, 2 Lê Duẩn):');
 
-  const workbookPath = new URL(
+  const giadatPrompt04Url = new URL(
+    '../giadat/Bang_Gia_Dat_Khanh_Son_Chuan_Hoa_PROMPT04.xlsx',
+    import.meta.url
+  );
+  const rootPrompt04Url = new URL(
     '../Bang_Gia_Dat_Khanh_Son_Chuan_Hoa_PROMPT04.xlsx',
     import.meta.url
   );
+  const workbookPath = fs.existsSync(giadatPrompt04Url) ? giadatPrompt04Url : rootPrompt04Url;
   const wbBuffer = fs.readFileSync(workbookPath);
   const workbookSheets = await readXlsxFile(wbBuffer);
   const parsedSheets: WorkbookSheetInput[] = workbookSheets.map((ws) => ({
@@ -2468,6 +2486,331 @@ async function runGate22Verification(): Promise<void> {
       incompleteListingResult.summary.medianUnitPrice === null &&
       incompleteListingResult.summary.sampleConfidence === 'insufficient',
     `2.2.7-6 Không tự suy diễn đơn giá/m² khi tin rao thiếu giá rao hoặc diện tích hợp lệ`
+  );
+
+  // =========================================================================
+  // 24. GATE 2.2.9 — VERSION DATA MANAGEMENT & REGIONAL EXCEL IMPORT
+  // =========================================================================
+  console.log('\n--- 24. GATE 2.2.9: Version Deletion, Template Removal & 5-Region Excel Import ---');
+
+  const readGiadatSheets = async (fileName: string): Promise<WorkbookSheetInput[]> => {
+    const fileUrl = new URL(`../giadat/${fileName}`, import.meta.url);
+    const rawSheets = await readXlsxFile(fs.readFileSync(fileUrl));
+    return rawSheets.map((ws) => ({
+      sheet: ws.sheet,
+      rows: ws.data.map((row) =>
+        row.map((cell) =>
+          cell === null || cell === undefined
+            ? ''
+            : cell instanceof Date
+            ? cell.toISOString().slice(0, 10)
+            : String(cell).trim()
+        )
+      ),
+    }));
+  };
+
+  // 2.2.9-1: Parse & validate ALL 5 real regional Excel files in /giadat/ + Firestore schema compatibility
+  const regionalExpectations: Array<{
+    regionId: SupportedRegionId;
+    file: string;
+    expectedState: number;
+    expectedEcovis: number;
+  }> = [
+    { regionId: 'dien_khanh', file: 'bang_gia_dat_dien_khanh.xlsx', expectedState: 279, expectedEcovis: 309 },
+    { regionId: 'nha_trang', file: 'bang_gia_dat_nha_trang.xlsx', expectedState: 90, expectedEcovis: 95 },
+    { regionId: 'cam_lam', file: 'bang_gia_dat_cam_lam.xlsx', expectedState: 287, expectedEcovis: 325 },
+    { regionId: 'cam_ranh', file: 'bang_gia_dat_cam_ranh.xlsx', expectedState: 466, expectedEcovis: 286 },
+    { regionId: 'khanh_son', file: 'bang_gia_dat_khanh_son.xlsx', expectedState: 214, expectedEcovis: 209 },
+  ];
+
+  const parsedByRegion = new Map<SupportedRegionId, ReturnType<typeof parseRegionalExcelWorkbook>>();
+  let allRecordsPassFirestoreSchema = true;
+
+  for (const exp of regionalExpectations) {
+    const sheets = await readGiadatSheets(exp.file);
+    const parsed = parseRegionalExcelWorkbook(sheets, exp.file, exp.regionId, {
+      effectiveDate: '2026-01-01',
+    });
+    parsedByRegion.set(exp.regionId, parsed);
+
+    // Verify every single extracted record passes strict Gate 2 Firestore record builder
+    try {
+      parsed.statePrice.validRecords.forEach((rec, i) => {
+        buildFirestoreRecordDoc('state_price', `test_sp_${exp.regionId}`, rec, i);
+      });
+      parsed.ecovis.validRecords.forEach((rec, i) => {
+        buildFirestoreRecordDoc('ecovis', `test_eco_${exp.regionId}`, rec, i);
+      });
+    } catch {
+      allRecordsPassFirestoreSchema = false;
+    }
+
+    assert(
+      parsed.canProceedToMerge === true &&
+        parsed.regionCheck.ok === true &&
+        parsed.blockingErrors.length === 0 &&
+        parsed.statePrice.validRecords.length === exp.expectedState &&
+        parsed.ecovis.validRecords.length === exp.expectedEcovis &&
+        parsed.statePrice.validRecords.every((r) => r.unitPrice > 0 && r.isDemo === false) &&
+        parsed.ecovis.validRecords.every((r) => r.surveyUnitPrice > 0 && r.isDemo === false),
+      `2.2.9-1.${exp.regionId} Đọc & ánh xạ chuẩn "${exp.file}" (${parsed.statePrice.validRecords.length} Giá Nhà nước + ${parsed.ecovis.validRecords.length} ECOVIS, tách bạch 2 nguồn, không bịa giá)`
+    );
+  }
+
+  assert(
+    SUPPORTED_IMPORT_REGIONS.length === 5 && allRecordsPassFirestoreSchema,
+    '2.2.9-1.schema 100% bản ghi trích xuất từ cả 5 file Excel địa bàn đạt chuẩn schema Cloud Firestore (/dataset_records)'
+  );
+
+  // 2.2.9-2: Wrong region upload MUST be blocked
+  const nhaTrangSheets = await readGiadatSheets('bang_gia_dat_nha_trang.xlsx');
+  const mismatchCheck = parseRegionalExcelWorkbook(
+    nhaTrangSheets,
+    'bang_gia_dat_nha_trang.xlsx',
+    'dien_khanh'
+  );
+  assert(
+    mismatchCheck.regionCheck.ok === false &&
+      mismatchCheck.regionCheck.detectedRegionId === 'nha_trang' &&
+      mismatchCheck.canProceedToMerge === false &&
+      mismatchCheck.blockingErrors.some((e) => e.includes('Thành phố Nha Trang') && e.includes('Diên Khánh')),
+    '2.2.9-2 Chặn tuyệt đối khi upload sai địa bàn (file Nha Trang khi đang chọn Diên Khánh)'
+  );
+
+  // 2.2.9-3: Multi-region isolation & zero duplicates on re-upload
+  const ksParsed = parsedByRegion.get('khanh_son')!;
+  const clParsed = parsedByRegion.get('cam_lam')!;
+  const ntParsed = parsedByRegion.get('nha_trang')!;
+
+  // Start with Khánh Sơn existing -> import Cam Lâm (replace_region) -> Khánh Sơn 100% preserved!
+  const clIntoKsState = buildRegionalDatasetMergePlan<StateLandPriceRecord>({
+    datasetKind: 'state_price',
+    regionId: 'cam_lam',
+    mode: 'replace_region',
+    existingRecords: ksParsed.statePrice.validRecords,
+    incomingRecords: clParsed.statePrice.validRecords,
+  });
+  const clIntoKsEcovis = buildRegionalDatasetMergePlan<EcovisRecord>({
+    datasetKind: 'ecovis',
+    regionId: 'cam_lam',
+    mode: 'replace_region',
+    existingRecords: ksParsed.ecovis.validRecords,
+    incomingRecords: clParsed.ecovis.validRecords,
+  });
+
+  // Then import Nha Trang into (Khánh Sơn + Cam Lâm) -> both Khánh Sơn & Cam Lâm preserved!
+  const ntIntoCombinedState = buildRegionalDatasetMergePlan<StateLandPriceRecord>({
+    datasetKind: 'state_price',
+    regionId: 'nha_trang',
+    mode: 'replace_region',
+    existingRecords: clIntoKsState.finalRecords,
+    incomingRecords: ntParsed.statePrice.validRecords,
+  });
+
+  // Re-upload the EXACT same Cam Lâm file into (KS + CL + NT) -> 0 new, 0 updated, 0 duplicates!
+  const clReuploadState = buildRegionalDatasetMergePlan<StateLandPriceRecord>({
+    datasetKind: 'state_price',
+    regionId: 'cam_lam',
+    mode: 'replace_region',
+    existingRecords: ntIntoCombinedState.finalRecords,
+    incomingRecords: clParsed.statePrice.validRecords,
+  });
+
+  assert(
+    clIntoKsState.otherRegionsPreservedCount === 214 &&
+      clIntoKsState.newCount === 287 &&
+      clIntoKsState.finalRecords.length === 214 + 287 &&
+      clIntoKsEcovis.otherRegionsPreservedCount === 209 &&
+      clIntoKsEcovis.newCount === 325 &&
+      clIntoKsEcovis.finalRecords.length === 209 + 325 &&
+      ntIntoCombinedState.otherRegionsPreservedCount === 214 + 287 &&
+      ntIntoCombinedState.finalRecords.length === 214 + 287 + 90 &&
+      clReuploadState.isExactNoOpReupload === true &&
+      clReuploadState.newCount === 0 &&
+      clReuploadState.updatedCount === 0 &&
+      clReuploadState.unchangedCount === 287 &&
+      clReuploadState.otherRegionsPreservedCount === 214 + 90 &&
+      clReuploadState.finalRecords.length === 214 + 287 + 90,
+    '2.2.9-3 Import nhiều địa bàn bảo toàn 100% dữ liệu địa bàn khác (KS+CL+NT = 591 NN) và upload lại cùng file không sinh bản ghi trùng lặp'
+  );
+
+  // 2.2.9-4: Version metadata formatting & parsing stays within Firestore Rules 600-char limit
+  const encodedNotes = formatRegionalImportNotes(
+    {
+      regionLabel: 'Huyện Cam Lâm',
+      modeLabel: 'Thay thế địa bàn',
+      newCount: 287,
+      updatedCount: 0,
+      unchangedCount: 0,
+      preservedOtherRegionsCount: 214,
+      stateCount: 287,
+      ecovisCount: 325,
+    },
+    'Cập nhật đợt 1'
+  );
+  const parsedMeta = parseVersionMetadataDetails({
+    versionLabel: 'Giá Nhà nước · Cam Lâm (2026-01-01)',
+    sourceFileName: 'bang_gia_dat_cam_lam.xlsx',
+    notes: encodedNotes,
+  });
+  assert(
+    encodedNotes.length <= 600 &&
+      parsedMeta.regionLabel === 'Huyện Cam Lâm' &&
+      parsedMeta.modeLabel === 'Thay thế địa bàn' &&
+      parsedMeta.customNotes === 'Cập nhật đợt 1' &&
+      Boolean(parsedMeta.summaryBadge?.includes('Mới: 287')),
+    '2.2.9-4 Ghi nhận & phân tích metadata phiên bản theo địa bàn nằm gọn trong giới hạn 600 ký tự của firestore.rules'
+  );
+
+  // 2.2.9-5: Safe single-version deletion (mocked Firestore adapter — zero orphans, strict scope, active fallback & Rules lock)
+  const makeMockDeleteHarness = (options?: {
+    simulatePermissionDenied?: boolean;
+    simulatePartialRemaining?: boolean;
+  }) => {
+    const versions = new Map<string, Record<string, unknown>>([
+      ['sp_v1', { versionId: 'sp_v1', datasetKind: 'state_price', commitState: 'committed' }],
+      ['sp_v2', { versionId: 'sp_v2', datasetKind: 'state_price', commitState: 'committed' }],
+      ['eco_v1', { versionId: 'eco_v1', datasetKind: 'ecovis', commitState: 'committed' }],
+    ]);
+    const active = new Map<string, Record<string, unknown>>([
+      ['state_price', { datasetKind: 'state_price', activeVersionId: 'sp_v2' }],
+      ['ecovis', { datasetKind: 'ecovis', activeVersionId: 'eco_v1' }],
+    ]);
+    const records = new Map<string, { datasetKind: string; versionId: string }>([
+      ['sp_v1_r1', { datasetKind: 'state_price', versionId: 'sp_v1' }],
+      ['sp_v1_r2', { datasetKind: 'state_price', versionId: 'sp_v1' }],
+      ['sp_v2_r1', { datasetKind: 'state_price', versionId: 'sp_v2' }],
+      ['eco_v1_r1', { datasetKind: 'ecovis', versionId: 'eco_v1' }],
+    ]);
+
+    const adapter: FirestoreVersionDeleteAdapter = {
+      assertAdmin: () => ({ uid: 'admin_uid', email: 'linhnk2013@gmail.com' }),
+      getVersionDoc: async (id) => ({ exists: versions.has(id), data: versions.get(id) ?? null }),
+      getActivePointerDoc: async (kind) => ({ exists: active.has(kind), data: active.get(kind) ?? null }),
+      switchActivePointerToFallback: async ({ datasetKind, fallbackVersionId }) => {
+        const fromId = String(active.get(datasetKind)?.activeVersionId ?? '');
+        active.set(datasetKind, { datasetKind, activeVersionId: fallbackVersionId });
+        return { eventId: 'evt_mock_rollback', fromVersionId: fromId, toVersionId: fallbackVersionId };
+      },
+      listRecordIdsForVersion: async (kind, versionId) =>
+        Array.from(records.entries())
+          .filter(([, v]) => v.datasetKind === kind && v.versionId === versionId)
+          .map(([k]) => k),
+      deleteRecordBatch: async (ids) => {
+        if (options?.simulatePermissionDenied) {
+          throw new Error('FirebaseError: permission-denied');
+        }
+        ids.forEach((id) => records.delete(id));
+      },
+      countRemainingRecordsForVersion: async (kind, versionId) => {
+        if (options?.simulatePartialRemaining) return 1;
+        return Array.from(records.values()).filter(
+          (v) => v.datasetKind === kind && v.versionId === versionId
+        ).length;
+      },
+      deleteVersionDoc: async (id) => {
+        if (options?.simulatePermissionDenied) {
+          throw new Error('FirebaseError: permission-denied');
+        }
+        versions.delete(id);
+      },
+    };
+
+    return { adapter, versions, active, records };
+  };
+
+  // Case A: Delete inactive version sp_v1 -> deletes ONLY sp_v1 records + sp_v1 doc; sp_v2 and eco_v1 untouched!
+  const hA = makeMockDeleteHarness();
+  const delInactiveRes = await deleteDatasetVersionSafely(
+    { datasetKind: 'state_price', versionId: 'sp_v1' },
+    { adapter: hA.adapter }
+  );
+
+  // Case B: Delete active version sp_v2 WITHOUT fallback -> blocked, nothing deleted!
+  const hB = makeMockDeleteHarness();
+  let activeNoFallbackBlocked = false;
+  try {
+    await deleteDatasetVersionSafely(
+      { datasetKind: 'state_price', versionId: 'sp_v2' },
+      { adapter: hB.adapter }
+    );
+  } catch (err) {
+    activeNoFallbackBlocked = err instanceof Error && err.message.includes('đang được kích hoạt');
+  }
+
+  // Case C: Delete active version sp_v2 WITH fallback sp_v1 -> switches active to sp_v1 FIRST, then deletes sp_v2!
+  const hC = makeMockDeleteHarness();
+  const delActiveWithFallbackRes = await deleteDatasetVersionSafely(
+    { datasetKind: 'state_price', versionId: 'sp_v2', fallbackVersionId: 'sp_v1' },
+    { adapter: hC.adapter }
+  );
+
+  // Case D: Mid-delete remaining records > 0 -> preserves version metadata (no orphan records without metadata)
+  const hD = makeMockDeleteHarness({ simulatePartialRemaining: true });
+  let partialDeletePreservedMeta = false;
+  try {
+    await deleteDatasetVersionSafely(
+      { datasetKind: 'state_price', versionId: 'sp_v1' },
+      { adapter: hD.adapter }
+    );
+  } catch (err) {
+    partialDeletePreservedMeta =
+      err instanceof Error && err.message.includes('tránh dữ liệu mồ côi') && hD.versions.has('sp_v1');
+  }
+
+  // Case E: Live firestore.rules permission-denied -> surfaces clear Rules-lock message & leaves everything intact
+  const hE = makeMockDeleteHarness({ simulatePermissionDenied: true });
+  let rulesLockReportedCleanly = false;
+  try {
+    await deleteDatasetVersionSafely(
+      { datasetKind: 'state_price', versionId: 'sp_v1' },
+      { adapter: hE.adapter }
+    );
+  } catch (err) {
+    rulesLockReportedCleanly =
+      err instanceof Error &&
+      err.message.includes('allow delete: if false') &&
+      hE.versions.has('sp_v1') &&
+      hE.records.has('sp_v1_r1');
+  }
+
+  assert(
+    delInactiveRes.deletedRecordCount === 2 &&
+      !hA.versions.has('sp_v1') &&
+      hA.versions.has('sp_v2') &&
+      hA.versions.has('eco_v1') &&
+      hA.records.has('sp_v2_r1') &&
+      hA.records.has('eco_v1_r1') &&
+      activeNoFallbackBlocked &&
+      hB.versions.has('sp_v2') &&
+      hB.records.has('sp_v2_r1') &&
+      delActiveWithFallbackRes.switchedActiveToVersionId === 'sp_v1' &&
+      hC.active.get('state_price')?.activeVersionId === 'sp_v1' &&
+      !hC.versions.has('sp_v2') &&
+      hC.versions.has('sp_v1') &&
+      partialDeletePreservedMeta &&
+      rulesLockReportedCleanly,
+    '2.2.9-5 Xóa phiên bản an toàn: chỉ xóa đúng phạm vi phiên bản chọn, bảo vệ phiên bản đang kích hoạt, chống dữ liệu mồ côi và báo rõ khóa firestore.rules khi bị từ chối'
+  );
+
+  // 2.2.9-6: Static UI & Security Rules audit (Task 1, Task 2, Task 8)
+  const dataMgmtSource229 = fs.readFileSync(
+    'src/components/modules/DataManagementModule.tsx',
+    'utf-8'
+  );
+  const firestoreRulesSource229 = fs.readFileSync('firestore.rules', 'utf-8');
+  assert(
+    !dataMgmtSource229.includes('Tải mẫu Excel') &&
+      !dataMgmtSource229.includes('Tải mẫu JSON') &&
+      !dataMgmtSource229.includes('downloadExcelTemplate') &&
+      !dataMgmtSource229.includes('downloadJsonTemplate') &&
+      dataMgmtSource229.includes('Xóa dữ liệu') &&
+      dataMgmtSource229.includes('Xác nhận xóa dữ liệu') &&
+      dataMgmtSource229.includes('Nhập Excel theo địa bàn') &&
+      dataMgmtSource229.includes('Xuất JSON') &&
+      firestoreRulesSource229.includes('allow delete: if false;'),
+    '2.2.9-6 Đã gỡ bỏ hoàn toàn "Tải mẫu Excel" & "Tải mẫu JSON", có đầy đủ nút "Xóa dữ liệu" + modal xác nhận + luồng "Nhập Excel theo địa bàn", giữ nguyên Xuất JSON & firestore.rules'
   );
 
   console.log('\n==================================================================');
