@@ -23,20 +23,44 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { auth, db, FIXED_ADMIN_EMAIL } from '../firebase';
 import {
   computeAnchorHash,
   type VerifiedSegmentAnchor,
 } from '../utils/roadSegmentMatcher';
+import { haversineDistanceMeters } from '../utils/osmRoadGeometry';
 
 export const SEGMENT_ANCHOR_DOC_PREFIX = 'seg_anchor_v1_';
 const LOCAL_STORAGE_KEY = 'khanh_hoa_verified_segment_anchors_v1';
 const PDF_COLLECTION = 'pdf_documents';
 const MAX_APPENDIX_NOTE_CHARS = 480;
 const ANCHORS_PER_CHUNK = 7;
+const PDF_QUERY_PAGE_SIZE = 100;
+const MAX_PDF_SCAN_PAGES = 5;
+
+export type SegmentAnchorDataSource = 'firestore' | 'firestore_empty' | 'cache_fallback';
+
+export interface FetchSegmentAnchorsResult {
+  anchors: VerifiedSegmentAnchor[];
+  source: SegmentAnchorDataSource;
+  firestoreReachable: boolean;
+  errorMessage: string | null;
+  truncatedByLimit?: boolean;
+}
+
+export interface SegmentAnchorCacheAdapter {
+  load: () => VerifiedSegmentAnchor[];
+  save: (anchors: VerifiedSegmentAnchor[]) => void;
+  clear: () => void;
+}
 
 // Compact wire format inside `appendixNote`: [anchorHash, startLat, startLng, endLat, endLng]
 type CompactAnchorTuple = [string, number, number, number, number];
@@ -79,6 +103,21 @@ function saveLocalAnchors(anchors: VerifiedSegmentAnchor[]): void {
   }
 }
 
+function clearLocalAnchors(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(LOCAL_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const browserCacheAdapter: SegmentAnchorCacheAdapter = {
+  load: loadLocalAnchors,
+  save: saveLocalAnchors,
+  clear: clearLocalAnchors,
+};
+
 function parseChunkDoc(
   appendixNote: string,
   effectiveDate: string
@@ -117,48 +156,143 @@ function parseChunkDoc(
 }
 
 /**
- * Fetches all Admin-verified road segment anchors from Cloud Firestore (`giadat`),
- * merging local metadata (segmentKey/note) when available.
+ * Pure cache-coherence resolver separating:
+ * 1) Firestore read succeeded with anchors -> overwrite cache & return source='firestore'
+ * 2) Firestore read succeeded with 0 anchors -> CLEAR stale cache & return [] (source='firestore_empty')
+ * 3) Firestore read failed -> return fallback cache clearly marked source='cache_fallback'
  */
-export async function fetchVerifiedSegmentAnchors(): Promise<VerifiedSegmentAnchor[]> {
-  const localList = loadLocalAnchors();
+export async function resolveSegmentAnchorsWithCache(params: {
+  fetchRemote: () => Promise<{ anchors: VerifiedSegmentAnchor[]; truncatedByLimit?: boolean }>;
+  cache?: SegmentAnchorCacheAdapter;
+}): Promise<FetchSegmentAnchorsResult> {
+  const cache = params.cache ?? browserCacheAdapter;
+  const localList = cache.load();
   const localByHash = new Map(localList.map((a) => [a.anchorHash, a]));
 
   try {
-    const q = query(
-      collection(db, PDF_COLLECTION),
-      where('visibility', '==', 'public'),
-      limit(100)
-    );
-    const snap = await getDocs(q);
+    const remoteRes = await params.fetchRemote();
     const remoteByHash = new Map<string, VerifiedSegmentAnchor>();
 
-    for (const d of snap.docs) {
-      if (!isInternalSegmentAnchorDocId(d.id)) continue;
-      const data = d.data();
-      const entries = parseChunkDoc(
-        String(data.appendixNote ?? ''),
-        String(data.effectiveDate ?? '')
-      );
-      for (const entry of entries) {
-        const localMatch = localByHash.get(entry.anchorHash);
-        remoteByHash.set(entry.anchorHash, {
-          ...entry,
-          segmentKey: localMatch?.segmentKey || entry.segmentKey,
-          note: localMatch?.note,
-        });
-      }
+    for (const entry of remoteRes.anchors) {
+      const localMatch = localByHash.get(entry.anchorHash);
+      remoteByHash.set(entry.anchorHash, {
+        ...entry,
+        segmentKey: localMatch?.segmentKey || entry.segmentKey,
+        note: localMatch?.note ?? entry.note,
+      });
     }
 
     const merged = Array.from(remoteByHash.values());
     if (merged.length > 0) {
-      saveLocalAnchors(merged);
-      return merged;
+      cache.save(merged);
+      return {
+        anchors: merged,
+        source: 'firestore',
+        firestoreReachable: true,
+        errorMessage: null,
+        truncatedByLimit: remoteRes.truncatedByLimit,
+      };
     }
-    return localList;
-  } catch {
-    return localList;
+
+    // Firestore read succeeded and confirmed zero anchors exist: clear old local cache
+    // so deleted anchors can NEVER resurrect from stale localStorage.
+    cache.clear();
+    return {
+      anchors: [],
+      source: 'firestore_empty',
+      firestoreReachable: true,
+      errorMessage: null,
+      truncatedByLimit: remoteRes.truncatedByLimit,
+    };
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Không thể đọc mốc tọa độ đoạn đường từ Cloud Firestore.';
+    return {
+      anchors: localList,
+      source: 'cache_fallback',
+      firestoreReachable: false,
+      errorMessage: message,
+    };
   }
+}
+
+/**
+ * Fetches all public `/pdf_documents` pages (1 page when < 100 docs -> 0 extra read cost;
+ * paginates up to MAX_PDF_SCAN_PAGES only if page hits 100 so normal PDFs don't hide anchor chunks).
+ */
+async function scanPublicPdfAnchorDocs(): Promise<{
+  docs: QueryDocumentSnapshot<DocumentData>[];
+  truncatedByLimit: boolean;
+}> {
+  const matchedAnchorDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  let truncatedByLimit = false;
+
+  for (let page = 0; page < MAX_PDF_SCAN_PAGES; page++) {
+    const q: Query<DocumentData> = cursor
+      ? query(
+          collection(db, PDF_COLLECTION),
+          where('visibility', '==', 'public'),
+          startAfter(cursor),
+          limit(PDF_QUERY_PAGE_SIZE)
+        )
+      : query(
+          collection(db, PDF_COLLECTION),
+          where('visibility', '==', 'public'),
+          limit(PDF_QUERY_PAGE_SIZE)
+        );
+
+    const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+    for (const d of snap.docs) {
+      if (isInternalSegmentAnchorDocId(d.id)) {
+        matchedAnchorDocs.push(d);
+      }
+    }
+
+    if (snap.docs.length < PDF_QUERY_PAGE_SIZE) {
+      break;
+    }
+
+    cursor = snap.docs[snap.docs.length - 1];
+    if (page === MAX_PDF_SCAN_PAGES - 1) {
+      truncatedByLimit = true;
+    }
+  }
+
+  return { docs: matchedAnchorDocs, truncatedByLimit };
+}
+
+/**
+ * Fetches all Admin-verified road segment anchors from Cloud Firestore (`giadat`)
+ * with explicit data-source status (`firestore` | `firestore_empty` | `cache_fallback`).
+ */
+export async function fetchVerifiedSegmentAnchorsWithStatus(): Promise<FetchSegmentAnchorsResult> {
+  return resolveSegmentAnchorsWithCache({
+    fetchRemote: async () => {
+      const { docs, truncatedByLimit } = await scanPublicPdfAnchorDocs();
+      const entries: VerifiedSegmentAnchor[] = [];
+      for (const d of docs) {
+        const data = d.data();
+        const parsed = parseChunkDoc(
+          String(data.appendixNote ?? ''),
+          String(data.effectiveDate ?? '')
+        );
+        entries.push(...parsed);
+      }
+      return { anchors: entries, truncatedByLimit };
+    },
+  });
+}
+
+/**
+ * Fetches all Admin-verified road segment anchors from Cloud Firestore (`giadat`),
+ * merging local metadata (segmentKey/note) when available.
+ */
+export async function fetchVerifiedSegmentAnchors(): Promise<VerifiedSegmentAnchor[]> {
+  const res = await fetchVerifiedSegmentAnchorsWithStatus();
+  return res.anchors;
 }
 
 function assertAdminForAnchors(): { uid: string; email: string } {
@@ -206,6 +340,13 @@ function buildChunkPayloads(anchors: VerifiedSegmentAnchor[]): string[] {
   return chunks;
 }
 
+export interface SegmentAnchorMutationDeps {
+  assertAdmin?: () => { uid: string; email: string };
+  fetchStatus?: () => Promise<FetchSegmentAnchorsResult>;
+  syncToFirestore?: (anchors: VerifiedSegmentAnchor[]) => Promise<void>;
+  cache?: SegmentAnchorCacheAdapter;
+}
+
 /**
  * Persists the complete set of Admin-verified segment anchors to Cloud Firestore
  * using `/pdf_documents/seg_anchor_v1_XX` chunk docs (strictly obeying existing firestore.rules).
@@ -219,12 +360,13 @@ async function syncVerifiedAnchorsToFirestore(
   const dateLabel = nowIso.slice(0, 10);
 
   // Discover existing chunk docs so stale trailing chunks can be removed cleanly
-  const existingSnap = await getDocs(
-    query(collection(db, PDF_COLLECTION), where('visibility', '==', 'public'), limit(100))
-  );
-  const existingChunkIds = new Set(
-    existingSnap.docs.map((d) => d.id).filter(isInternalSegmentAnchorDocId)
-  );
+  const { docs: existingAnchorDocs, truncatedByLimit } = await scanPublicPdfAnchorDocs();
+  if (truncatedByLimit) {
+    throw new Error(
+      'Dữ liệu trên Cloud Firestore vượt quá giới hạn trang quét an toàn (truncatedByLimit = true). Đã chặn thao tác ghi/xóa chunk để không làm mất mốc đã xác minh.'
+    );
+  }
+  const existingChunkIds = new Set(existingAnchorDocs.map((d) => d.id));
 
   const writtenIds = new Set<string>();
 
@@ -272,20 +414,80 @@ async function syncVerifiedAnchorsToFirestore(
   }
 }
 
-/**
- * Saves or updates a single Admin-verified road segment anchor in Cloud Firestore + localStorage.
- */
-export async function upsertVerifiedSegmentAnchor(params: {
-  segmentKey: string;
+function assertValidAnchorCoordinates(params: {
   startLat: number;
   startLng: number;
   endLat: number;
   endLng: number;
-  note?: string;
-}): Promise<VerifiedSegmentAnchor[]> {
-  const admin = assertAdminForAnchors();
+}): void {
+  const { startLat, startLng, endLat, endLng } = params;
+  const allFinite =
+    Number.isFinite(startLat) &&
+    Number.isFinite(startLng) &&
+    Number.isFinite(endLat) &&
+    Number.isFinite(endLng);
+  if (!allFinite) {
+    throw new Error('Tọa độ Điểm đầu (A) hoặc Điểm cuối (B) không hợp lệ.');
+  }
+  if (
+    startLat < -90 ||
+    startLat > 90 ||
+    endLat < -90 ||
+    endLat > 90 ||
+    startLng < -180 ||
+    startLng > 180 ||
+    endLng < -180 ||
+    endLng > 180
+  ) {
+    throw new Error('Tọa độ nằm ngoài phạm vi hợp lệ WGS84 (LAT [-90, 90], LON [-180, 180]).');
+  }
+  if (
+    (Math.abs(startLat) < 1e-6 && Math.abs(startLng) < 1e-6) ||
+    (Math.abs(endLat) < 1e-6 && Math.abs(endLng) < 1e-6)
+  ) {
+    throw new Error('Không chấp nhận tọa độ mặc định (0, 0) cho Điểm đầu (A) hoặc Điểm cuối (B).');
+  }
+  const spanMeters = haversineDistanceMeters(startLat, startLng, endLat, endLng);
+  if (spanMeters < 5) {
+    throw new Error('Điểm đầu (A) và Điểm cuối (B) quá gần nhau (< 5 m).');
+  }
+}
+
+/**
+ * Saves or updates a single Admin-verified road segment anchor in Cloud Firestore + localStorage.
+ * Strictly blocks mutation if Firestore is unreachable OR if anchor scan was truncated by page limit.
+ */
+export async function upsertVerifiedSegmentAnchor(
+  params: {
+    segmentKey: string;
+    startLat: number;
+    startLng: number;
+    endLat: number;
+    endLng: number;
+    note?: string;
+  },
+  deps?: SegmentAnchorMutationDeps
+): Promise<VerifiedSegmentAnchor[]> {
+  const assertAdminFn = deps?.assertAdmin ?? assertAdminForAnchors;
+  const fetchStatusFn = deps?.fetchStatus ?? fetchVerifiedSegmentAnchorsWithStatus;
+  const syncFn = deps?.syncToFirestore ?? syncVerifiedAnchorsToFirestore;
+  const cache = deps?.cache ?? browserCacheAdapter;
+
+  const admin = assertAdminFn();
+  assertValidAnchorCoordinates(params);
+
   const anchorHash = computeAnchorHash(params.segmentKey);
-  const current = await fetchVerifiedSegmentAnchors();
+  const currentRes = await fetchStatusFn();
+  if (!currentRes.firestoreReachable) {
+    throw new Error(
+      `Không thể đọc danh sách mốc hiện tại trên Cloud Firestore để đồng bộ an toàn (${currentRes.errorMessage || 'mất kết nối'}). Đã hủy thao tác ghi để tránh ghi đè dữ liệu.`
+    );
+  }
+  if (currentRes.truncatedByLimit) {
+    throw new Error(
+      'Danh sách mốc đoạn đường trên Cloud Firestore chưa được đọc đầy đủ (truncatedByLimit = true). Đã chặn thao tác lưu để tuyệt đối không ghi đè hoặc làm mất các mốc đã xác minh.'
+    );
+  }
 
   const updatedEntry: VerifiedSegmentAnchor = {
     segmentKey: params.segmentKey,
@@ -300,27 +502,49 @@ export async function upsertVerifiedSegmentAnchor(params: {
   };
 
   const next = [
-    ...current.filter((a) => a.anchorHash !== anchorHash),
+    ...currentRes.anchors.filter((a) => a.anchorHash !== anchorHash),
     updatedEntry,
   ];
 
-  await syncVerifiedAnchorsToFirestore(next);
-  saveLocalAnchors(next);
+  await syncFn(next);
+  cache.save(next);
   return next;
 }
 
 /**
  * Removes an Admin-verified road segment anchor (reverting that segment to unverified).
+ * Strictly blocks deletion if Firestore is unreachable OR if anchor scan was truncated by page limit.
  */
 export async function removeVerifiedSegmentAnchor(
-  segmentKey: string
+  segmentKey: string,
+  deps?: SegmentAnchorMutationDeps
 ): Promise<VerifiedSegmentAnchor[]> {
-  assertAdminForAnchors();
-  const anchorHash = computeAnchorHash(segmentKey);
-  const current = await fetchVerifiedSegmentAnchors();
-  const next = current.filter((a) => a.anchorHash !== anchorHash);
+  const assertAdminFn = deps?.assertAdmin ?? assertAdminForAnchors;
+  const fetchStatusFn = deps?.fetchStatus ?? fetchVerifiedSegmentAnchorsWithStatus;
+  const syncFn = deps?.syncToFirestore ?? syncVerifiedAnchorsToFirestore;
+  const cache = deps?.cache ?? browserCacheAdapter;
 
-  await syncVerifiedAnchorsToFirestore(next);
-  saveLocalAnchors(next);
+  assertAdminFn();
+  const anchorHash = computeAnchorHash(segmentKey);
+  const currentRes = await fetchStatusFn();
+  if (!currentRes.firestoreReachable) {
+    throw new Error(
+      `Không thể đọc danh sách mốc hiện tại trên Cloud Firestore (${currentRes.errorMessage || 'mất kết nối'}). Đã hủy thao tác xóa để bảo vệ dữ liệu.`
+    );
+  }
+  if (currentRes.truncatedByLimit) {
+    throw new Error(
+      'Danh sách mốc đoạn đường trên Cloud Firestore chưa được đọc đầy đủ (truncatedByLimit = true). Đã chặn thao tác xóa để tuyệt đối không ghi đè hoặc làm mất các mốc đã xác minh.'
+    );
+  }
+  const next = currentRes.anchors.filter((a) => a.anchorHash !== anchorHash);
+
+  await syncFn(next);
+  if (next.length === 0) {
+    cache.clear();
+  } else {
+    cache.save(next);
+  }
   return next;
 }
+

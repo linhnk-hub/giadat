@@ -16,6 +16,21 @@ import type { ReverseGeocodeResult } from '../types/valuation';
 
 export type OcrCoordinateConfidence = 'high' | 'medium' | 'low';
 
+export type OcrCoordinateConsensus =
+  | 'confirmed_multi_pass'
+  | 'single_pass_only'
+  | 'conflicting_passes'
+  | 'none';
+
+export interface OcrCoordinatePassCandidate {
+  passName: string;
+  latitude: number;
+  longitude: number;
+  confidence: OcrCoordinateConfidence;
+  matchedText: string;
+  downgradeReasons: string[];
+}
+
 export interface OcrCoordinateCandidate {
   latitude: number;
   longitude: number;
@@ -29,6 +44,12 @@ export interface OcrCoordinateCandidate {
   matchedText: string;
   confidenceScore: number;
   confidence: OcrCoordinateConfidence;
+  latDecimals: number;
+  lonDecimals: number;
+  hadCharSubstitution: boolean;
+  hadWhitespaceRepair: boolean;
+  hadLabelVariant: boolean;
+  downgradeReasons: string[];
 }
 
 export interface OcrParsedAddress {
@@ -47,6 +68,15 @@ export interface ParsedImageOcrResult {
   coordinateFormat: OcrCoordinateCandidate['format'] | null;
   coordinateMatchedText: string | null;
   coordinateConfidence: OcrCoordinateConfidence | null;
+  coordinateConsensus?: OcrCoordinateConsensus;
+  coordinatePassCount?: number;
+  coordinateConflictMeters?: number | null;
+  coordinateReviewReasons?: string[];
+  coordinatePassCandidates?: OcrCoordinatePassCandidate[];
+  coordinateHadCharSubstitution?: boolean;
+  coordinateHadWhitespaceRepair?: boolean;
+  coordinateHadLabelVariant?: boolean;
+  coordinateMinDecimals?: number | null;
   invalidCoordinateDetected: boolean;
   address: OcrParsedAddress;
   detectedLandType: string;
@@ -63,32 +93,131 @@ export interface ReconciledLocationResult {
   matchedCatalog: boolean;
 }
 
+interface SanitizedNumericMeta {
+  cleaned: string;
+  hadCharSubstitution: boolean;
+  hadInternalWhitespace: boolean;
+}
+
 /**
  * Fix common OCR character confusions inside numeric coordinate tokens
- * (e.g., O/o -> 0, l/I -> 1, decimal comma -> dot).
+ * (e.g., O/o/Q/q -> 0, l/I/| -> 1, decimal comma -> dot) while recording
+ * whether any substitution or internal whitespace removal occurred.
  */
-function sanitizeNumericToken(raw: string): string {
-  return raw
-    .trim()
+function sanitizeNumericTokenWithMeta(raw: string): SanitizedNumericMeta {
+  const trimmed = raw.trim();
+  const hadCharSubstitution = /[OoQqIl|]/.test(trimmed);
+  const hadInternalWhitespace = /\s/.test(trimmed);
+  const cleaned = trimmed
     .replace(/[OoQq]/g, '0')
     .replace(/[lI|]/g, '1')
     .replace(/,/g, '.')
     .replace(/\s+/g, '')
     .replace(/[^\d.+-]/g, '');
+  return { cleaned, hadCharSubstitution, hadInternalWhitespace };
+}
+
+function sanitizeNumericToken(raw: string): string {
+  return sanitizeNumericTokenWithMeta(raw).cleaned;
+}
+
+function parseStrictCoordNumberWithMeta(raw: string): {
+  value: number | null;
+  decimals: number;
+  hadCharSubstitution: boolean;
+  hadInternalWhitespace: boolean;
+} {
+  const meta = sanitizeNumericTokenWithMeta(raw);
+  if (!/^[+-]?\d{1,3}(?:\.\d+)?$/.test(meta.cleaned)) {
+    return {
+      value: null,
+      decimals: 0,
+      hadCharSubstitution: meta.hadCharSubstitution,
+      hadInternalWhitespace: meta.hadInternalWhitespace,
+    };
+  }
+  const num = Number(meta.cleaned);
+  const dotIdx = meta.cleaned.indexOf('.');
+  const decimals = dotIdx >= 0 ? meta.cleaned.length - dotIdx - 1 : 0;
+  return {
+    value: Number.isFinite(num) ? num : null,
+    decimals,
+    hadCharSubstitution: meta.hadCharSubstitution,
+    hadInternalWhitespace: meta.hadInternalWhitespace,
+  };
 }
 
 function parseStrictCoordNumber(raw: string): number | null {
-  const cleaned = sanitizeNumericToken(raw);
-  if (!/^[+-]?\d{1,3}(?:\.\d+)?$/.test(cleaned)) return null;
-  const num = Number(cleaned);
-  return Number.isFinite(num) ? num : null;
+  return parseStrictCoordNumberWithMeta(raw).value;
 }
 
-function countDecimalDigits(raw: string): number {
-  const cleaned = sanitizeNumericToken(raw);
-  const dotIdx = cleaned.indexOf('.');
-  if (dotIdx < 0) return 0;
-  return cleaned.length - dotIdx - 1;
+const UNIT_FOLLOWING_REGEX =
+  /^\s*(?:m2|m²|ha|km|cm|mm|m\b|vnd|vnđ|đ|%|kg|°[cf]|giờ|phút|giây|năm)\b/i;
+
+/**
+ * Carefully repair OCR-broken horizontal whitespace inside a single coordinate token
+ * (e.g. "108 . 945840", "108. 945840", "108.94 5840") WITHOUT ever merging unrelated
+ * numbers, house numbers + coordinates ("43 108 945840"), units ("108.5 m2"),
+ * or separate LAT LON pairs ("12.34 108.94").
+ */
+export function repairCoordinateWhitespace(text: string): {
+  text: string;
+  repairedTokens: Set<string>;
+} {
+  const repairedTokens = new Set<string>();
+  if (!text) return { text: '', repairedTokens };
+
+  // Pass A: horizontal whitespace immediately around decimal separator
+  // e.g. "108 . 945840", "12. 025678", "108 , 945840"
+  let out = text.replace(
+    /(^|[^\d.])([+-]?[\dOoQqIl|]{1,3})([ \t]*)([.,])([ \t]*)([\dOoQqIl|]{3,8})(?=$|[^\d./\-:])/g,
+    (full, prefix, intPart, spBefore, sep, spAfter, fracPart, offset, source) => {
+      if (!spBefore && !spAfter) return full;
+      const tail = source.slice(offset + full.length, offset + full.length + 12);
+      if (UNIT_FOLLOWING_REGEX.test(tail)) return full;
+      const intVal = Number(sanitizeNumericToken(intPart));
+      if (!Number.isFinite(intVal) || Math.abs(intVal) > 180) return full;
+      const repaired = `${intPart}${sep}${fracPart}`;
+      repairedTokens.add(sanitizeNumericToken(repaired));
+      return `${prefix}${repaired}`;
+    }
+  );
+
+  // Pass B: horizontal whitespace splitting the fractional digits of a coordinate
+  // e.g. "108.94 5840" -> "108.945840", ONLY when the second group is purely digits
+  // (not followed by '.', ',', ':', '/', '-', or units) and combined decimals are 4..9.
+  out = out.replace(
+    /(^|[^\d.])([+-]?[\dOoQqIl|]{1,3})([.,])(\d{1,4})[ \t]+(\d{2,5})(?![A-Za-z\d.,:\/\-])(?=$|[ \t\r\n,;)|°*NSEW])/g,
+    (full, prefix, intPart, sep, frac1, frac2, offset, source) => {
+      const combinedFracLen = frac1.length + frac2.length;
+      if (combinedFracLen < 4 || combinedFracLen > 9) return full;
+      const tail = source.slice(offset + full.length, offset + full.length + 12);
+      if (UNIT_FOLLOWING_REGEX.test(tail)) return full;
+
+      const intVal = Number(sanitizeNumericToken(intPart));
+      if (!Number.isFinite(intVal) || Math.abs(intVal) > 180) return full;
+
+      // Avoid merging a 4-digit year (e.g. "12.05 2025")
+      const frac2Clean = sanitizeNumericToken(frac2);
+      if (/^(?:19|20)\d{2}$/.test(frac2Clean)) return full;
+
+      const repaired = `${intPart}${sep}${frac1}${frac2}`;
+      repairedTokens.add(sanitizeNumericToken(repaired));
+      return `${prefix}${repaired}`;
+    }
+  );
+
+  return { text: out, repairedTokens };
+}
+
+function isStandardLatLabel(label: string): boolean {
+  const norm = normalizeVietnameseText(label).replace(/\s+/g, ' ').trim();
+  return norm === 'lat' || norm === 'latitude' || norm === 'vi do';
+}
+
+function isStandardLonLabel(label: string): boolean {
+  const norm = normalizeVietnameseText(label).replace(/\s+/g, ' ').trim();
+  return norm === 'lon' || norm === 'long' || norm === 'longitude' || norm === 'lng' || norm === 'kinh do';
 }
 
 function isInKhanhHoaOrVietnam(lat: number, lng: number): 'khanh_hoa' | 'vietnam' | 'world' {
@@ -130,18 +259,31 @@ function dmsToDecimal(
   minRaw: string,
   secRaw: string | undefined,
   hemisphere?: string
-): number | null {
-  const deg = parseStrictCoordNumber(degRaw);
-  const min = parseStrictCoordNumber(minRaw);
-  const sec = secRaw !== undefined && secRaw.trim() !== '' ? parseStrictCoordNumber(secRaw) : 0;
+): { value: number | null; hadCharSubstitution: boolean } {
+  const degMeta = parseStrictCoordNumberWithMeta(degRaw);
+  const minMeta = parseStrictCoordNumberWithMeta(minRaw);
+  const secMeta =
+    secRaw !== undefined && secRaw.trim() !== ''
+      ? parseStrictCoordNumberWithMeta(secRaw)
+      : { value: 0, decimals: 0, hadCharSubstitution: false, hadInternalWhitespace: false };
 
-  if (deg === null || min === null || sec === null) return null;
-  if (min < 0 || min >= 60 || sec < 0 || sec >= 60) return null;
+  const hadCharSubstitution =
+    degMeta.hadCharSubstitution || minMeta.hadCharSubstitution || secMeta.hadCharSubstitution;
 
-  const sign = deg < 0 ? -1 : 1;
-  const absDeg = Math.abs(deg);
-  const dec = sign * (absDeg + min / 60 + sec / 3600);
-  return Number(applyHemisphere(dec, hemisphere).toFixed(6));
+  if (degMeta.value === null || minMeta.value === null || secMeta.value === null) {
+    return { value: null, hadCharSubstitution };
+  }
+  if (minMeta.value < 0 || minMeta.value >= 60 || secMeta.value < 0 || secMeta.value >= 60) {
+    return { value: null, hadCharSubstitution };
+  }
+
+  const sign = degMeta.value < 0 ? -1 : 1;
+  const absDeg = Math.abs(degMeta.value);
+  const dec = sign * (absDeg + minMeta.value / 60 + secMeta.value / 3600);
+  return {
+    value: Number(applyHemisphere(dec, hemisphere).toFixed(6)),
+    hadCharSubstitution,
+  };
 }
 
 function isValidLatLon(lat: number, lon: number): boolean {
@@ -152,6 +294,53 @@ function isValidLatLon(lat: number, lon: number): boolean {
     lon >= -180 &&
     lon <= 180
   );
+}
+
+function evaluateSinglePassConfidence(params: {
+  lat: number;
+  lon: number;
+  latDecimals: number;
+  lonDecimals: number;
+  isLabeled: boolean;
+  isDmsWithSeconds?: boolean;
+  hadCharSubstitution: boolean;
+  hadWhitespaceRepair: boolean;
+  hadLabelVariant: boolean;
+}): { confidence: OcrCoordinateConfidence; downgradeReasons: string[] } {
+  const reasons: string[] = [];
+  const region = isInKhanhHoaOrVietnam(params.lat, params.lon);
+  const minDec = Math.min(params.latDecimals, params.lonDecimals);
+
+  if (!params.isLabeled) {
+    reasons.push('Tọa độ không có nhãn LAT/LON rõ ràng');
+  }
+  if (!params.isDmsWithSeconds && minDec < 4) {
+    reasons.push(`Số chữ số thập phân thấp (${minDec} chữ số, cần >= 4)`);
+  }
+  if (params.hadCharSubstitution) {
+    reasons.push('Có ký tự dễ nhầm số được chuẩn hóa (O/Q→0 hoặc l/I/|→1)');
+  }
+  if (params.hadWhitespaceRepair) {
+    reasons.push('Có khoảng trắng bị tách trong chuỗi tọa độ đã được ghép lại');
+  }
+  if (params.hadLabelVariant) {
+    reasons.push('Nhãn LAT/LON bị biến dạng OCR (VD: L0N, 1ON, LDN)');
+  }
+  if (region === 'world') {
+    reasons.push('Tọa độ nằm ngoài phạm vi địa lý Việt Nam');
+  }
+
+  if (reasons.length === 0) {
+    return { confidence: 'high', downgradeReasons: [] };
+  }
+  if (
+    region === 'world' ||
+    (!params.isDmsWithSeconds && minDec < 4) ||
+    reasons.length >= 2
+  ) {
+    return { confidence: 'low', downgradeReasons: reasons };
+  }
+  return { confidence: 'medium', downgradeReasons: reasons };
 }
 
 /**
@@ -184,7 +373,7 @@ function maskNonCoordinateNoise(text: string): string {
 
 /**
  * Extract GPS coordinates (LAT, LON) from OCR text with strict WGS84 range
- * validation, GeoSnapCam formatting tolerance, confidence grading, and
+ * validation, GeoSnapCam formatting tolerance, downgrade tracking, and
  * false-positive rejection (phone numbers, dates, postal codes, telemetry).
  */
 export function extractCoordinatesFromOcrText(rawText: string): {
@@ -195,51 +384,70 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     return { best: null, invalidDetected: false };
   }
 
-  const normalized = rawText
+  const preNormalized = rawText
     .replace(/\r\n/g, '\n')
     .replace(/[–—]/g, '-')
     .replace(/[º˚◦]/g, '°')
     .replace(/[’′`´]/g, "'")
     .replace(/[”″]/g, '"')
-    .replace(/''/g, '"')
-    // Repair OCR space right after decimal dot inside long coordinate decimals (e.g. "12. 025678")
-    .replace(/\b(\d{1,3})\.\s(\d{3,8})\b/g, '$1.$2');
+    .replace(/''/g, '"');
+
+  const { text: normalized, repairedTokens } = repairCoordinateWhitespace(preNormalized);
 
   const candidates: OcrCoordinateCandidate[] = [];
   let invalidDetected = false;
 
   // 1. DMS / DDM coordinates — supports paired OR individually labeled (e.g. "Lat: 12°01'32"N Long: 108°55'05"E")
-  // Also tolerates OCR reading degree symbol as 'o' or '*' ONLY when followed by minutes (')
+  // Requires an explicit degree marker (° or o/* followed by minutes ') so plain decimal strings never match as DDM
   const dmsTokenCore =
     `(?:(?<![A-Za-z])([NSEW])\\s*)?(\\d{1,3})\\s*(?:°|(?=[\\d\\s]{1,4}')[o*])\\s*(\\d{1,2}(?:[.,]\\d+)?)\\s*'?(?:\\s*(\\d{1,2}(?:[.,]\\d+)?)\\s*"?)?\\s*(?:([NSEW])(?![A-Za-z]))?`;
 
   const dmsPairRegex = new RegExp(
-    `(?:(?:\\blat(?:itude)?\\b|v[ĩi]\\s*[đd][ộo]|\\bgps\\b)\\s*[.:=\\-]?\\s*)?` +
+    `(?:(?:\\b(?:lat(?:itude)?|1at(?:itude)?)\\b|v[ĩi]\\s*[đd][ộo]|\\bgps\\b)\\s*[.:=\\-]?\\s*)?` +
       dmsTokenCore.replace(/\[NSEW\]/g, '[NS]') +
       `[\\s,;/|]+` +
-      `(?:(?:\\b(?:lon(?:g(?:itude)?)?|lng)\\b|kinh\\s*[đd][ộo])\\s*[.:=\\-]?\\s*)?` +
+      `(?:(?:\\b(?:lon(?:g(?:itude)?)?|lng|l0n(?:g(?:itude)?)?|1on(?:g(?:itude)?)?|ldn)\\b|kinh\\s*[đd][ộo])\\s*[.:=\\-]?\\s*)?` +
       dmsTokenCore.replace(/\[NSEW\]/g, '[EW]'),
     'gi'
   );
 
   let m: RegExpExecArray | null;
   while ((m = dmsPairRegex.exec(normalized)) !== null) {
+    if (!/(?:°|[o*]\s*\d{1,2}\s*')/i.test(m[0])) continue;
     const hemi1 = m[5] || m[1];
     const hemi2 = m[10] || m[6];
     const hasSeconds = Boolean(m[4] || m[9]);
-    const val1 = dmsToDecimal(m[2], m[3], m[4], hemi1);
-    const val2 = dmsToDecimal(m[7], m[8], m[9], hemi2);
+    const res1 = dmsToDecimal(m[2], m[3], m[4], hemi1);
+    const res2 = dmsToDecimal(m[7], m[8], m[9], hemi2);
 
-    if (val1 !== null && val2 !== null) {
-      if (isValidLatLon(val1, val2)) {
-        const region = isInKhanhHoaOrVietnam(val1, val2);
+    if (res1.value !== null && res2.value !== null) {
+      if (isValidLatLon(res1.value, res2.value)) {
+        const hadCharSubstitution = res1.hadCharSubstitution || res2.hadCharSubstitution;
+        const hadLabelVariant = /\b(?:1at|l0n|1on|l0ng|1ong|ldn)\b/i.test(m[0]);
+        const evalRes = evaluateSinglePassConfidence({
+          lat: res1.value,
+          lon: res2.value,
+          latDecimals: hasSeconds ? 6 : 4,
+          lonDecimals: hasSeconds ? 6 : 4,
+          isLabeled: true,
+          isDmsWithSeconds: hasSeconds,
+          hadCharSubstitution,
+          hadWhitespaceRepair: false,
+          hadLabelVariant,
+        });
         candidates.push({
-          latitude: val1,
-          longitude: val2,
+          latitude: res1.value,
+          longitude: res2.value,
           format: hasSeconds ? 'dms' : 'ddm',
           matchedText: m[0].trim(),
-          confidenceScore: 98 + scoreCoordRegion(val1, val2),
-          confidence: region !== 'world' || (Boolean(hemi1) && Boolean(hemi2)) ? 'high' : 'medium',
+          confidenceScore: 98 + scoreCoordRegion(res1.value, res2.value),
+          confidence: evalRes.confidence,
+          latDecimals: hasSeconds ? 6 : 4,
+          lonDecimals: hasSeconds ? 6 : 4,
+          hadCharSubstitution,
+          hadWhitespaceRepair: false,
+          hadLabelVariant,
+          downgradeReasons: evalRes.downgradeReasons,
         });
       } else {
         invalidDetected = true;
@@ -250,14 +458,14 @@ export function extractCoordinatesFromOcrText(rawText: string): {
   }
 
   // 2. Explicitly labeled LAT and LON (on same line or adjacent lines)
-  // Supports: Lat / Lat. / Lat: / Latitude / Vĩ độ and Lon / Long / Long. / Lng / Longitude / Kinh độ
+  // Supports standard labels plus OCR variants: L0N, 1ON, L0NG, 1ONG, LDN, 1AT
   const numPattern = '([+-]?[\\dOoQqIl|]{1,3}[.,][\\dOoQqIl|]{2,9})';
   const latLabelRegex = new RegExp(
-    `(?:\\b(?:lat(?:itude)?|l[ạaâ]t)\\b|v[ĩi]\\s*[đd][ộo])\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([NS])\\s*)?${numPattern}\\s*[°*]?\\s*(?:([NS])(?![A-Za-z]))?`,
+    `((?:\\b(?:lat(?:itude)?|l[ạaâ]t|1at(?:itude)?|l4t)\\b|v[ĩi]\\s*[đd][ộo]))\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([NS])\\s*)?${numPattern}\\s*[°*]?(?:\\s*([NS])(?![A-Za-z]))?`,
     'gi'
   );
   const lonLabelRegex = new RegExp(
-    `(?:\\b(?:lon(?:g(?:itude)?)?|lng)\\b|kinh\\s*[đd][ộo])\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([EW])\\s*)?${numPattern}\\s*[°*]?\\s*(?:([EW])(?![A-Za-z]))?`,
+    `((?:\\b(?:lon(?:g(?:itude)?)?|lng|l0n(?:g(?:itude)?)?|1on(?:g(?:itude)?)?|1ng|ldn)\\b|kinh\\s*[đd][ộo]))\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([EW])\\s*)?${numPattern}\\s*[°*]?(?:\\s*([EW])(?![A-Za-z]))?`,
     'gi'
   );
 
@@ -267,6 +475,9 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     index: number;
     raw: string;
     valid: boolean;
+    hadCharSubstitution: boolean;
+    hadWhitespaceRepair: boolean;
+    hadLabelVariant: boolean;
   }> = [];
   const lonMatches: Array<{
     value: number;
@@ -274,19 +485,27 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     index: number;
     raw: string;
     valid: boolean;
+    hadCharSubstitution: boolean;
+    hadWhitespaceRepair: boolean;
+    hadLabelVariant: boolean;
   }> = [];
 
   while ((m = latLabelRegex.exec(normalized)) !== null) {
-    const parsed = parseStrictCoordNumber(m[2]);
-    if (parsed !== null) {
-      const val = Number(applyHemisphere(parsed, m[3] || m[1]).toFixed(6));
+    const labelText = m[1];
+    const numMeta = parseStrictCoordNumberWithMeta(m[3]);
+    if (numMeta.value !== null) {
+      const val = Number(applyHemisphere(numMeta.value, m[4] || m[2]).toFixed(6));
       const valid = Math.abs(val) <= 90 && val !== 0;
+      const cleanedTok = sanitizeNumericToken(m[3]);
       latMatches.push({
         value: val,
-        decimals: countDecimalDigits(m[2]),
+        decimals: numMeta.decimals,
         index: m.index,
         raw: m[0].trim(),
         valid,
+        hadCharSubstitution: numMeta.hadCharSubstitution,
+        hadWhitespaceRepair: numMeta.hadInternalWhitespace || repairedTokens.has(cleanedTok),
+        hadLabelVariant: !isStandardLatLabel(labelText),
       });
       if (!valid) invalidDetected = true;
     } else {
@@ -295,16 +514,21 @@ export function extractCoordinatesFromOcrText(rawText: string): {
   }
 
   while ((m = lonLabelRegex.exec(normalized)) !== null) {
-    const parsed = parseStrictCoordNumber(m[2]);
-    if (parsed !== null) {
-      const val = Number(applyHemisphere(parsed, m[3] || m[1]).toFixed(6));
+    const labelText = m[1];
+    const numMeta = parseStrictCoordNumberWithMeta(m[3]);
+    if (numMeta.value !== null) {
+      const val = Number(applyHemisphere(numMeta.value, m[4] || m[2]).toFixed(6));
       const valid = Math.abs(val) <= 180 && val !== 0;
+      const cleanedTok = sanitizeNumericToken(m[3]);
       lonMatches.push({
         value: val,
-        decimals: countDecimalDigits(m[2]),
+        decimals: numMeta.decimals,
         index: m.index,
         raw: m[0].trim(),
         valid,
+        hadCharSubstitution: numMeta.hadCharSubstitution,
+        hadWhitespaceRepair: numMeta.hadInternalWhitespace || repairedTokens.has(cleanedTok),
+        hadLabelVariant: !isStandardLonLabel(labelText),
       });
       if (!valid) invalidDetected = true;
     } else {
@@ -325,15 +549,32 @@ export function extractCoordinatesFromOcrText(rawText: string): {
       }
     }
     if (bestLon && isValidLatLon(latItem.value, bestLon.value)) {
-      const region = isInKhanhHoaOrVietnam(latItem.value, bestLon.value);
-      const highPrecision = latItem.decimals >= 4 && bestLon.decimals >= 4;
+      const hadCharSubstitution = latItem.hadCharSubstitution || bestLon.hadCharSubstitution;
+      const hadWhitespaceRepair = latItem.hadWhitespaceRepair || bestLon.hadWhitespaceRepair;
+      const hadLabelVariant = latItem.hadLabelVariant || bestLon.hadLabelVariant;
+      const evalRes = evaluateSinglePassConfidence({
+        lat: latItem.value,
+        lon: bestLon.value,
+        latDecimals: latItem.decimals,
+        lonDecimals: bestLon.decimals,
+        isLabeled: true,
+        hadCharSubstitution,
+        hadWhitespaceRepair,
+        hadLabelVariant,
+      });
       candidates.push({
         latitude: latItem.value,
         longitude: bestLon.value,
         format: 'labeled_decimal',
         matchedText: `${latItem.raw} · ${bestLon.raw}`,
         confidenceScore: 102 + scoreCoordRegion(latItem.value, bestLon.value),
-        confidence: region !== 'world' || highPrecision ? 'high' : 'medium',
+        confidence: evalRes.confidence,
+        latDecimals: latItem.decimals,
+        lonDecimals: bestLon.decimals,
+        hadCharSubstitution,
+        hadWhitespaceRepair,
+        hadLabelVariant,
+        downgradeReasons: evalRes.downgradeReasons,
       });
     }
   }
@@ -345,28 +586,53 @@ export function extractCoordinatesFromOcrText(rawText: string): {
   );
 
   while ((m = gpsPairRegex.exec(normalized)) !== null) {
-    const v1 = parseStrictCoordNumber(m[2]);
-    const v2 = parseStrictCoordNumber(m[5]);
-    if (v1 === null || v2 === null) continue;
+    const m1 = parseStrictCoordNumberWithMeta(m[2]);
+    const m2 = parseStrictCoordNumberWithMeta(m[5]);
+    if (m1.value === null || m2.value === null) continue;
     const hemi1 = m[3] || m[1];
     const hemi2 = m[6] || m[4];
 
-    let lat = Number(applyHemisphere(v1, hemi1).toFixed(6));
-    let lon = Number(applyHemisphere(v2, hemi2).toFixed(6));
-    if (!hemi1 && !hemi2 && Math.abs(v1) > 90 && Math.abs(v1) <= 180 && Math.abs(v2) <= 90) {
-      lat = Number(v2.toFixed(6));
-      lon = Number(v1.toFixed(6));
+    let lat = Number(applyHemisphere(m1.value, hemi1).toFixed(6));
+    let lon = Number(applyHemisphere(m2.value, hemi2).toFixed(6));
+    let latDec = m1.decimals;
+    let lonDec = m2.decimals;
+    if (!hemi1 && !hemi2 && Math.abs(m1.value) > 90 && Math.abs(m1.value) <= 180 && Math.abs(m2.value) <= 90) {
+      lat = Number(m2.value.toFixed(6));
+      lon = Number(m1.value.toFixed(6));
+      latDec = m2.decimals;
+      lonDec = m1.decimals;
     }
 
     if (isValidLatLon(lat, lon)) {
-      const region = isInKhanhHoaOrVietnam(lat, lon);
+      const hadCharSubstitution = m1.hadCharSubstitution || m2.hadCharSubstitution;
+      const hadWhitespaceRepair =
+        m1.hadInternalWhitespace ||
+        m2.hadInternalWhitespace ||
+        repairedTokens.has(sanitizeNumericToken(m[2])) ||
+        repairedTokens.has(sanitizeNumericToken(m[5]));
+      const evalRes = evaluateSinglePassConfidence({
+        lat,
+        lon,
+        latDecimals: latDec,
+        lonDecimals: lonDec,
+        isLabeled: true,
+        hadCharSubstitution,
+        hadWhitespaceRepair,
+        hadLabelVariant: false,
+      });
       candidates.push({
         latitude: lat,
         longitude: lon,
         format: 'gps_labeled',
         matchedText: m[0].trim(),
         confidenceScore: 96 + scoreCoordRegion(lat, lon),
-        confidence: region !== 'world' ? 'high' : 'medium',
+        confidence: evalRes.confidence,
+        latDecimals: latDec,
+        lonDecimals: lonDec,
+        hadCharSubstitution,
+        hadWhitespaceRepair,
+        hadLabelVariant: false,
+        downgradeReasons: evalRes.downgradeReasons,
       });
     } else {
       invalidDetected = true;
@@ -384,21 +650,42 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     const hemi2 = m[6] || m[4];
     if (!hemi1 && !hemi2) continue;
 
-    const v1 = parseStrictCoordNumber(m[2]);
-    const v2 = parseStrictCoordNumber(m[5]);
-    if (v1 === null || v2 === null) continue;
+    const m1 = parseStrictCoordNumberWithMeta(m[2]);
+    const m2 = parseStrictCoordNumberWithMeta(m[5]);
+    if (m1.value === null || m2.value === null) continue;
 
-    const lat = Number(applyHemisphere(v1, hemi1).toFixed(6));
-    const lon = Number(applyHemisphere(v2, hemi2).toFixed(6));
+    const lat = Number(applyHemisphere(m1.value, hemi1).toFixed(6));
+    const lon = Number(applyHemisphere(m2.value, hemi2).toFixed(6));
     if (isValidLatLon(lat, lon)) {
-      const region = isInKhanhHoaOrVietnam(lat, lon);
+      const hadCharSubstitution = m1.hadCharSubstitution || m2.hadCharSubstitution;
+      const hadWhitespaceRepair =
+        m1.hadInternalWhitespace ||
+        m2.hadInternalWhitespace ||
+        repairedTokens.has(sanitizeNumericToken(m[2])) ||
+        repairedTokens.has(sanitizeNumericToken(m[5]));
+      const evalRes = evaluateSinglePassConfidence({
+        lat,
+        lon,
+        latDecimals: m1.decimals,
+        lonDecimals: m2.decimals,
+        isLabeled: Boolean(hemi1 && hemi2),
+        hadCharSubstitution,
+        hadWhitespaceRepair,
+        hadLabelVariant: false,
+      });
       candidates.push({
         latitude: lat,
         longitude: lon,
         format: 'labeled_decimal',
         matchedText: m[0].trim(),
         confidenceScore: 92 + scoreCoordRegion(lat, lon),
-        confidence: region !== 'world' || (Boolean(hemi1) && Boolean(hemi2)) ? 'high' : 'medium',
+        confidence: evalRes.confidence,
+        latDecimals: m1.decimals,
+        lonDecimals: m2.decimals,
+        hadCharSubstitution,
+        hadWhitespaceRepair,
+        hadLabelVariant: false,
+        downgradeReasons: evalRes.downgradeReasons,
       });
     } else {
       invalidDetected = true;
@@ -414,54 +701,84 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     const tail = masked.slice(m.index + m[0].length, m.index + m[0].length + 10).toLowerCase();
     if (/^\s*(m2|m²|ha|km|cm|mm|m\b|vnd|đ|%|kg|°[cf])/.test(tail)) continue;
 
-    const v1 = parseStrictCoordNumber(m[1]);
-    const v2 = parseStrictCoordNumber(m[2]);
-    if (v1 === null || v2 === null) continue;
+    const m1 = parseStrictCoordNumberWithMeta(m[1]);
+    const m2 = parseStrictCoordNumberWithMeta(m[2]);
+    if (m1.value === null || m2.value === null) continue;
 
-    const d1 = countDecimalDigits(m[1]);
-    const d2 = countDecimalDigits(m[2]);
+    const hadCharSubstitution = m1.hadCharSubstitution || m2.hadCharSubstitution;
+    const hadWhitespaceRepair =
+      m1.hadInternalWhitespace ||
+      m2.hadInternalWhitespace ||
+      repairedTokens.has(sanitizeNumericToken(m[1])) ||
+      repairedTokens.has(sanitizeNumericToken(m[2]));
 
     // Case A: Standard LAT, LON
-    if (Math.abs(v1) <= 90 && Math.abs(v2) <= 180) {
-      const lat = Number(v1.toFixed(6));
-      const lon = Number(v2.toFixed(6));
+    if (Math.abs(m1.value) <= 90 && Math.abs(m2.value) <= 180) {
+      const lat = Number(m1.value.toFixed(6));
+      const lon = Number(m2.value.toFixed(6));
       if (isValidLatLon(lat, lon)) {
-        const region = isInKhanhHoaOrVietnam(lat, lon);
-        const confidence: OcrCoordinateConfidence =
-          region !== 'world' && d1 >= 4 && d2 >= 4 ? 'medium' : 'low';
+        const evalRes = evaluateSinglePassConfidence({
+          lat,
+          lon,
+          latDecimals: m1.decimals,
+          lonDecimals: m2.decimals,
+          isLabeled: false,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant: false,
+        });
         candidates.push({
           latitude: lat,
           longitude: lon,
           format: 'pair_lat_lon',
           matchedText: m[0].trim(),
-          confidenceScore: 80 + scoreCoordRegion(lat, lon) + (d1 >= 4 && d2 >= 4 ? 5 : 0),
-          confidence,
+          confidenceScore: 80 + scoreCoordRegion(lat, lon),
+          confidence: evalRes.confidence,
+          latDecimals: m1.decimals,
+          lonDecimals: m2.decimals,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant: false,
+          downgradeReasons: evalRes.downgradeReasons,
         });
         continue;
       }
     }
 
     // Case B: Clearly swapped LON, LAT (first number is > 90 and <= 180, second is <= 90)
-    if (Math.abs(v1) > 90 && Math.abs(v1) <= 180 && Math.abs(v2) <= 90) {
-      const lat = Number(v2.toFixed(6));
-      const lon = Number(v1.toFixed(6));
+    if (Math.abs(m1.value) > 90 && Math.abs(m1.value) <= 180 && Math.abs(m2.value) <= 90) {
+      const lat = Number(m2.value.toFixed(6));
+      const lon = Number(m1.value.toFixed(6));
       if (isValidLatLon(lat, lon)) {
-        const region = isInKhanhHoaOrVietnam(lat, lon);
-        const confidence: OcrCoordinateConfidence =
-          region !== 'world' && d1 >= 4 && d2 >= 4 ? 'medium' : 'low';
+        const evalRes = evaluateSinglePassConfidence({
+          lat,
+          lon,
+          latDecimals: m2.decimals,
+          lonDecimals: m1.decimals,
+          isLabeled: false,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant: false,
+        });
         candidates.push({
           latitude: lat,
           longitude: lon,
           format: 'pair_lon_lat',
           matchedText: m[0].trim(),
-          confidenceScore: 76 + scoreCoordRegion(lat, lon) + (d1 >= 4 && d2 >= 4 ? 5 : 0),
-          confidence,
+          confidenceScore: 76 + scoreCoordRegion(lat, lon),
+          confidence: evalRes.confidence,
+          latDecimals: m2.decimals,
+          lonDecimals: m1.decimals,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant: false,
+          downgradeReasons: evalRes.downgradeReasons,
         });
         continue;
       }
     }
 
-    if (Math.abs(v1) > 90 || Math.abs(v2) > 180) {
+    if (Math.abs(m1.value) > 90 || Math.abs(m2.value) > 180) {
       invalidDetected = true;
     }
   }
@@ -470,7 +787,14 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     return { best: null, invalidDetected };
   }
 
-  candidates.sort((a, b) => b.confidenceScore - a.confidenceScore);
+  // Prefer cleanest candidate (fewest downgrade reasons) first, then structural format/region score.
+  // Never prefer a candidate solely because it has more decimal digits.
+  candidates.sort((a, b) => {
+    if (a.downgradeReasons.length !== b.downgradeReasons.length) {
+      return a.downgradeReasons.length - b.downgradeReasons.length;
+    }
+    return b.confidenceScore - a.confidenceScore;
+  });
   return { best: candidates[0], invalidDetected };
 }
 
@@ -551,9 +875,9 @@ function stripLeadingAddressLabel(line: string): string {
 
 function stripInlineCoordinatesAndDates(line: string): string {
   return line
-    // Remove inline labeled lat/lon/gps fragments
+    // Remove inline labeled lat/lon/gps fragments (including OCR label variants)
     .replace(
-      /(?:\b(?:lat(?:itude)?|lon(?:g(?:itude)?)?|lng|gps)\b|v[ĩi]\s*[đd][ộo]|kinh\s*[đd][ộo])\s*[.:=\-]?\s*[+-]?[\dOoQqIl|]{1,3}[.,°][\d\s°'"NSEW.,+-]*/gi,
+      /(?:\b(?:lat(?:itude)?|1at(?:itude)?|lon(?:g(?:itude)?)?|lng|l0n(?:g(?:itude)?)?|1on(?:g(?:itude)?)?|ldn|gps)\b|v[ĩi]\s*[đd][ộo]|kinh\s*[đd][ộo])\s*[.:=\-]?\s*[+-]?[\dOoQqIl|]{1,3}[.,°][\d\s°'"NSEW.,+-]*/gi,
       ' '
     )
     // Remove inline decimal coordinate pairs
@@ -1061,20 +1385,48 @@ export function parseImageOcrText(rawText: string): ParsedImageOcrResult {
   const address = extractAddressFromOcrText(rawText);
   const detectedLandType = detectStatutoryLandTypeFromText(rawText);
 
-  const latitude = coordResult.best?.latitude ?? null;
-  const longitude = coordResult.best?.longitude ?? null;
+  const best = coordResult.best;
+  const latitude = best?.latitude ?? null;
+  const longitude = best?.longitude ?? null;
   const hasCoordinates = isValidCoordinatePair(latitude, longitude);
   const hasAddress = Boolean(
     address.rawAddress || address.streetName || address.wardCommune || address.districtCity
   );
 
+  const singlePassReasons = hasCoordinates && best ? [...best.downgradeReasons] : [];
+  const minDecimals =
+    hasCoordinates && best ? Math.min(best.latDecimals, best.lonDecimals) : null;
+
   return {
     rawText: (rawText || '').trim(),
     latitude,
     longitude,
-    coordinateFormat: coordResult.best?.format ?? null,
-    coordinateMatchedText: coordResult.best?.matchedText ?? null,
-    coordinateConfidence: hasCoordinates ? coordResult.best?.confidence ?? null : null,
+    coordinateFormat: best?.format ?? null,
+    coordinateMatchedText: best?.matchedText ?? null,
+    coordinateConfidence: hasCoordinates ? best?.confidence ?? null : null,
+    coordinateConsensus: hasCoordinates ? 'single_pass_only' : 'none',
+    coordinatePassCount: hasCoordinates ? 1 : 0,
+    coordinateConflictMeters: null,
+    coordinateReviewReasons: hasCoordinates
+      ? [...singlePassReasons, 'Chỉ mới có 1 lần quét OCR nhận diện tọa độ (chưa có đối chiếu đồng thuận nhiều pass)']
+      : [],
+    coordinatePassCandidates:
+      hasCoordinates && best
+        ? [
+            {
+              passName: 'single_pass',
+              latitude: best.latitude,
+              longitude: best.longitude,
+              confidence: best.confidence,
+              matchedText: best.matchedText,
+              downgradeReasons: [...best.downgradeReasons],
+            },
+          ]
+        : [],
+    coordinateHadCharSubstitution: hasCoordinates ? Boolean(best?.hadCharSubstitution) : false,
+    coordinateHadWhitespaceRepair: hasCoordinates ? Boolean(best?.hadWhitespaceRepair) : false,
+    coordinateHadLabelVariant: hasCoordinates ? Boolean(best?.hadLabelVariant) : false,
+    coordinateMinDecimals: minDecimals,
     invalidCoordinateDetected: coordResult.invalidDetected && !hasCoordinates,
     address,
     detectedLandType,
@@ -1082,3 +1434,42 @@ export function parseImageOcrText(rawText: string): ParsedImageOcrResult {
     hasCoordinates,
   };
 }
+
+/**
+ * Checks whether an OCR coordinate proposal achieved clean multi-pass consensus
+ * (`confirmed_multi_pass` + `coordinateConfidence === 'high'` + zero downgrade flags).
+ * Used for displaying OCR diagnostic status to the user before manual confirmation.
+ */
+export function isHighConfidenceOcrCoordinateProposal(
+  parsed: ParsedImageOcrResult | null | undefined
+): boolean {
+  if (!parsed || !parsed.hasCoordinates) return false;
+  if (!isValidCoordinatePair(parsed.latitude, parsed.longitude)) return false;
+  if (parsed.coordinateConfidence !== 'high') return false;
+  if (parsed.coordinateConsensus !== 'confirmed_multi_pass') return false;
+  if (
+    parsed.coordinateHadCharSubstitution ||
+    parsed.coordinateHadWhitespaceRepair ||
+    parsed.coordinateHadLabelVariant
+  ) {
+    return false;
+  }
+  if ((parsed.coordinateReviewReasons?.length ?? 0) > 0) return false;
+  return true;
+}
+
+/**
+ * Gate 2.2.2 Safety Policy (HIGH-01):
+ * OCR-extracted coordinates from image pixels must NEVER be auto-applied into the main
+ * lookup coordinate fields without explicit user confirmation ("Xác nhận sử dụng tọa độ OCR"),
+ * even when the photo has no EXIF GPS, even when `coordinateConfidence === 'high'`, and even
+ * when >= 2 or 3 OCR passes agree (`confirmed_multi_pass`), because correlated pixel degradation
+ * on the same image crop can cause multiple OCR passes to agree on a misread digit.
+ */
+export function shouldAutoApplyOcrCoordinates(
+  _parsed: ParsedImageOcrResult | null | undefined,
+  _hasExifCoords: boolean
+): boolean {
+  return false;
+}
+

@@ -47,7 +47,9 @@ import {
   type BrowserOcrProgress,
 } from '../../utils/browserImageOcr';
 import {
+  isHighConfidenceOcrCoordinateProposal,
   reconcileLocationForLookup,
+  shouldAutoApplyOcrCoordinates,
   type ParsedImageOcrResult,
 } from '../../utils/imageOcrParser';
 import {
@@ -81,7 +83,7 @@ import {
   matchCoordinateToPriceSegments,
   type VerifiedSegmentAnchor,
 } from '../../utils/roadSegmentMatcher';
-import { fetchVerifiedSegmentAnchors } from '../../services/segmentAnchorStore';
+import { fetchVerifiedSegmentAnchorsWithStatus } from '../../services/segmentAnchorStore';
 import {
   EMPTY_MARKET_SURVEY_MESSAGE,
   searchMarketSurveyListings,
@@ -106,11 +108,117 @@ const RADIUS_OPTIONS = [
   { value: 5000, label: '5 km' },
 ];
 
-function parseNumericCoord(val: string): number | null {
-  const trimmed = val.trim().replace(',', '.');
+export type DetailedCoordSource = 'exif' | 'ocr' | 'edited_exif' | 'edited_ocr' | 'manual' | null;
+
+export function formatCoordSourceLabel(source: DetailedCoordSource): string | null {
+  switch (source) {
+    case 'exif':
+      return 'EXIF gốc từ ảnh';
+    case 'ocr':
+      return 'OCR đọc từ chữ trên ảnh';
+    case 'edited_exif':
+      return 'Người dùng chỉnh sửa từ tọa độ EXIF';
+    case 'edited_ocr':
+      return 'Người dùng chỉnh sửa từ tọa độ OCR';
+    case 'manual':
+      return 'Người dùng nhập thủ công';
+    default:
+      return null;
+  }
+}
+
+const STRICT_COORD_INPUT_REGEX = /^[+-]?\d+(?:[.,]\d+)?$/;
+
+/**
+ * Strictly parse a coordinate input string in Quick Lookup.
+ * - Empty or whitespace-only returns null (NEVER 0).
+ * - Rejects mixed decimal separators ("12,34.56"), multi-dots ("12.34.56"),
+ *   bare leading/trailing dots (".5", "12."), and non-numeric strings ("abc").
+ */
+export function parseNumericCoord(val: string): number | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
   if (!trimmed) return null;
-  const num = Number(trimmed);
+  if (trimmed.includes('.') && trimmed.includes(',')) return null;
+  if (!STRICT_COORD_INPUT_REGEX.test(trimmed)) return null;
+  const normalized = trimmed.replace(',', '.');
+  const num = Number(normalized);
   return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Computes the next coordinate provenance when a user manually edits LAT or LON.
+ */
+export function resolveNextCoordSourceAfterEdit(
+  prevSource: DetailedCoordSource,
+  nextLatStr: string,
+  nextLngStr: string
+): DetailedCoordSource {
+  if (!nextLatStr.trim() && !nextLngStr.trim()) {
+    return null;
+  }
+  if (prevSource === 'exif' || prevSource === 'edited_exif') return 'edited_exif';
+  if (prevSource === 'ocr' || prevSource === 'edited_ocr') return 'edited_ocr';
+  return 'manual';
+}
+
+/**
+ * Pure state resolver enforcing Gate 2.2.2 OCR coordinate application policy:
+ * - Never auto-applies OCR coordinates without explicit `userConfirmedOcr === true`.
+ * - Preserves EXIF GPS as priority when present and user has not explicitly switched to OCR.
+ * - Applies OCR coordinates only when user actively confirms ("Xác nhận sử dụng tọa độ OCR").
+ */
+export function resolveOcrCoordinateState(params: {
+  parsed: ParsedImageOcrResult | null | undefined;
+  exifLat: number | null;
+  exifLng: number | null;
+  userConfirmedOcr: boolean;
+}): {
+  appliedLat: number | null;
+  appliedLng: number | null;
+  coordSource: DetailedCoordSource;
+  ocrConfirmed: boolean;
+} {
+  const hasExif = isValidCoordinatePair(params.exifLat, params.exifLng);
+  const hasOcrCoords = Boolean(
+    params.parsed?.hasCoordinates &&
+      isValidCoordinatePair(params.parsed.latitude, params.parsed.longitude)
+  );
+
+  if (params.userConfirmedOcr && hasOcrCoords && params.parsed) {
+    return {
+      appliedLat: params.parsed.latitude,
+      appliedLng: params.parsed.longitude,
+      coordSource: 'ocr',
+      ocrConfirmed: true,
+    };
+  }
+
+  if (hasExif) {
+    return {
+      appliedLat: params.exifLat,
+      appliedLng: params.exifLng,
+      coordSource: 'exif',
+      ocrConfirmed: false,
+    };
+  }
+
+  // Gate 2.2.2 safety guard: even if shouldAutoApplyOcrCoordinates is checked, never auto-apply
+  if (shouldAutoApplyOcrCoordinates(params.parsed, hasExif) && hasOcrCoords && params.parsed) {
+    return {
+      appliedLat: params.parsed.latitude,
+      appliedLng: params.parsed.longitude,
+      coordSource: 'ocr',
+      ocrConfirmed: true,
+    };
+  }
+
+  return {
+    appliedLat: null,
+    appliedLng: null,
+    coordSource: null,
+    ocrConfirmed: false,
+  };
 }
 
 function formatPriceRange(min: number | null, max: number | null): string {
@@ -159,12 +267,13 @@ export const QuickLookupModule: React.FC = () => {
   const [ocrProgress, setOcrProgress] = useState<BrowserOcrProgress | null>(null);
   const [ocrResult, setOcrResult] = useState<ParsedImageOcrResult | null>(null);
   const [ocrErrorMessage, setOcrErrorMessage] = useState<string | null>(null);
-  const [activeCoordSource, setActiveCoordSource] = useState<'exif' | 'ocr' | null>(null);
+  const [activeCoordSource, setActiveCoordSource] = useState<DetailedCoordSource>(null);
   const [ocrConfirmed, setOcrConfirmed] = useState(false);
 
-  // Reverse geocoding state (browser-only Nominatim)
+  // Reverse geocoding state (browser-only Nominatim) + exact coordinates it was synced to
   const [geocoding, setGeocoding] = useState(false);
   const [reverseGeo, setReverseGeo] = useState<ReverseGeocodeResult | null>(null);
+  const [reverseGeoCoords, setReverseGeoCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Optional Admin-configured Market Survey source website URLs
   const [marketSurveySourceUrls, setMarketSurveySourceUrls] = useState<string[]>([]);
@@ -213,8 +322,8 @@ export const QuickLookupModule: React.FC = () => {
     void fetchMarketSurveySourceUrls().then((urls) => {
       if (active) setMarketSurveySourceUrls(urls);
     });
-    void fetchVerifiedSegmentAnchors().then((anchors) => {
-      if (active) setVerifiedSegmentAnchors(anchors);
+    void fetchVerifiedSegmentAnchorsWithStatus().then((res) => {
+      if (active) setVerifiedSegmentAnchors(res.anchors);
     });
     return () => {
       active = false;
@@ -466,10 +575,10 @@ export const QuickLookupModule: React.FC = () => {
         (mappedFromLegacy.length === 1 ? mappedFromLegacy[0].name : '');
 
       if (overwriteExisting) {
-        if (resolvedCurrentUnitName) setCurrentAdminUnit(resolvedCurrentUnitName);
-        if (reconciled.districtCity) setDistrictCity(reconciled.districtCity);
-        if (reconciled.wardCommune) setWardCommune(reconciled.wardCommune);
-        if (reconciled.streetName) setStreetName(reconciled.streetName);
+        setCurrentAdminUnit(resolvedCurrentUnitName || '');
+        setDistrictCity(reconciled.districtCity || '');
+        setWardCommune(reconciled.wardCommune || '');
+        setStreetName(reconciled.streetName || '');
       } else {
         if (resolvedCurrentUnitName) {
           setCurrentAdminUnit((prev) => prev || resolvedCurrentUnitName);
@@ -512,11 +621,13 @@ export const QuickLookupModule: React.FC = () => {
         }
         latestReverseGeoRef.current = geo;
         setReverseGeo(geo);
+        setReverseGeoCoords({ lat, lng });
         if (geo.available) {
+          const forceOverwrite = Boolean(options?.overwriteAddress);
           applyReconciledLocationToForm(
-            latestOcrRef.current,
+            forceOverwrite ? null : latestOcrRef.current,
             geo,
-            Boolean(options?.overwriteAddress)
+            forceOverwrite
           );
         }
       } finally {
@@ -589,6 +700,7 @@ export const QuickLookupModule: React.FC = () => {
     setReadingPhoto(true);
     setPhotoNotice(null);
     setReverseGeo(null);
+    setReverseGeoCoords(null);
     setOcrResult(null);
     setOcrErrorMessage(null);
     setOcrConfirmed(false);
@@ -703,14 +815,13 @@ export const QuickLookupModule: React.FC = () => {
     latestOcrRef.current = parsed;
     setOcrResult(parsed);
 
-    const hasReliableOcrCoords =
-      parsed.hasCoordinates &&
-      parsed.latitude !== null &&
-      parsed.longitude !== null &&
-      (parsed.coordinateConfidence === 'high' || parsed.coordinateConfidence === 'medium');
+    const canAutoApplyOcrCoords = shouldAutoApplyOcrCoordinates(parsed, exifLat !== null);
 
-    // Auto-fill reliable OCR coordinates when photo has no EXIF GPS and reverse-geocode immediately
-    if (exifLat === null && hasReliableOcrCoords && parsed.latitude !== null && parsed.longitude !== null) {
+    // Gate 2.2.2 Safety Policy (HIGH-01):
+    // shouldAutoApplyOcrCoordinates is strictly false — OCR coordinates are proposed and
+    // displayed for user review, and only applied when the user explicitly clicks
+    // "Xác nhận sử dụng tọa độ OCR".
+    if (canAutoApplyOcrCoords && parsed.latitude !== null && parsed.longitude !== null) {
       setLatInput(String(parsed.latitude));
       setLngInput(String(parsed.longitude));
       setActiveCoordSource('ocr');
@@ -871,12 +982,40 @@ export const QuickLookupModule: React.FC = () => {
     landType,
   ]);
 
+  const isReverseGeoStale = useMemo(() => {
+    if (!reverseGeo) return false;
+    if (!reverseGeoCoords) return false;
+    if (parsedLat === null || parsedLng === null) return true;
+    return (
+      Math.abs(parsedLat - reverseGeoCoords.lat) > 1e-6 ||
+      Math.abs(parsedLng - reverseGeoCoords.lng) > 1e-6
+    );
+  }, [reverseGeo, reverseGeoCoords, parsedLat, parsedLng]);
+
+  const syncedReverseGeo = isReverseGeoStale ? null : reverseGeo;
+
   const effectiveCoordSource: 'exif' | 'ocr' | 'manual' =
     activeCoordSource === 'exif'
       ? 'exif'
       : activeCoordSource === 'ocr'
       ? 'ocr'
       : 'manual';
+
+  const activeCoordSourceLabel = formatCoordSourceLabel(activeCoordSource);
+
+  const handleManualCoordEdit = useCallback(
+    (axis: 'lat' | 'lng', nextValue: string) => {
+      const nextLatStr = axis === 'lat' ? nextValue : latInput;
+      const nextLngStr = axis === 'lng' ? nextValue : lngInput;
+      if (axis === 'lat') setLatInput(nextValue);
+      else setLngInput(nextValue);
+
+      setActiveCoordSource((prev) =>
+        resolveNextCoordSourceAfterEdit(prev, nextLatStr, nextLngStr)
+      );
+    },
+    [latInput, lngInput]
+  );
 
   const lookupResult = useMemo(
     () =>
@@ -922,7 +1061,7 @@ export const QuickLookupModule: React.FC = () => {
         legacyWard: wardCommune,
         legacyWardCandidates: effectiveLegacyWardCandidates,
         streetName,
-        addressText: ocrResult?.address.rawAddress || reverseGeo?.displayName || '',
+        addressText: ocrResult?.address.rawAddress || syncedReverseGeo?.displayName || '',
         configuredSourceUrls: marketSurveySourceUrls,
       }),
     [
@@ -936,7 +1075,7 @@ export const QuickLookupModule: React.FC = () => {
       effectiveLegacyWardCandidates,
       streetName,
       ocrResult,
-      reverseGeo,
+      syncedReverseGeo,
       marketSurveySourceUrls,
     ]
   );
@@ -958,6 +1097,7 @@ export const QuickLookupModule: React.FC = () => {
     setActiveCoordSource(null);
     setOcrConfirmed(false);
     setReverseGeo(null);
+    setReverseGeoCoords(null);
     setOsmRoadsResult(null);
     setLoadingOsmRoads(false);
     setLatInput('');
@@ -1029,7 +1169,7 @@ export const QuickLookupModule: React.FC = () => {
         <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#E2E5E9] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-[15px] font-semibold text-[#1F2429]">
-              KHỞI TẠO DỮ LIỆU
+              NHẬP DỮ LIỆU
             </h2>
           </div>
 
@@ -1151,11 +1291,21 @@ export const QuickLookupModule: React.FC = () => {
                       <span className="font-semibold text-[#1F2429] inline-flex items-center gap-1.5">
                         <ScanText className="h-3.5 w-3.5 text-[#0B5D3F] shrink-0" />
                         Nguồn: OCR trên ảnh
-                        {ocrConfirmed && (
+                        {ocrConfirmed ? (
                           <span className="inline-flex items-center gap-0.5 text-[#0B5D3F] font-medium">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            Đã áp dụng tự động
+                            {ocrResult.hasCoordinates
+                              ? activeCoordSource === 'edited_ocr'
+                                ? 'Đã xác nhận & chỉnh sửa từ tọa độ OCR'
+                                : 'Đã xác nhận sử dụng tọa độ OCR'
+                              : 'Đã áp dụng địa chỉ OCR'}
                           </span>
+                        ) : (
+                          ocrResult.hasCoordinates && (
+                            <span className="inline-flex items-center gap-1 rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[11px] font-medium text-[#92400E]">
+                              Chờ xác nhận sử dụng tọa độ OCR
+                            </span>
+                          )
                         )}
                       </span>
                       {ocrResult.hasCoordinates &&
@@ -1195,27 +1345,85 @@ export const QuickLookupModule: React.FC = () => {
                         ocrResult.longitude !== null && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono">
                             <div className="rounded bg-[#F8F9FA] border border-[#E2E5E9] px-2.5 py-1">
-                              <span className="text-[#6B7280]">LAT: </span>
+                              <span className="text-[#6B7280]">LAT đề xuất: </span>
                               <span className="font-semibold text-[#1F2429]">
                                 {ocrResult.latitude.toFixed(6)}
                               </span>
                             </div>
                             <div className="rounded bg-[#F8F9FA] border border-[#E2E5E9] px-2.5 py-1">
-                              <span className="text-[#6B7280]">LON: </span>
+                              <span className="text-[#6B7280]">LON đề xuất: </span>
                               <span className="font-semibold text-[#1F2429]">
                                 {ocrResult.longitude.toFixed(6)}
                               </span>
                             </div>
                           </div>
                         )}
-                      {ocrResult.hasCoordinates && ocrResult.coordinateConfidence === 'low' && (
-                        <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#784A0A] flex items-start gap-1.5">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
-                          <span>
-                            Tọa độ OCR có độ tin cậy thấp nên hệ thống chưa tự động áp dụng. Vui lòng kiểm tra lại và bấm xác nhận hoặc chỉnh sửa thủ công bên dưới.
-                          </span>
-                        </div>
-                      )}
+                      {ocrResult.hasCoordinates &&
+                        isHighConfidenceOcrCoordinateProposal(ocrResult) &&
+                        !ocrConfirmed && (
+                          <div className="rounded border border-[#D4E4DC] bg-[#F2F8F5] px-2.5 py-2 text-[11px] text-[#174632] flex items-start gap-1.5">
+                            <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#0B5D3F]" />
+                            <span>
+                              Tọa độ OCR đạt đồng thuận đa lượt quét ({ocrResult.coordinatePassCount ?? 2} lượt khớp). Để đảm bảo an toàn dữ liệu khi đọc từ chữ trên ảnh, vui lòng kiểm tra LAT/LON đề xuất và bấm <strong>“Xác nhận sử dụng tọa độ OCR”</strong> bên dưới để áp dụng.
+                            </span>
+                          </div>
+                        )}
+                      {ocrResult.hasCoordinates &&
+                        !isHighConfidenceOcrCoordinateProposal(ocrResult) && (
+                          <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-2.5 py-2 text-[11px] text-[#784A0A] space-y-1.5">
+                            <div className="flex items-start gap-1.5">
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                              <div>
+                                <div className="font-semibold">
+                                  {ocrResult.coordinateConsensus === 'conflicting_passes'
+                                    ? 'Các lượt quét OCR đọc ra tọa độ xung đột nhau — hệ thống không tự động áp dụng.'
+                                    : ocrResult.coordinateConsensus === 'single_pass_only'
+                                    ? 'Tọa độ OCR chỉ mới khớp trên 1 lượt quét (chưa có đồng thuận nhiều pass) — cần kiểm tra và xác nhận thủ công.'
+                                    : 'Tọa độ OCR có dấu hiệu cần kiểm tra lại — vui lòng đối chiếu với ảnh trước khi xác nhận.'}
+                                </div>
+                                {ocrResult.coordinateReviewReasons &&
+                                  ocrResult.coordinateReviewReasons.length > 0 && (
+                                    <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                                      {ocrResult.coordinateReviewReasons.map((reason, idx) => (
+                                        <li key={idx}>{reason}</li>
+                                      ))}
+                                    </ul>
+                                  )}
+                              </div>
+                            </div>
+
+                            {ocrResult.coordinateConsensus === 'conflicting_passes' &&
+                              ocrResult.coordinatePassCandidates &&
+                              ocrResult.coordinatePassCandidates.length > 1 && (
+                                <div className="pl-5 space-y-1">
+                                  <div className="font-medium text-[#1F2429]">
+                                    Các cặp tọa độ khác nhau phát hiện được (chọn cặp đúng hoặc tự sửa bên dưới):
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {ocrResult.coordinatePassCandidates.map((cand, idx) => (
+                                      <button
+                                        key={`${cand.passName}_${idx}`}
+                                        type="button"
+                                        onClick={() => {
+                                          setLatInput(String(cand.latitude));
+                                          setLngInput(String(cand.longitude));
+                                          setActiveCoordSource('ocr');
+                                          setOcrConfirmed(true);
+                                          setShowAdvancedFilters(true);
+                                          void runReverseGeocode(cand.latitude, cand.longitude, {
+                                            overwriteAddress: !ocrResult.hasAddress,
+                                          });
+                                        }}
+                                        className="rounded border border-[#D97706] bg-white px-2 py-1 font-mono text-[11px] text-[#1F2429] hover:bg-[#FEF3C7] cursor-pointer"
+                                      >
+                                        Lượt {idx + 1}: {cand.latitude.toFixed(6)}, {cand.longitude.toFixed(6)}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                          </div>
+                        )}
                       {ocrResult.hasAddress && !ocrResult.address.matchedCatalog && (
                         <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#784A0A] flex items-start gap-1.5">
                           <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
@@ -1235,14 +1443,14 @@ export const QuickLookupModule: React.FC = () => {
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {ocrResult.hasCoordinates
                           ? ocrConfirmed && activeCoordSource === 'ocr'
-                            ? 'Áp dụng lại kết quả OCR'
-                            : 'Xác nhận sử dụng kết quả OCR'
+                            ? 'Áp dụng lại tọa độ OCR'
+                            : 'Xác nhận sử dụng tọa độ OCR'
                           : 'Áp dụng lại địa chỉ OCR'}
                       </button>
 
                       {photo.latitude !== null &&
                         photo.longitude !== null &&
-                        activeCoordSource === 'ocr' && (
+                        (activeCoordSource === 'ocr' || activeCoordSource === 'edited_ocr') && (
                           <button
                             type="button"
                             onClick={handleUseExifCoords}
@@ -1274,7 +1482,7 @@ export const QuickLookupModule: React.FC = () => {
                           <span className="text-[#6B7280]">Địa chỉ nhận diện: </span>
                           <span className="font-medium">
                             {ocrResult?.address.rawAddress ||
-                              reverseGeo?.displayName ||
+                              syncedReverseGeo?.displayName ||
                               ([streetName, currentAdminUnit || wardCommune, districtCity]
                                 .filter(Boolean)
                                 .join(', ') || 'Chưa nhận diện được')}
@@ -1292,6 +1500,14 @@ export const QuickLookupModule: React.FC = () => {
                             {parsedLng !== null ? parsedLng.toFixed(6) : 'Chưa có'}
                           </span>
                         </div>
+                        {activeCoordSourceLabel && (
+                          <div className="sm:col-span-2">
+                            <span className="text-[#6B7280]">Nguồn tọa độ đang dùng: </span>
+                            <span className="font-medium text-[#0B5D3F]">
+                              {activeCoordSourceLabel}
+                            </span>
+                          </div>
+                        )}
                         <div className="sm:col-span-2">
                           <span className="text-[#6B7280]">Xã / Phường / Đặc khu (hiện hành): </span>
                           <span className="font-medium">
@@ -1421,15 +1637,35 @@ export const QuickLookupModule: React.FC = () => {
                   </div>
                 )}
 
-                {!geocoding && reverseGeo?.available && (
+                {!geocoding && syncedReverseGeo?.available && (
                   <div className="text-xs text-[#1F2429] bg-white border border-[#E2E5E9] rounded px-2.5 py-2">
                     <span className="font-semibold text-[#0B5D3F]">Vị trí gợi ý từ GPS: </span>
-                    <span>{reverseGeo.displayName}</span>
+                    <span>{syncedReverseGeo.displayName}</span>
                   </div>
                 )}
 
-                {!geocoding && reverseGeo && !reverseGeo.available && (
-                  <div className="text-xs text-[#784A0A]">{reverseGeo.note}</div>
+                {!geocoding && isReverseGeoStale && (
+                  <div className="text-xs text-[#784A0A] bg-[#FFFBEB] border border-[#E5D3A8] rounded px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-start gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                      <span>
+                        Tọa độ LAT/LON đã được chỉnh sửa — địa chỉ định danh GPS trước đó không còn đồng bộ với tọa độ mới.
+                      </span>
+                    </span>
+                    {isValidCoordinatePair(parsedLat, parsedLng) && (
+                      <button
+                        type="button"
+                        onClick={() => void runReverseGeocode(parsedLat!, parsedLng!, { overwriteAddress: true })}
+                        className="rounded border border-[#0B5D3F] bg-white px-2 py-1 text-[11px] font-medium text-[#0B5D3F] hover:bg-[#F2F8F5] cursor-pointer"
+                      >
+                        Định danh lại từ GPS
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {!geocoding && syncedReverseGeo && !syncedReverseGeo.available && (
+                  <div className="text-xs text-[#784A0A]">{syncedReverseGeo.note}</div>
                 )}
               </div>
             </div>
@@ -1462,7 +1698,7 @@ export const QuickLookupModule: React.FC = () => {
                 {isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
                   <button
                     type="button"
-                    onClick={() => void runReverseGeocode(parsedLat!, parsedLng!)}
+                    onClick={() => void runReverseGeocode(parsedLat!, parsedLng!, { overwriteAddress: true })}
                     className="text-xs font-medium text-[#0B5D3F] hover:underline cursor-pointer"
                   >
                     Định danh lại từ GPS
@@ -1564,10 +1800,7 @@ export const QuickLookupModule: React.FC = () => {
                     id="lookup-lat"
                     inputMode="decimal"
                     value={latInput}
-                    onChange={(e) => {
-                      setLatInput(e.target.value);
-                      setActiveCoordSource(null);
-                    }}
+                    onChange={(e) => handleManualCoordEdit('lat', e.target.value)}
                     placeholder="12.025000"
                     className="banking-input font-mono"
                   />
@@ -1581,10 +1814,7 @@ export const QuickLookupModule: React.FC = () => {
                     id="lookup-lng"
                     inputMode="decimal"
                     value={lngInput}
-                    onChange={(e) => {
-                      setLngInput(e.target.value);
-                      setActiveCoordSource(null);
-                    }}
+                    onChange={(e) => handleManualCoordEdit('lng', e.target.value)}
                     placeholder="108.918000"
                     className="banking-input font-mono"
                   />
@@ -1608,6 +1838,27 @@ export const QuickLookupModule: React.FC = () => {
                   </select>
                 </div>
               </div>
+
+              {(activeCoordSourceLabel || isReverseGeoStale) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  {activeCoordSourceLabel && (
+                    <span className="text-[#4B5563]">
+                      Nguồn tọa độ hiện tại:{' '}
+                      <strong className="text-[#0B5D3F]">{activeCoordSourceLabel}</strong>
+                    </span>
+                  )}
+                  {isReverseGeoStale && isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
+                    <button
+                      type="button"
+                      onClick={() => void runReverseGeocode(parsedLat!, parsedLng!, { overwriteAddress: true })}
+                      className="inline-flex items-center gap-1 rounded border border-[#D97706] bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-medium text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      Địa chỉ GPS chưa đồng bộ tọa độ mới · Định danh lại từ GPS
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

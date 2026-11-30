@@ -46,8 +46,15 @@ export interface NearestRoadMatch {
   proximityLabel: string;
 }
 
+export type OsmOverpassStatus =
+  | 'ok'
+  | 'empty'
+  | 'all_mirrors_failed'
+  | 'invalid_coordinates';
+
 export interface OsmRoadsAroundResult {
   available: boolean;
+  status: OsmOverpassStatus;
   ways: OsmRoadWay[];
   nearestRoad: NearestRoadMatch | null;
   nearestNamedRoad: NearestRoadMatch | null;
@@ -55,6 +62,7 @@ export interface OsmRoadsAroundResult {
   fromCache: boolean;
   attribution: string;
   note: string | null;
+  mirrorErrors?: string[];
 }
 
 export interface OsmLandmarkCandidate {
@@ -65,6 +73,28 @@ export interface OsmLandmarkCandidate {
   source: 'osm_intersection' | 'nominatim_poi' | 'osm_road_endpoint';
   confidence: 'high' | 'medium' | 'low';
   detail: string;
+}
+
+export type NominatimErrorType =
+  | 'timeout'
+  | 'rate_limited'
+  | 'http_error'
+  | 'network_error';
+
+export interface NominatimSearchResult {
+  ok: boolean;
+  candidates: OsmLandmarkCandidate[];
+  fromCache: boolean;
+  httpStatus?: number;
+  errorType?: NominatimErrorType;
+  errorMessage: string | null;
+}
+
+export interface OsmLandmarkDiscoveryResult {
+  candidates: OsmLandmarkCandidate[];
+  nominatimErrors: string[];
+  hadRateLimit: boolean;
+  hadTimeout: boolean;
 }
 
 const EARTH_RADIUS_M = 6_371_000;
@@ -82,7 +112,8 @@ const OVERPASS_ENDPOINTS = [
 
 const OVERPASS_CACHE_TTL_MS = 1000 * 60 * 30; // 30 minutes
 const OVERPASS_MIN_INTERVAL_MS = 1000;
-const NOMINATIM_MIN_INTERVAL_MS = 1150;
+export const NOMINATIM_MIN_INTERVAL_MS = 1150;
+export const NOMINATIM_DEFAULT_TIMEOUT_MS = 10_000;
 
 interface CachedOverpassEntry {
   fetchedAt: number;
@@ -94,6 +125,32 @@ const overpassMemoryCache = new Map<string, CachedOverpassEntry>();
 const nominatimSearchCache = new Map<string, OsmLandmarkCandidate[]>();
 let lastOverpassRequestAt = 0;
 let lastNominatimSearchAt = 0;
+let nominatimQueueTail: Promise<void> = Promise.resolve();
+
+/**
+ * Strictly serializes ALL Nominatim requests (both forward search and reverse geocode)
+ * across concurrent callers to obey public OSM Nominatim usage policy (<= 1 request/second)
+ * and avoid HTTP 429 bursts.
+ */
+export async function runSerializedNominatimTask<T>(
+  task: () => Promise<T>,
+  minIntervalMs = NOMINATIM_MIN_INTERVAL_MS
+): Promise<T> {
+  const prev = nominatimQueueTail;
+  let release!: () => void;
+  nominatimQueueTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await prev;
+  try {
+    await waitPoliteDelay(lastNominatimSearchAt, minIntervalMs);
+    lastNominatimSearchAt = Date.now();
+    return await task();
+  } finally {
+    release();
+  }
+}
 
 /**
  * Great-circle Haversine distance in meters between two WGS84 points.
@@ -569,6 +626,24 @@ export async function fetchOsmRoadsAroundPoint(
   radiusMeters = 800,
   options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<OsmRoadsAroundResult> {
+  // Never call Overpass with invalid, out-of-range, or default (0,0) coordinates
+  const validLat = Number.isFinite(lat) && lat >= -90 && lat <= 90;
+  const validLng = Number.isFinite(lng) && lng >= -180 && lng <= 180;
+  const isZeroCoord = Math.abs(lat) < 1e-6 && Math.abs(lng) < 1e-6;
+  if (!validLat || !validLng || isZeroCoord) {
+    return {
+      available: false,
+      status: 'invalid_coordinates',
+      ways: [],
+      nearestRoad: null,
+      nearestNamedRoad: null,
+      endpointUsed: null,
+      fromCache: false,
+      attribution: OSM_ODBL_ATTRIBUTION,
+      note: 'Tọa độ không hợp lệ hoặc đang ở (0, 0) — không gửi truy vấn tới OpenStreetMap Overpass.',
+    };
+  }
+
   const safeRadius = Math.min(2500, Math.max(200, radiusMeters));
   const dLat = safeRadius / 111_132.92;
   const dLng = safeRadius / (111_319.49 * Math.max(0.2, Math.cos(lat * DEG_TO_RAD)));
@@ -586,15 +661,19 @@ export async function fetchOsmRoadsAroundPoint(
       { lat, lng },
       cached.ways
     );
+    const isEmpty = cached.ways.length === 0;
     return {
       available: true,
+      status: isEmpty ? 'empty' : 'ok',
       ways: cached.ways,
       nearestRoad,
       nearestNamedRoad,
       endpointUsed: cached.endpointUsed,
       fromCache: true,
       attribution: OSM_ODBL_ATTRIBUTION,
-      note: null,
+      note: isEmpty
+        ? 'OpenStreetMap Overpass phản hồi thành công nhưng chưa có dữ liệu tuyến đường trong bán kính tìm kiếm.'
+        : null,
     };
   }
 
@@ -605,6 +684,7 @@ export async function fetchOsmRoadsAroundPoint(
   const timeoutMs = options?.timeoutMs ?? 12000;
 
   let lastError: string | null = null;
+  const mirrorErrors: string[] = [];
 
   for (const endpoint of OVERPASS_ENDPOINTS) {
     if (options?.signal?.aborted) break;
@@ -626,6 +706,7 @@ export async function fetchOsmRoadsAroundPoint(
 
       if (!resp.ok) {
         lastError = `HTTP ${resp.status}`;
+        mirrorErrors.push(`${new URL(endpoint).hostname}: HTTP ${resp.status}`);
         continue;
       }
 
@@ -664,18 +745,29 @@ export async function fetchOsmRoadsAroundPoint(
       });
 
       const { nearestRoad, nearestNamedRoad } = evaluateNearestRoadsFromWays({ lat, lng }, ways);
+      const isEmpty = ways.length === 0;
       return {
         available: true,
+        status: isEmpty ? 'empty' : 'ok',
         ways,
         nearestRoad,
         nearestNamedRoad,
         endpointUsed: endpoint,
         fromCache: false,
         attribution: OSM_ODBL_ATTRIBUTION,
-        note: null,
+        note: isEmpty
+          ? 'OpenStreetMap Overpass phản hồi thành công nhưng không có tuyến đường nào trong bán kính tìm kiếm quanh tọa độ này.'
+          : null,
       };
     } catch (err) {
-      lastError = err instanceof Error ? err.message : 'Lỗi kết nối Overpass';
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      const detail = isAbort
+        ? `quá thời gian chờ (${Math.round(timeoutMs / 1000)}s)`
+        : err instanceof Error
+        ? err.message
+        : 'Lỗi kết nối Overpass';
+      lastError = detail;
+      mirrorErrors.push(`${new URL(endpoint).hostname}: ${detail}`);
     } finally {
       clearTimeout(timer);
       options?.signal?.removeEventListener('abort', onExternalAbort);
@@ -684,13 +776,15 @@ export async function fetchOsmRoadsAroundPoint(
 
   return {
     available: false,
+    status: 'all_mirrors_failed',
     ways: [],
     nearestRoad: null,
     nearestNamedRoad: null,
     endpointUsed: null,
     fromCache: false,
     attribution: OSM_ODBL_ATTRIBUTION,
-    note: `Không tải được dữ liệu hình học tuyến đường OpenStreetMap (${lastError || 'mạng bận'}). Bạn vẫn có thể xem điểm trên bản đồ và đối chiếu thủ công.`,
+    mirrorErrors,
+    note: `Cả ${OVERPASS_ENDPOINTS.length} máy chủ OpenStreetMap Overpass đều không phản hồi (${lastError || 'mạng bận'}). Bạn vẫn có thể xem điểm trên bản đồ và đối chiếu thủ công.`,
   };
 }
 
@@ -714,85 +808,188 @@ export function extractIntersectionRoadNames(landmarkText: string): string[] {
 }
 
 /**
- * Searches free OpenStreetMap Nominatim (bounded to Khánh Hòa) for a landmark/street query.
- * Results are strictly UNVERIFIED candidates for Admin review.
+ * Searches free OpenStreetMap Nominatim (bounded to Khánh Hòa) with strict 10s timeout,
+ * serialized request queue (public rate-limit compliance), and explicit error reporting
+ * instead of silently returning an empty array on HTTP 429 / network / timeout failures.
+ */
+export async function searchNominatimKhanhHoaCandidatesDetailed(
+  queryText: string,
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    minIntervalMs?: number;
+    skipCache?: boolean;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<NominatimSearchResult> {
+  const cleanQuery = queryText.trim();
+  if (!cleanQuery) {
+    return { ok: true, candidates: [], fromCache: false, errorMessage: null };
+  }
+
+  const cacheKey = cleanQuery.toLowerCase();
+  if (!options?.skipCache) {
+    const cached = nominatimSearchCache.get(cacheKey);
+    if (cached) {
+      return { ok: true, candidates: cached, fromCache: true, errorMessage: null };
+    }
+  }
+
+  const timeoutMs = options?.timeoutMs ?? NOMINATIM_DEFAULT_TIMEOUT_MS;
+  const fetchFn = options?.fetchImpl ?? fetch;
+
+  return runSerializedNominatimTask(async () => {
+    // Re-check cache after acquiring queue turn in case an identical query just completed
+    if (!options?.skipCache) {
+      const cachedAfterWait = nominatimSearchCache.get(cacheKey);
+      if (cachedAfterWait) {
+        return { ok: true, candidates: cachedAfterWait, fromCache: true, errorMessage: null };
+      }
+    }
+
+    const url =
+      `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&addressdetails=1` +
+      `&countrycodes=vn&viewbox=${encodeURIComponent(KHANH_HOA_VIEWBOX)}&bounded=1` +
+      `&accept-language=vi&q=${encodeURIComponent(cleanQuery)}`;
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const resp = await fetchFn(url, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+
+      if (resp.status === 429) {
+        return {
+          ok: false,
+          candidates: [],
+          fromCache: false,
+          httpStatus: 429,
+          errorType: 'rate_limited',
+          errorMessage:
+            'OpenStreetMap Nominatim đang giới hạn tần suất truy vấn (HTTP 429). Vui lòng đợi vài giây rồi thử lại hoặc chấm trực tiếp trên bản đồ.',
+        };
+      }
+
+      if (!resp.ok) {
+        return {
+          ok: false,
+          candidates: [],
+          fromCache: false,
+          httpStatus: resp.status,
+          errorType: 'http_error',
+          errorMessage: `OpenStreetMap Nominatim phản hồi lỗi HTTP ${resp.status}.`,
+        };
+      }
+
+      const rows = (await resp.json()) as Array<{
+        place_id?: number;
+        lat?: string;
+        lon?: string;
+        display_name?: string;
+        class?: string;
+        type?: string;
+      }>;
+
+      const candidates: OsmLandmarkCandidate[] = [];
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const lat = Number(row.lat);
+        const lng = Number(row.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        if (Math.abs(lat) < 1e-6 && Math.abs(lng) < 1e-6) continue;
+        candidates.push({
+          id: `nom_${row.place_id ?? `${lat}_${lng}`}`,
+          label: row.display_name || cleanQuery,
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+          source: 'nominatim_poi',
+          confidence: 'medium',
+          detail: `Nominatim OSM (${row.class || 'place'}/${row.type || 'poi'}) — chưa xác minh`,
+        });
+      }
+
+      if (!options?.skipCache) {
+        nominatimSearchCache.set(cacheKey, candidates);
+      }
+      return {
+        ok: true,
+        candidates,
+        fromCache: false,
+        httpStatus: resp.status,
+        errorMessage: null,
+      };
+    } catch (err) {
+      const isAbort =
+        timedOut ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (isAbort) {
+        return {
+          ok: false,
+          candidates: [],
+          fromCache: false,
+          errorType: 'timeout',
+          errorMessage: `Yêu cầu tìm kiếm OpenStreetMap Nominatim quá thời gian chờ (${Math.round(
+            timeoutMs / 1000
+          )} giây). Vui lòng thử lại hoặc chấm tọa độ trực tiếp trên bản đồ.`,
+        };
+      }
+      return {
+        ok: false,
+        candidates: [],
+        fromCache: false,
+        errorType: 'network_error',
+        errorMessage: `Lỗi kết nối tới OpenStreetMap Nominatim: ${
+          err instanceof Error ? err.message : 'không thể kết nối mạng'
+        }.`,
+      };
+    } finally {
+      clearTimeout(timer);
+      options?.signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }, options?.minIntervalMs ?? NOMINATIM_MIN_INTERVAL_MS);
+}
+
+/**
+ * Convenience wrapper returning candidate array while preserving backwards compatibility.
  */
 export async function searchNominatimKhanhHoaCandidates(
   queryText: string
 ): Promise<OsmLandmarkCandidate[]> {
-  const cleanQuery = queryText.trim();
-  if (!cleanQuery) return [];
-
-  const cacheKey = cleanQuery.toLowerCase();
-  const cached = nominatimSearchCache.get(cacheKey);
-  if (cached) return cached;
-
-  await waitPoliteDelay(lastNominatimSearchAt, NOMINATIM_MIN_INTERVAL_MS);
-  lastNominatimSearchAt = Date.now();
-
-  const url =
-    `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&addressdetails=1` +
-    `&countrycodes=vn&viewbox=${encodeURIComponent(KHANH_HOA_VIEWBOX)}&bounded=1` +
-    `&accept-language=vi&q=${encodeURIComponent(cleanQuery)}`;
-
-  try {
-    const resp = await fetch(url, {
-      headers: { Accept: 'application/json' },
-    });
-    if (!resp.ok) return [];
-    const rows = (await resp.json()) as Array<{
-      place_id?: number;
-      lat?: string;
-      lon?: string;
-      display_name?: string;
-      class?: string;
-      type?: string;
-    }>;
-
-    const candidates: OsmLandmarkCandidate[] = [];
-    for (const row of rows) {
-      const lat = Number(row.lat);
-      const lng = Number(row.lon);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-      candidates.push({
-        id: `nom_${row.place_id ?? `${lat}_${lng}`}`,
-        label: row.display_name || cleanQuery,
-        lat: Number(lat.toFixed(6)),
-        lng: Number(lng.toFixed(6)),
-        source: 'nominatim_poi',
-        confidence: 'medium',
-        detail: `Nominatim OSM (${row.class || 'place'}/${row.type || 'poi'}) — chưa xác minh`,
-      });
-    }
-
-    nominatimSearchCache.set(cacheKey, candidates);
-    return candidates;
-  } catch {
-    return [];
-  }
+  const res = await searchNominatimKhanhHoaCandidatesDetailed(queryText);
+  return res.candidates;
 }
 
 /**
- * Resolves UNVERIFIED OSM candidate coordinates for a segment landmark (startPoint or endPoint).
- * Combines:
- * 1) Exact OSM way-intersection detection against `localOsmWays` (highest precision for "Ngã tư A - B")
- * 2) Road endpoints of `streetName` in `localOsmWays` (helpful reference when landmark is at road ends)
- * 3) Nominatim search in Khánh Hòa for named POIs/landmarks
- *
- * IMPORTANT: Returned candidates are strictly unverified suggestions for Admin confirmation.
+ * Resolves UNVERIFIED OSM candidate coordinates for a segment landmark (startPoint or endPoint),
+ * returning both candidates and structured Nominatim error diagnostics.
  */
-export async function findOsmLandmarkCandidates(params: {
+export async function findOsmLandmarkCandidatesDetailed(params: {
   landmarkText: string;
   streetName: string;
   wardCommune: string;
   districtCity: string;
   localOsmWays?: OsmRoadWay[];
-}): Promise<OsmLandmarkCandidate[]> {
+}): Promise<OsmLandmarkDiscoveryResult> {
   const { landmarkText, streetName, wardCommune, districtCity, localOsmWays = [] } = params;
   const trimmed = landmarkText.trim();
-  if (!trimmed) return [];
+  if (!trimmed) {
+    return { candidates: [], nominatimErrors: [], hadRateLimit: false, hadTimeout: false };
+  }
 
   const candidates: OsmLandmarkCandidate[] = [];
+  const nominatimErrors: string[] = [];
+  let hadRateLimit = false;
+  let hadTimeout = false;
+
   const seenKeys = new Set<string>();
   const addUnique = (c: OsmLandmarkCandidate) => {
     const key = `${c.lat.toFixed(5)}_${c.lng.toFixed(5)}`;
@@ -809,7 +1006,6 @@ export async function findOsmLandmarkCandidates(params: {
 
   if (localOsmWays.length > 0 && looksLikeIntersection) {
     const roadNames = extractIntersectionRoadNames(trimmed);
-    // Try pairs among extracted road names
     for (let i = 0; i < roadNames.length; i++) {
       for (let j = i + 1; j < roadNames.length; j++) {
         const hit = findRoadIntersectionFromWays(localOsmWays, roadNames[i], roadNames[j]);
@@ -827,7 +1023,6 @@ export async function findOsmLandmarkCandidates(params: {
       }
     }
 
-    // Also try intersection of main streetName with each extracted road name
     if (streetName && streetName !== '-') {
       for (let i = 0; i < roadNames.length; i++) {
         if (doesOsmWayMatchStreetName(roadNames[i], streetName)) continue;
@@ -847,7 +1042,7 @@ export async function findOsmLandmarkCandidates(params: {
     }
   }
 
-  // 2. Query Nominatim with landmark + ward/district context
+  // 2. Query Nominatim sequentially with landmark + ward/district context
   const cleanLandmark = trimmed
     .replace(/^(từ|đến|đoạn\s+từ|giáp)\s+/i, '')
     .trim();
@@ -858,20 +1053,33 @@ export async function findOsmLandmarkCandidates(params: {
     .join(', ');
 
   if (cleanLandmark) {
-    const primaryHits = await searchNominatimKhanhHoaCandidates(
+    const primaryRes = await searchNominatimKhanhHoaCandidatesDetailed(
       areaSuffix ? `${cleanLandmark}, ${areaSuffix}` : `${cleanLandmark}, Khánh Hòa`
     );
-    for (const h of primaryHits) addUnique(h);
+    if (!primaryRes.ok) {
+      if (primaryRes.errorType === 'rate_limited') hadRateLimit = true;
+      if (primaryRes.errorType === 'timeout') hadTimeout = true;
+      if (primaryRes.errorMessage) nominatimErrors.push(primaryRes.errorMessage);
+    } else {
+      for (const h of primaryRes.candidates) addUnique(h);
 
-    if (primaryHits.length === 0 && districtCity) {
-      const broadDistrict = districtCity
-        .replace(/\(cũ\)/gi, '')
-        .replace(/^Địa bàn\s+/i, '')
-        .trim();
-      const fallbackHits = await searchNominatimKhanhHoaCandidates(
-        `${cleanLandmark}, ${broadDistrict}, Khánh Hòa`
-      );
-      for (const h of fallbackHits) addUnique(h);
+      // Only issue fallback broad query when primary succeeded with 0 hits (never retry immediately on 429/timeout)
+      if (primaryRes.candidates.length === 0 && districtCity) {
+        const broadDistrict = districtCity
+          .replace(/\(cũ\)/gi, '')
+          .replace(/^Địa bàn\s+/i, '')
+          .trim();
+        const fallbackRes = await searchNominatimKhanhHoaCandidatesDetailed(
+          `${cleanLandmark}, ${broadDistrict}, Khánh Hòa`
+        );
+        if (!fallbackRes.ok) {
+          if (fallbackRes.errorType === 'rate_limited') hadRateLimit = true;
+          if (fallbackRes.errorType === 'timeout') hadTimeout = true;
+          if (fallbackRes.errorMessage) nominatimErrors.push(fallbackRes.errorMessage);
+        } else {
+          for (const h of fallbackRes.candidates) addUnique(h);
+        }
+      }
     }
   }
 
@@ -910,5 +1118,24 @@ export async function findOsmLandmarkCandidates(params: {
     }
   }
 
-  return candidates;
+  return {
+    candidates,
+    nominatimErrors: Array.from(new Set(nominatimErrors)),
+    hadRateLimit,
+    hadTimeout,
+  };
+}
+
+/**
+ * Convenience wrapper returning candidate array while preserving backwards compatibility.
+ */
+export async function findOsmLandmarkCandidates(params: {
+  landmarkText: string;
+  streetName: string;
+  wardCommune: string;
+  districtCity: string;
+  localOsmWays?: OsmRoadWay[];
+}): Promise<OsmLandmarkCandidate[]> {
+  const res = await findOsmLandmarkCandidatesDetailed(params);
+  return res.candidates;
 }

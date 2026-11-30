@@ -1,9 +1,13 @@
 import { createWorker, PSM, type LoggerMessage, type Worker } from 'tesseract.js';
 import {
+  extractAddressFromOcrText,
   parseImageOcrText,
   type OcrCoordinateConfidence,
+  type OcrCoordinateConsensus,
+  type OcrCoordinatePassCandidate,
   type ParsedImageOcrResult,
 } from './imageOcrParser';
+import { haversineDistanceMeters } from './osmRoadGeometry';
 
 export interface BrowserOcrProgress {
   stage: string;
@@ -21,6 +25,19 @@ export type PreprocessMode =
   | 'invert_white_text'
   | 'bright_text_binary'
   | 'dark_text_contrast';
+
+export interface OcrPassObservation {
+  passName: string;
+  parsed: ParsedImageOcrResult;
+}
+
+/**
+ * Maximum spatial difference (meters) allowed between independent OCR passes
+ * to be considered in consensus. Differences above this threshold flag a conflict
+ * requiring manual user review (e.g. a 1-digit misread like 108.946820 vs 108.846820
+ * is ~10.9 km and will immediately be flagged).
+ */
+export const OCR_CONSENSUS_MAX_DIFF_METERS = 15;
 
 const MAX_CANVAS_EDGE = 2200;
 const MIN_STRIP_WIDTH = 1600;
@@ -227,68 +244,313 @@ function confidenceRank(c: OcrCoordinateConfidence | null): number {
   return 0;
 }
 
-function addressRichness(parsed: ParsedImageOcrResult): number {
-  if (!parsed.hasAddress) return 0;
+function addressRichness(addr: ParsedImageOcrResult['address']): number {
+  const hasAny = Boolean(
+    addr.rawAddress || addr.streetName || addr.wardCommune || addr.districtCity
+  );
+  if (!hasAny) return 0;
   let score = 0;
-  if (parsed.address.districtCity) score += 4;
-  if (parsed.address.wardCommune) score += 4;
-  if (parsed.address.streetName) score += 3;
-  if (parsed.address.matchedCatalog) score += 2;
-  if (parsed.address.rawAddress) score += 1;
+  if (addr.districtCity) score += 4;
+  if (addr.wardCommune) score += 4;
+  if (addr.streetName) score += 3;
+  if (addr.matchedCatalog) score += 2;
+  if (addr.rawAddress) score += 1;
   return score;
 }
 
+function extractSignalDowngradeReasons(parsed: ParsedImageOcrResult): string[] {
+  const fromCandidate = parsed.coordinatePassCandidates?.[0]?.downgradeReasons;
+  if (Array.isArray(fromCandidate)) {
+    return [...fromCandidate];
+  }
+  const reasons: string[] = [];
+  if (parsed.coordinateHadCharSubstitution) {
+    reasons.push('Có ký tự dễ nhầm số được chuẩn hóa (O/Q→0 hoặc l/I/|→1)');
+  }
+  if (parsed.coordinateHadWhitespaceRepair) {
+    reasons.push('Có khoảng trắng bị tách trong chuỗi tọa độ đã được ghép lại');
+  }
+  if (parsed.coordinateHadLabelVariant) {
+    reasons.push('Nhãn LAT/LON bị biến dạng OCR (VD: L0N, 1ON, LDN)');
+  }
+  if (parsed.coordinateMinDecimals !== null && parsed.coordinateMinDecimals !== undefined && parsed.coordinateMinDecimals < 4) {
+    reasons.push(`Số chữ số thập phân thấp (${parsed.coordinateMinDecimals} chữ số, cần >= 4)`);
+  }
+  return reasons;
+}
+
+function isCleanHighPass(parsed: ParsedImageOcrResult): boolean {
+  return (
+    parsed.hasCoordinates &&
+    parsed.coordinateConfidence === 'high' &&
+    !parsed.coordinateHadCharSubstitution &&
+    !parsed.coordinateHadWhitespaceRepair &&
+    !parsed.coordinateHadLabelVariant &&
+    extractSignalDowngradeReasons(parsed).length === 0
+  );
+}
+
+/**
+ * Aggregate independent OCR passes without EVER concatenating rawText to cross-pair
+ * LAT from one pass with LON from another pass.
+ *
+ * Rules:
+ * - Coordinates are compared strictly between independent passes that each extracted
+ *   a complete valid (LAT, LON) pair.
+ * - If any two passes disagree by > OCR_CONSENSUS_MAX_DIFF_METERS (15 m), marks
+ *   coordinateConsensus = 'conflicting_passes' and coordinateConfidence = 'low'.
+ * - Requires >= 2 clean agreeing passes to grant 'high' + 'confirmed_multi_pass'.
+ * - Single-pass coordinate detections are never promoted to 'high' or auto-applied.
+ */
+export function aggregateOcrPassResults(passes: OcrPassObservation[]): ParsedImageOcrResult {
+  const emptyParsed = parseImageOcrText('');
+  if (passes.length === 0) return emptyParsed;
+
+  const combinedRaw = passes
+    .map((p) => p.parsed.rawText.trim())
+    .filter((t) => t.length > 0)
+    .join('\n');
+
+  // Address extraction may safely inspect individual passes AND combined text
+  // (addresses never cross-stitch LAT/LON).
+  const combinedAddress = combinedRaw ? extractAddressFromOcrText(combinedRaw) : emptyParsed.address;
+  const addressPool = [
+    ...passes.map((p) => p.parsed.address),
+    combinedAddress,
+  ];
+  addressPool.sort((a, b) => addressRichness(b) - addressRichness(a));
+  const bestAddress = addressPool[0] ?? emptyParsed.address;
+  const hasAddress = Boolean(
+    bestAddress.rawAddress ||
+      bestAddress.streetName ||
+      bestAddress.wardCommune ||
+      bestAddress.districtCity
+  );
+
+  const detectedLandType =
+    passes.map((p) => p.parsed.detectedLandType).find((t) => Boolean(t)) || '';
+
+  // Coordinates: STRICTLY from independent passes that each produced a complete valid pair
+  const coordPasses = passes.filter(
+    (p) =>
+      p.parsed.hasCoordinates &&
+      p.parsed.latitude !== null &&
+      p.parsed.longitude !== null
+  );
+
+  const passCandidates: OcrCoordinatePassCandidate[] = coordPasses.map((p) => ({
+    passName: p.passName,
+    latitude: p.parsed.latitude!,
+    longitude: p.parsed.longitude!,
+    confidence: p.parsed.coordinateConfidence ?? 'low',
+    matchedText: p.parsed.coordinateMatchedText ?? '',
+    downgradeReasons: extractSignalDowngradeReasons(p.parsed),
+  }));
+
+  const anyInvalidDetected = passes.some((p) => p.parsed.invalidCoordinateDetected);
+
+  if (coordPasses.length === 0) {
+    return {
+      rawText: combinedRaw,
+      latitude: null,
+      longitude: null,
+      coordinateFormat: null,
+      coordinateMatchedText: null,
+      coordinateConfidence: null,
+      coordinateConsensus: 'none',
+      coordinatePassCount: 0,
+      coordinateConflictMeters: null,
+      coordinateReviewReasons: [],
+      coordinatePassCandidates: [],
+      coordinateHadCharSubstitution: false,
+      coordinateHadWhitespaceRepair: false,
+      coordinateHadLabelVariant: false,
+      coordinateMinDecimals: null,
+      invalidCoordinateDetected: anyInvalidDetected,
+      address: bestAddress,
+      detectedLandType,
+      hasAddress,
+      hasCoordinates: false,
+    };
+  }
+
+  // Single pass only -> never 'high', never auto-apply
+  if (coordPasses.length === 1) {
+    const only = coordPasses[0].parsed;
+    const signalReasons = extractSignalDowngradeReasons(only);
+    const cappedConfidence: OcrCoordinateConfidence =
+      only.coordinateConfidence === 'low' ? 'low' : 'medium';
+    const reviewReasons = Array.from(
+      new Set([
+        ...signalReasons,
+        'Chỉ có 1 lượt quét OCR đọc được tọa độ (chưa có xác nhận chéo từ lượt quét thứ 2).',
+      ])
+    );
+
+    return {
+      rawText: combinedRaw,
+      latitude: only.latitude,
+      longitude: only.longitude,
+      coordinateFormat: only.coordinateFormat,
+      coordinateMatchedText: only.coordinateMatchedText,
+      coordinateConfidence: cappedConfidence,
+      coordinateConsensus: 'single_pass_only',
+      coordinatePassCount: 1,
+      coordinateConflictMeters: null,
+      coordinateReviewReasons: reviewReasons,
+      coordinatePassCandidates: passCandidates,
+      coordinateHadCharSubstitution: Boolean(only.coordinateHadCharSubstitution),
+      coordinateHadWhitespaceRepair: Boolean(only.coordinateHadWhitespaceRepair),
+      coordinateHadLabelVariant: Boolean(only.coordinateHadLabelVariant),
+      coordinateMinDecimals: only.coordinateMinDecimals ?? null,
+      invalidCoordinateDetected: false,
+      address: bestAddress,
+      detectedLandType,
+      hasAddress,
+      hasCoordinates: true,
+    };
+  }
+
+  // >= 2 independent passes extracted coordinates: compute pairwise Haversine distance
+  let maxPairwiseMeters = 0;
+  for (let i = 0; i < coordPasses.length; i++) {
+    for (let j = i + 1; j < coordPasses.length; j++) {
+      const dist = haversineDistanceMeters(
+        coordPasses[i].parsed.latitude!,
+        coordPasses[i].parsed.longitude!,
+        coordPasses[j].parsed.latitude!,
+        coordPasses[j].parsed.longitude!
+      );
+      if (dist > maxPairwiseMeters) {
+        maxPairwiseMeters = dist;
+      }
+    }
+  }
+
+  // Select representative pass by cleanliness & confidence rank (NEVER purely by decimal count)
+  const rankedPasses = [...coordPasses].sort((a, b) => {
+    const aReasons = extractSignalDowngradeReasons(a.parsed).length;
+    const bReasons = extractSignalDowngradeReasons(b.parsed).length;
+    if (aReasons !== bReasons) return aReasons - bReasons;
+    return confidenceRank(b.parsed.coordinateConfidence) - confidenceRank(a.parsed.coordinateConfidence);
+  });
+  const representative = rankedPasses[0].parsed;
+
+  if (maxPairwiseMeters > OCR_CONSENSUS_MAX_DIFF_METERS) {
+    const conflictRounded = Math.round(maxPairwiseMeters);
+    const signalReasons = Array.from(
+      new Set(coordPasses.flatMap((p) => extractSignalDowngradeReasons(p.parsed)))
+    );
+    const reviewReasons = [
+      `Phát hiện xung đột tọa độ giữa các lượt quét OCR (chênh lệch ${conflictRounded.toLocaleString('vi-VN')} m > ${OCR_CONSENSUS_MAX_DIFF_METERS} m) — cần đối chiếu và xác nhận thủ công.`,
+      ...signalReasons,
+    ];
+
+    return {
+      rawText: combinedRaw,
+      latitude: representative.latitude,
+      longitude: representative.longitude,
+      coordinateFormat: representative.coordinateFormat,
+      coordinateMatchedText: representative.coordinateMatchedText,
+      coordinateConfidence: 'low',
+      coordinateConsensus: 'conflicting_passes',
+      coordinatePassCount: coordPasses.length,
+      coordinateConflictMeters: conflictRounded,
+      coordinateReviewReasons: reviewReasons,
+      coordinatePassCandidates: passCandidates,
+      coordinateHadCharSubstitution: coordPasses.some((p) => Boolean(p.parsed.coordinateHadCharSubstitution)),
+      coordinateHadWhitespaceRepair: coordPasses.some((p) => Boolean(p.parsed.coordinateHadWhitespaceRepair)),
+      coordinateHadLabelVariant: coordPasses.some((p) => Boolean(p.parsed.coordinateHadLabelVariant)),
+      coordinateMinDecimals: representative.coordinateMinDecimals ?? null,
+      invalidCoordinateDetected: false,
+      address: bestAddress,
+      detectedLandType,
+      hasAddress,
+      hasCoordinates: true,
+    };
+  }
+
+  // All >= 2 independent passes agree within <= 15 m
+  const cleanAgreeing = coordPasses.filter((p) => isCleanHighPass(p.parsed));
+  let finalConfidence: OcrCoordinateConfidence;
+  let reviewReasons: string[] = [];
+  let hadCharSub = false;
+  let hadWsRepair = false;
+  let hadLabelVar = false;
+
+  if (cleanAgreeing.length >= 2) {
+    finalConfidence = 'high';
+    reviewReasons = [];
+  } else {
+    const allReasons = Array.from(
+      new Set(coordPasses.flatMap((p) => extractSignalDowngradeReasons(p.parsed)))
+    );
+    hadCharSub = coordPasses.some((p) => Boolean(p.parsed.coordinateHadCharSubstitution));
+    hadWsRepair = coordPasses.some((p) => Boolean(p.parsed.coordinateHadWhitespaceRepair));
+    hadLabelVar = coordPasses.some((p) => Boolean(p.parsed.coordinateHadLabelVariant));
+
+    const minDec = coordPasses.reduce<number | null>((acc, p) => {
+      const d = p.parsed.coordinateMinDecimals;
+      if (d === null || d === undefined) return acc;
+      return acc === null ? d : Math.min(acc, d);
+    }, null);
+
+    if (
+      representative.coordinateConfidence === 'low' ||
+      (minDec !== null && minDec < 4)
+    ) {
+      finalConfidence = 'low';
+    } else {
+      finalConfidence = 'medium';
+    }
+    reviewReasons =
+      allReasons.length > 0
+        ? allReasons
+        : ['Chưa đủ 2 lượt quét sạch không hạ bậc — vui lòng kiểm tra kỹ trước khi xác nhận sử dụng tọa độ OCR.'];
+  }
+
+  const consensus: OcrCoordinateConsensus = 'confirmed_multi_pass';
+
+  return {
+    rawText: combinedRaw,
+    latitude: representative.latitude,
+    longitude: representative.longitude,
+    coordinateFormat: representative.coordinateFormat,
+    coordinateMatchedText: representative.coordinateMatchedText,
+    coordinateConfidence: finalConfidence,
+    coordinateConsensus: consensus,
+    coordinatePassCount: coordPasses.length,
+    coordinateConflictMeters: Math.round(maxPairwiseMeters),
+    coordinateReviewReasons: reviewReasons,
+    coordinatePassCandidates: passCandidates,
+    coordinateHadCharSubstitution: hadCharSub,
+    coordinateHadWhitespaceRepair: hadWsRepair,
+    coordinateHadLabelVariant: hadLabelVar,
+    coordinateMinDecimals: representative.coordinateMinDecimals ?? null,
+    invalidCoordinateDetected: false,
+    address: bestAddress,
+    detectedLandType,
+    hasAddress,
+    hasCoordinates: true,
+  };
+}
+
+/**
+ * Safely merge two independent OCR pass results without concatenating rawText for
+ * coordinate parsing (prevents cross-pass LAT + LON contamination).
+ */
 export function mergeOcrResults(
   primary: ParsedImageOcrResult,
   secondary: ParsedImageOcrResult
 ): ParsedImageOcrResult {
-  const combinedRaw = [primary.rawText, secondary.rawText]
-    .filter((t) => t.trim().length > 0)
-    .join('\n');
-
-  const combinedParsed = parseImageOcrText(combinedRaw);
-
-  // Pick the highest-confidence valid coordinates across primary, secondary, and combined
-  const coordCandidates = [primary, secondary, combinedParsed].filter((p) => p.hasCoordinates);
-  coordCandidates.sort(
-    (a, b) => confidenceRank(b.coordinateConfidence) - confidenceRank(a.coordinateConfidence)
-  );
-  const bestCoordSource = coordCandidates[0] ?? null;
-
-  // Pick the richest address across primary, secondary, and combined
-  const addrCandidates = [primary, secondary, combinedParsed].filter((p) => p.hasAddress);
-  addrCandidates.sort((a, b) => addressRichness(b) - addressRichness(a));
-  const bestAddrSource = addrCandidates[0] ?? primary;
-
-  const latitude = bestCoordSource?.latitude ?? null;
-  const longitude = bestCoordSource?.longitude ?? null;
-  const hasCoordinates = latitude !== null && longitude !== null;
-  const address = bestAddrSource.address;
-  const hasAddress = Boolean(
-    address.rawAddress || address.streetName || address.wardCommune || address.districtCity
-  );
-
-  return {
-    rawText: combinedRaw,
-    latitude,
-    longitude,
-    coordinateFormat: bestCoordSource?.coordinateFormat ?? null,
-    coordinateMatchedText: bestCoordSource?.coordinateMatchedText ?? null,
-    coordinateConfidence: bestCoordSource?.coordinateConfidence ?? null,
-    invalidCoordinateDetected:
-      !hasCoordinates &&
-      (primary.invalidCoordinateDetected ||
-        secondary.invalidCoordinateDetected ||
-        combinedParsed.invalidCoordinateDetected),
-    address,
-    detectedLandType:
-      primary.detectedLandType ||
-      secondary.detectedLandType ||
-      combinedParsed.detectedLandType ||
-      '',
-    hasAddress,
-    hasCoordinates,
-  };
+  const passes: OcrPassObservation[] = [];
+  if (primary.rawText.trim() || primary.hasCoordinates || primary.hasAddress) {
+    passes.push({ passName: 'pass_1', parsed: primary });
+  }
+  if (secondary.rawText.trim() || secondary.hasCoordinates || secondary.hasAddress) {
+    passes.push({ passName: 'pass_2', parsed: secondary });
+  }
+  return aggregateOcrPassResults(passes);
 }
 
 async function recognizeCanvas(
@@ -305,10 +567,21 @@ async function recognizeCanvas(
   return parseImageOcrText(res.data?.text || '');
 }
 
+function hasHighConfidenceMultiPassConsensus(res: ParsedImageOcrResult): boolean {
+  return (
+    res.hasAddress &&
+    res.hasCoordinates &&
+    res.coordinateConsensus === 'confirmed_multi_pass' &&
+    res.coordinateConfidence === 'high' &&
+    (res.coordinateReviewReasons?.length ?? 0) === 0
+  );
+}
+
 /**
  * Run 100% browser-side Vietnamese + English OCR on an uploaded GeoSnapCam/field photo
- * using tesseract.js. Prioritizes the bottom GeoSnapCam telemetry strip with multi-pass
- * cropping, upscaling, and dark/light overlay contrast handling before falling back to full-image OCR.
+ * using tesseract.js. Runs at least 2 independent OCR passes before confirming high-confidence
+ * coordinates (never exiting early after Pass 1), while preserving cropping, mini-map
+ * removal, upscaling, and dark/light overlay contrast handling.
  */
 export async function runBrowserImageOcr(
   file: File,
@@ -344,11 +617,17 @@ export async function runBrowserImageOcr(
     activeProgressHandler = onProgress || null;
     const worker = await getOrCreateOcrWorker();
 
+    const passObservations: OcrPassObservation[] = [];
     let bestResult = emptyParsed;
 
+    const recordPass = (passName: string, parsed: ParsedImageOcrResult) => {
+      passObservations.push({ passName, parsed });
+      bestResult = aggregateOcrPassResults(passObservations);
+    };
+
     if (h >= 180) {
-      // Pass 1: GeoSnapCam bottom 30% info bar — explicitly invert white/light text on dark translucent card
-      onProgress?.({ stage: 'Đang quét dải thông tin địa chỉ & tọa độ cuối ảnh...', progress: 35 });
+      // Pass 1: GeoSnapCam bottom 30% info bar — invert white/light text on dark translucent card
+      onProgress?.({ stage: 'Đang quét lượt 1 dải thông tin địa chỉ & tọa độ cuối ảnh...', progress: 30 });
       const stripY30 = Math.floor(h * 0.7);
       const stripH30 = h - stripY30;
       const bottomInvertedCanvas = preprocessRegionToCanvas(
@@ -362,45 +641,39 @@ export async function runBrowserImageOcr(
         }
       );
       const pass1 = await recognizeCanvas(worker, bottomInvertedCanvas, PSM.SINGLE_BLOCK);
-      bestResult = mergeOcrResults(bestResult, pass1);
+      recordPass('pass1_bottom30_invert', pass1);
 
-      if (bestResult.hasCoordinates && bestResult.hasAddress) {
-        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
+      // Pass 2: ALWAYS run independent verification pass on tighter bottom 24% strip with bright-text binarization
+      // (Never exit early after Pass 1 — require >= 2 independent passes to verify coordinates)
+      onProgress?.({
+        stage: 'Đang đối chiếu lượt 2 vùng tọa độ cuối ảnh để kiểm tra độ nhất quán...',
+        progress: 52,
+      });
+      const stripY24 = Math.floor(h * 0.76);
+      const stripH24 = h - stripY24;
+      const coordBinaryCanvas = preprocessRegionToCanvas(
+        img,
+        { sx: 0, sy: stripY24, sw: w, sh: stripH24 },
+        {
+          maxEdge: MAX_CANVAS_EDGE,
+          minWidth: 1900,
+          maxScale: 3.2,
+          mode: 'bright_text_binary',
+        }
+      );
+      const pass2 = await recognizeCanvas(worker, coordBinaryCanvas, PSM.SINGLE_BLOCK);
+      recordPass('pass2_bottom24_binary', pass2);
+
+      if (hasHighConfidenceMultiPassConsensus(bestResult)) {
+        onProgress?.({ stage: 'Hoàn tất nhận diện & đối chiếu tọa độ trên ảnh.', progress: 100 });
         return { ok: true, parsed: bestResult };
       }
 
-      // Pass 2: Tighter bottom 24% strip with bright-text adaptive binarization (isolates small GeoSnapCam LAT/LON lines)
-      if (!bestResult.hasCoordinates) {
+      // Pass 3: Right 80% of bottom 30% strip (removes left mini-map thumbnail in GeoSnapCam / GPS Map Camera)
+      if (!hasHighConfidenceMultiPassConsensus(bestResult) && w >= 300) {
         onProgress?.({
-          stage: 'Đang phóng to & tăng tương phản vùng tọa độ cuối ảnh...',
-          progress: 55,
-        });
-        const stripY24 = Math.floor(h * 0.76);
-        const stripH24 = h - stripY24;
-        const coordBinaryCanvas = preprocessRegionToCanvas(
-          img,
-          { sx: 0, sy: stripY24, sw: w, sh: stripH24 },
-          {
-            maxEdge: MAX_CANVAS_EDGE,
-            minWidth: 1900,
-            maxScale: 3.2,
-            mode: 'bright_text_binary',
-          }
-        );
-        const pass2 = await recognizeCanvas(worker, coordBinaryCanvas, PSM.SINGLE_BLOCK);
-        bestResult = mergeOcrResults(bestResult, pass2);
-      }
-
-      if (bestResult.hasCoordinates && bestResult.hasAddress) {
-        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
-        return { ok: true, parsed: bestResult };
-      }
-
-      // Pass 3: Right 78% of bottom 30% strip (removes left mini-map thumbnail in GeoSnapCam / GPS Map Camera)
-      if (!bestResult.hasCoordinates && w >= 300) {
-        onProgress?.({
-          stage: 'Đang tách vùng chữ tọa độ khỏi ảnh bản đồ thu nhỏ...',
-          progress: 70,
+          stage: 'Đang tách vùng chữ tọa độ khỏi ảnh bản đồ thu nhỏ (lượt 3)...',
+          progress: 68,
         });
         const cropX = Math.floor(w * 0.2);
         const rightTextCanvas = preprocessRegionToCanvas(
@@ -414,18 +687,18 @@ export async function runBrowserImageOcr(
           }
         );
         const pass3 = await recognizeCanvas(worker, rightTextCanvas, PSM.SINGLE_BLOCK);
-        bestResult = mergeOcrResults(bestResult, pass3);
+        recordPass('pass3_right_text_binary', pass3);
       }
 
-      if (bestResult.hasCoordinates && bestResult.hasAddress) {
-        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
+      if (hasHighConfidenceMultiPassConsensus(bestResult)) {
+        onProgress?.({ stage: 'Hoàn tất nhận diện & đối chiếu tọa độ trên ảnh.', progress: 100 });
         return { ok: true, parsed: bestResult };
       }
 
       // Pass 4: Non-inverted high-contrast bottom 30% strip (handles dark text on white/light bottom banners)
-      if (!bestResult.hasCoordinates || !bestResult.hasAddress) {
+      if (!hasHighConfidenceMultiPassConsensus(bestResult)) {
         onProgress?.({
-          stage: 'Đang kiểm tra nền sáng vùng thông tin cuối ảnh...',
+          stage: 'Đang kiểm tra nền sáng vùng thông tin cuối ảnh (lượt 4)...',
           progress: 80,
         });
         const bottomLightCanvas = preprocessRegionToCanvas(
@@ -439,24 +712,24 @@ export async function runBrowserImageOcr(
           }
         );
         const pass4 = await recognizeCanvas(worker, bottomLightCanvas, PSM.SINGLE_BLOCK);
-        bestResult = mergeOcrResults(bestResult, pass4);
+        recordPass('pass4_bottom30_light', pass4);
       }
 
-      if (bestResult.hasCoordinates && bestResult.hasAddress) {
-        onProgress?.({ stage: 'Hoàn tất nhận diện địa chỉ & tọa độ trên ảnh.', progress: 100 });
+      if (hasHighConfidenceMultiPassConsensus(bestResult)) {
+        onProgress?.({ stage: 'Hoàn tất nhận diện & đối chiếu tọa độ trên ảnh.', progress: 100 });
         return { ok: true, parsed: bestResult };
       }
     }
 
     // Pass 5: Full resized image (handles top overlays, screenshots, documents, non-bottom text)
-    onProgress?.({ stage: 'Đang quét toàn bộ ảnh để tìm thêm địa chỉ / tọa độ...', progress: 90 });
+    onProgress?.({ stage: 'Đang quét toàn bộ ảnh để tìm thêm địa chỉ / tọa độ...', progress: 92 });
     const fullCanvas = preprocessRegionToCanvas(
       img,
       { sx: 0, sy: 0, sw: w, sh: h },
       { maxEdge: 1800, mode: 'auto_contrast' }
     );
     const fullParsed = await recognizeCanvas(worker, fullCanvas, PSM.AUTO);
-    bestResult = mergeOcrResults(bestResult, fullParsed);
+    recordPass('pass5_full_auto', fullParsed);
 
     onProgress?.({ stage: 'Hoàn tất nhận diện chữ trên ảnh.', progress: 100 });
     return { ok: true, parsed: bestResult };
