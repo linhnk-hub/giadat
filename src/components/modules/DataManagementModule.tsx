@@ -853,7 +853,7 @@ export const DataManagementModule: React.FC = () => {
           <div>
             <h2 className="banking-section-title flex items-center gap-2">
               <Database className="h-4 w-4 text-[#09a463]" />
-              Trạng thái Kho dữ liệu Cloud Firestore ({firestoreDatabaseId})
+              Thống kê dữ liệu ({firestoreDatabaseId})
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
               Dữ liệu đang kích hoạt tại collection <code className="font-mono">/active_versions</code> được hiển thị công khai trên trang tra cứu.

@@ -16,9 +16,9 @@ import { firestoreDatabaseId } from '../../firebase';
 function getAuthMethodLabel(method: string): string {
   switch (method) {
     case 'firebase_auth_firestore_rules_a1':
-      return 'Single Fixed Admin Email (Firebase Auth + Firestore Rules)';
+      return 'Single Fixed Admin Email';
     default:
-      return 'Single Fixed Admin Email (Firebase Auth + Firestore Rules)';
+      return 'Single Fixed Admin Email';
   }
 }
 
@@ -81,8 +81,7 @@ export const AdminPortalPage: React.FC = () => {
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#0B5D3F]">
-                <CheckCircle2 className="h-4 w-4" />
-                Phiên Quản trị đã xác minh với Firebase Auth & Cloud Firestore Rules
+                Xin chào Admin!
               </div>
               <h1 className="mt-1.5 banking-page-title">
                 Dữ liệu giá đất
