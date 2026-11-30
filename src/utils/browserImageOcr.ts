@@ -553,6 +553,36 @@ export function mergeOcrResults(
   return aggregateOcrPassResults(passes);
 }
 
+/**
+ * Isolate the coordinate segment on lines that contain explicit Lat/Lon labels
+ * when a full-width bottom crop also picked up left-side mini-map noise on the same row
+ * (e.g. "Google 50m | Lat 12.005860° Long 108.940467°"), while keeping all address lines intact.
+ */
+export function prioritizeGeoSnapCoordinateLines(rawText: string): string {
+  if (!rawText) return '';
+  const coordLineMarker =
+    /\b(?:lat(?:itude)?|l[ạaâ]t|1at(?:itude)?|l4t|la1|lon(?:g(?:itude)?)?|lng|l0n(?:g(?:itude)?)?|1on(?:g(?:itude)?)?|1ng|ldn|lcn)\b\s*[.:=\-]?\s*[+-NS]?\s*[\dOoQqIl|]{1,3}[.,][\dOoQqIl|]{2,9}/i;
+
+  return rawText
+    .split(/\r?\n/)
+    .map((line) => {
+      const m = coordLineMarker.exec(line);
+      if (!m || m.index <= 0) return line;
+      const prefix = line.slice(0, m.index).trim();
+      // If prefix before Lat/Lon does not itself contain a valid coordinate label, strip mini-map prefix noise
+      if (
+        prefix.length > 0 &&
+        !/\b(?:lat(?:itude)?|lon(?:g(?:itude)?)?|lng|v[ĩi]\s*[đd][ộo]|kinh\s*[đd][ộo])\b/i.test(
+          prefix
+        )
+      ) {
+        return line.slice(m.index).trim();
+      }
+      return line;
+    })
+    .join('\n');
+}
+
 async function recognizeCanvas(
   worker: Worker,
   canvas: HTMLCanvasElement,
@@ -564,7 +594,7 @@ async function recognizeCanvas(
     // Proceed with default PSM if runtime ignores parameter update
   }
   const res = await worker.recognize(canvas);
-  return parseImageOcrText(res.data?.text || '');
+  return parseImageOcrText(prioritizeGeoSnapCoordinateLines(res.data?.text || ''));
 }
 
 function hasHighConfidenceMultiPassConsensus(res: ParsedImageOcrResult): boolean {
@@ -644,16 +674,17 @@ export async function runBrowserImageOcr(
       recordPass('pass1_bottom30_invert', pass1);
 
       // Pass 2: ALWAYS run independent verification pass on tighter bottom 24% strip with bright-text binarization
-      // (Never exit early after Pass 1 — require >= 2 independent passes to verify coordinates)
+      // Excluding the left 18% mini-map thumbnail when w >= 360 so GeoSnapCam mini-map noise doesn't corrupt Lat/Lon lines
       onProgress?.({
         stage: 'Đang đối chiếu lượt 2 vùng tọa độ cuối ảnh để kiểm tra độ nhất quán...',
         progress: 52,
       });
       const stripY24 = Math.floor(h * 0.76);
       const stripH24 = h - stripY24;
+      const pass2Left = w >= 360 ? Math.floor(w * 0.18) : 0;
       const coordBinaryCanvas = preprocessRegionToCanvas(
         img,
-        { sx: 0, sy: stripY24, sw: w, sh: stripH24 },
+        { sx: pass2Left, sy: stripY24, sw: w - pass2Left, sh: stripH24 },
         {
           maxEdge: MAX_CANVAS_EDGE,
           minWidth: 1900,
@@ -683,7 +714,7 @@ export async function runBrowserImageOcr(
             maxEdge: MAX_CANVAS_EDGE,
             minWidth: 1700,
             maxScale: 3.2,
-            mode: 'bright_text_binary',
+            mode: 'invert_white_text',
           }
         );
         const pass3 = await recognizeCanvas(worker, rightTextCanvas, PSM.SINGLE_BLOCK);

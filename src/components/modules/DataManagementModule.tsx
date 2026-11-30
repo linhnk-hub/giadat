@@ -50,7 +50,6 @@ import {
   parseSpreadsheetFileWithMeta,
   validateAndPreviewImport,
 } from '../../utils/importExport';
-import { RoadSegmentAdminPanel } from './RoadSegmentAdminPanel';
 
 const DATASET_KIND_OPTIONS: Array<{
   kind: DatasetKind;
@@ -586,11 +585,8 @@ export const DataManagementModule: React.FC = () => {
           <div>
             <h2 className="banking-section-title flex items-center gap-2">
               <FileSpreadsheet className="h-4 w-4 text-[#09a463]" />
-              Nạp bộ dữ liệu mới (Staging-First &amp; Xác minh nguyên tử)
+              Nhập dữ liệu
             </h2>
-            <p className="text-xs text-[#6B7280] mt-0.5">
-              Dữ liệu được kiểm lỗi trước khi nạp, ghi theo lô ≤ 400 bản ghi vào trạng thái staging, đối chiếu đủ số dòng trên máy chủ rồi mới kích hoạt.
-            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -1012,11 +1008,8 @@ export const DataManagementModule: React.FC = () => {
         <div>
           <h2 className="banking-section-title flex items-center gap-2">
             <History className="h-4 w-4 text-[#09a463]" />
-            Lịch sử phiên bản, Khôi phục (Rollback) &amp; Sao lưu JSON
+            Phiên bản
           </h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
-            Các phiên bản đã xác nhận (committed) là bất biến và không bị xóa vĩnh viễn để bảo toàn dấu vết kiểm toán.
-          </p>
         </div>
 
         <div className="space-y-4">
@@ -1124,11 +1117,8 @@ export const DataManagementModule: React.FC = () => {
       <section className="banking-card p-5 space-y-3">
         <div>
           <h2 className="banking-section-title">
-            Nhật ký kích hoạt &amp; khôi phục (/activation_history)
+            Nhật ký cập nhật
           </h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
-            Ghi nhận nguyên tử mọi sự kiện chuyển phiên bản đang hoạt động (chỉ ghi nối tiếp, không sửa/xóa).
-          </p>
         </div>
 
         {(overview?.activationHistory.length ?? 0) === 0 ? (
@@ -1168,11 +1158,8 @@ export const DataManagementModule: React.FC = () => {
         <div>
           <h2 className="banking-section-title flex items-center gap-2">
             <FileText className="h-4 w-4 text-[#09a463]" />
-            Danh mục tài liệu PDF nguồn (/pdf_documents)
+            Dữ liệu văn bản
           </h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
-            Chỉ lưu siêu dữ liệu văn bản pháp lý &amp; phụ lục trên Cloud Firestore (không dùng Firebase Storage).
-          </p>
         </div>
 
         <form onSubmit={(e) => void handleSavePdfMetadata(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1191,7 +1178,7 @@ export const DataManagementModule: React.FC = () => {
           </div>
           <div>
             <label htmlFor="pdf-filename" className="banking-label">
-              Tên tệp PDF *
+              Tên file PDF *
             </label>
             <div className="flex gap-1.5">
               <input
@@ -1307,9 +1294,6 @@ export const DataManagementModule: React.FC = () => {
           </div>
         )}
       </section>
-
-      {/* Road-Segment GIS Coordinate Verification Panel (Admin-only) */}
-      <RoadSegmentAdminPanel />
     </div>
   );
 };

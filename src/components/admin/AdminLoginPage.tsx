@@ -5,7 +5,6 @@ import { navigateToPath } from '../../utils/navigation';
 
 export const AdminLoginPage: React.FC = () => {
   const { signInWithGoogle, signInWithEmail, errorMessage, isBusy, clearError } = useAdminAuth();
-  const [showEmailForm, setShowEmailForm] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
 
@@ -26,7 +25,7 @@ export const AdminLoginPage: React.FC = () => {
             className="mb-5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4B5563] hover:text-[#09a463] transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
-            Quay lại ứng dụng tra cứu
+            Quay lại Trang chủ
           </button>
 
           <div className="banking-card overflow-hidden">
@@ -38,32 +37,25 @@ export const AdminLoginPage: React.FC = () => {
                 </div>
                 <div>
                   <h1 className="text-lg font-bold tracking-tight text-white leading-snug">
-                    Cổng Quản Trị (Admin)
+                    QUẢN TRỊ HỆ THỐNG
                   </h1>
-                  <p className="text-[13px] text-white/85">
-                    Tra cứu nhanh giá đất – Khánh Hòa
-                  </p>
                 </div>
               </div>
             </div>
 
             <div className="p-6 sm:p-7">
-              <p className="text-sm leading-relaxed text-[#4B5563]">
-                Khu vực dành riêng cho Quản trị viên được cấp quyền qua Firebase Authentication (Google Sign-In) và kiểm soát trực tiếp bởi Cloud Firestore Security Rules. Hệ thống không hỗ trợ tự đăng ký tài khoản quản trị.
-              </p>
-
               {errorMessage && (
                 <div
                   role="alert"
-                  className="mt-5 flex items-start gap-2.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 text-[13px] text-[#05633B]"
+                  className="mb-5 flex items-start gap-2.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 text-[13px] text-[#05633B]"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#09a463]" />
                   <div className="flex-1 leading-relaxed">{errorMessage}</div>
                 </div>
               )}
 
-              {/* Primary Google Sign-In */}
-              <div className="mt-6 space-y-3.5">
+              {/* Primary Google Sign-In & Email/Password Sign-In */}
+              <div className="space-y-4">
                 <button
                   type="button"
                   disabled={isBusy}
@@ -83,88 +75,64 @@ export const AdminLoginPage: React.FC = () => {
                   <span>{isBusy ? 'Đang xác thực...' : 'Đăng nhập bằng tài khoản Google'}</span>
                 </button>
 
-                <div className="relative py-2">
-                  <div className="absolute inset-0 flex items-center" aria-hidden="true">
-                    <div className="w-full border-t border-[#E2E5E9]" />
-                  </div>
-                  <div className="relative flex justify-center text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearError();
-                        setShowEmailForm((prev) => !prev);
-                      }}
-                      className="bg-white px-2.5 text-[#4B5563] hover:text-[#09a463] font-medium cursor-pointer"
-                    >
-                      {showEmailForm
-                        ? 'Ẩn đăng nhập Email / Mật khẩu'
-                        : 'Hoặc đăng nhập bằng Email & Mật khẩu Firebase'}
-                    </button>
-                  </div>
-                </div>
+                <div className="border-t border-[#E2E5E9]" aria-hidden="true" />
 
-                {showEmailForm && (
-                  <form onSubmit={handleEmailSubmit} className="space-y-4 pt-1" autoComplete="off">
-                    <div>
-                      <label htmlFor="admin-email" className="banking-label">
-                        Email quản trị viên
-                      </label>
-                      <div className="relative">
-                        <Mail className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#6B7280]" />
-                        <input
-                          id="admin-email"
-                          type="email"
-                          required
-                          disabled={isBusy}
-                          value={email}
-                          onChange={(e) => {
-                            clearError();
-                            setEmail(e.target.value);
-                          }}
-                          placeholder="admin@donvi.vn"
-                          autoComplete="username"
-                          className="banking-input pl-9"
-                        />
-                      </div>
+                <form onSubmit={handleEmailSubmit} className="space-y-4" autoComplete="off">
+                  <div>
+                    <label htmlFor="admin-email" className="banking-label">
+                      Email quản trị viên
+                    </label>
+                    <div className="relative">
+                      <Mail className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#6B7280]" />
+                      <input
+                        id="admin-email"
+                        type="email"
+                        required
+                        disabled={isBusy}
+                        value={email}
+                        onChange={(e) => {
+                          clearError();
+                          setEmail(e.target.value);
+                        }}
+                        placeholder="admin@donvi.vn"
+                        autoComplete="username"
+                        className="banking-input pl-9"
+                      />
                     </div>
+                  </div>
 
-                    <div>
-                      <label htmlFor="admin-password" className="banking-label">
-                        Mật khẩu
-                      </label>
-                      <div className="relative">
-                        <Lock className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#6B7280]" />
-                        <input
-                          id="admin-password"
-                          type="password"
-                          required
-                          disabled={isBusy}
-                          value={password}
-                          onChange={(e) => {
-                            clearError();
-                            setPassword(e.target.value);
-                          }}
-                          placeholder="Nhập mật khẩu Firebase Auth"
-                          autoComplete="current-password"
-                          className="banking-input pl-9"
-                        />
-                      </div>
+                  <div>
+                    <label htmlFor="admin-password" className="banking-label">
+                      Mật khẩu
+                    </label>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#6B7280]" />
+                      <input
+                        id="admin-password"
+                        type="password"
+                        required
+                        disabled={isBusy}
+                        value={password}
+                        onChange={(e) => {
+                          clearError();
+                          setPassword(e.target.value);
+                        }}
+                        placeholder="Nhập mật khẩu Firebase Auth"
+                        autoComplete="current-password"
+                        className="banking-input pl-9"
+                      />
                     </div>
+                  </div>
 
-                    <button
-                      type="submit"
-                      disabled={isBusy}
-                      className="banking-btn-secondary w-full"
-                    >
-                      {isBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                      <span>Đăng nhập bằng Email</span>
-                    </button>
-                  </form>
-                )}
-              </div>
-
-              <div className="mt-6 border-t border-[#E2E5E9] pt-4 text-xs leading-relaxed text-[#6B7280]">
-                Mọi quyền ghi dữ liệu đều áp dụng nguyên tắc từ chối mặc định (deny-by-default) và xác minh trực tiếp bằng Cloud Firestore Security Rules (database <span className="font-mono text-[#1F2429]">giadat</span>).
+                  <button
+                    type="submit"
+                    disabled={isBusy}
+                    className="banking-btn-secondary w-full"
+                  >
+                    {isBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                    <span>Đăng nhập bằng Email</span>
+                  </button>
+                </form>
               </div>
             </div>
           </div>

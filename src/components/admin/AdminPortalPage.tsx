@@ -48,8 +48,8 @@ export const AdminPortalPage: React.FC = () => {
               className="block h-[38px] sm:h-[43px] w-auto shrink-0 object-contain select-none"
             />
             <div className="hidden sm:block h-6 w-px bg-[#E2E5E9] shrink-0" aria-hidden="true" />
-            <div className="text-xs text-[#6B7280] truncate">
-              Khu vực Quản trị (Admin Portal) · Cloud Firestore ({firestoreDatabaseId})
+            <div className="text-xs font-semibold text-[#1F2429] truncate">
+              QUẢN TRỊ HỆ THỐNG
             </div>
           </div>
 
@@ -60,7 +60,7 @@ export const AdminPortalPage: React.FC = () => {
               className="banking-btn-secondary !min-h-[36px] !px-3 !py-1.5 !text-[13px]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Giao diện tra cứu</span>
+              <span className="hidden sm:inline">Trang chủ</span>
             </button>
             <button
               type="button"
@@ -85,16 +85,8 @@ export const AdminPortalPage: React.FC = () => {
                 Phiên Quản trị đã xác minh với Firebase Auth & Cloud Firestore Rules
               </div>
               <h1 className="mt-1.5 banking-page-title">
-                Quản trị Kho dữ liệu Giá đất Khánh Hòa
+                Dữ liệu giá đất
               </h1>
-              <p className="mt-1.5 text-sm leading-relaxed text-[#4B5563]">
-                Đang đăng nhập với tài khoản{' '}
-                <span className="font-mono font-medium text-[#1F2429]">
-                  {adminSession?.email || adminSession?.uid}
-                </span>
-                . Mọi thao tác nạp phiên bản, kích hoạt, khôi phục (rollback) và cập nhật danh mục PDF được thực thi trực tiếp trên Cloud Firestore database{' '}
-                <code className="font-mono text-[13px] text-[#1F2429]">{firestoreDatabaseId}</code>.
-              </p>
             </div>
 
             <button

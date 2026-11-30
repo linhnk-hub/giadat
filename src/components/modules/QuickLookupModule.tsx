@@ -292,8 +292,115 @@ function matchesLocationLabel(query: string, candidate: string): boolean {
   return q.length >= 3 && (c.includes(q) || q.includes(c));
 }
 
-const NO_GPS_INFO_MESSAGE =
-  'Ảnh chưa có thông tin GPS. Bạn vẫn có thể tra cứu bằng cách chọn địa bàn hoặc nhập tên đường bên dưới.';
+export const NO_GPS_INFO_MESSAGE =
+  'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.';
+
+function parseExifCoordinateValue(rawCoord: unknown): number | null {
+  if (typeof rawCoord === 'number' && Number.isFinite(rawCoord)) {
+    return rawCoord;
+  }
+  if (typeof rawCoord === 'string') {
+    const trimmed = rawCoord.trim().replace(',', '.');
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+  }
+  if (Array.isArray(rawCoord) && rawCoord.length >= 2) {
+    const deg = Number(rawCoord[0]);
+    const min = Number(rawCoord[1]);
+    const sec = rawCoord.length >= 3 ? Number(rawCoord[2]) : 0;
+    if (
+      Number.isFinite(deg) &&
+      Number.isFinite(min) &&
+      Number.isFinite(sec) &&
+      min >= 0 &&
+      min < 60 &&
+      sec >= 0 &&
+      sec < 60
+    ) {
+      const sign = deg < 0 ? -1 : 1;
+      return sign * (Math.abs(deg) + min / 60 + sec / 3600);
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure EXIF GPS extractor & validator supporting both `exifr.gps(file)` output
+ * and fallback raw EXIF GPS tags (`GPSLatitude`, `GPSLongitude`, `GPSLatitudeRef`, `GPSLongitudeRef`).
+ * - Applies N/S/E/W hemisphere signs accurately.
+ * - Rejects incompatible hemisphere tags (E/W on Latitude or N/S on Longitude).
+ * - Rejects (0, 0), NaN, null, and coordinates outside WGS84 bounds [-90, 90] / [-180, 180].
+ */
+export function extractValidatedExifGps(
+  rawGps: { latitude?: unknown; longitude?: unknown } | null | undefined,
+  rawMeta?: Record<string, unknown> | null
+): {
+  latitude: number | null;
+  longitude: number | null;
+  hasValidExifGps: boolean;
+} {
+  if (
+    rawGps &&
+    typeof rawGps.latitude === 'number' &&
+    typeof rawGps.longitude === 'number' &&
+    isValidCoordinatePair(rawGps.latitude, rawGps.longitude)
+  ) {
+    return {
+      latitude: Number(rawGps.latitude.toFixed(6)),
+      longitude: Number(rawGps.longitude.toFixed(6)),
+      hasValidExifGps: true,
+    };
+  }
+
+  if (rawMeta && typeof rawMeta === 'object') {
+    const rawLat = parseExifCoordinateValue(rawMeta.GPSLatitude ?? rawMeta.latitude);
+    const rawLon = parseExifCoordinateValue(rawMeta.GPSLongitude ?? rawMeta.longitude);
+
+    if (rawLat !== null && rawLon !== null) {
+      const latRef =
+        typeof rawMeta.GPSLatitudeRef === 'string'
+          ? rawMeta.GPSLatitudeRef.trim().toUpperCase()
+          : '';
+      const lonRef =
+        typeof rawMeta.GPSLongitudeRef === 'string'
+          ? rawMeta.GPSLongitudeRef.trim().toUpperCase()
+          : '';
+
+      if (latRef.startsWith('E') || latRef.startsWith('W')) {
+        return { latitude: null, longitude: null, hasValidExifGps: false };
+      }
+      if (lonRef.startsWith('N') || lonRef.startsWith('S')) {
+        return { latitude: null, longitude: null, hasValidExifGps: false };
+      }
+
+      const signedLat = latRef.startsWith('S')
+        ? -Math.abs(rawLat)
+        : latRef.startsWith('N')
+        ? Math.abs(rawLat)
+        : rawLat;
+      const signedLon = lonRef.startsWith('W')
+        ? -Math.abs(rawLon)
+        : lonRef.startsWith('E')
+        ? Math.abs(rawLon)
+        : rawLon;
+
+      if (isValidCoordinatePair(signedLat, signedLon)) {
+        return {
+          latitude: Number(signedLat.toFixed(6)),
+          longitude: Number(signedLon.toFixed(6)),
+          hasValidExifGps: true,
+        };
+      }
+    }
+  }
+
+  return {
+    latitude: null,
+    longitude: null,
+    hasValidExifGps: false,
+  };
+}
 
 export const QuickLookupModule: React.FC = () => {
   const {
@@ -782,14 +889,31 @@ export const QuickLookupModule: React.FC = () => {
       let cameraModel: string | null = null;
 
       try {
-        const gps = await exifr.gps(file).catch(() => null);
-        if (gps && isValidCoordinatePair(gps.latitude, gps.longitude)) {
-          exifLat = Number(gps.latitude.toFixed(6));
-          exifLng = Number(gps.longitude.toFixed(6));
+        const [gps, meta] = await Promise.all([
+          exifr.gps(file).catch(() => null),
+          exifr
+            .parse(file, [
+              'GPSLatitude',
+              'GPSLongitude',
+              'GPSLatitudeRef',
+              'GPSLongitudeRef',
+              'Orientation',
+              'DateTimeOriginal',
+              'CreateDate',
+              'ModifyDate',
+              'Make',
+              'Model',
+            ])
+            .catch(() => null),
+        ]);
+        const extractedGps = extractValidatedExifGps(
+          gps,
+          meta && typeof meta === 'object' ? (meta as Record<string, unknown>) : null
+        );
+        if (extractedGps.hasValidExifGps) {
+          exifLat = extractedGps.latitude;
+          exifLng = extractedGps.longitude;
         }
-        const meta = await exifr
-          .parse(file, ['DateTimeOriginal', 'CreateDate', 'ModifyDate', 'Make', 'Model'])
-          .catch(() => null);
         if (meta) {
           const dt = meta.DateTimeOriginal || meta.CreateDate || meta.ModifyDate;
           if (dt instanceof Date && !Number.isNaN(dt.getTime())) {

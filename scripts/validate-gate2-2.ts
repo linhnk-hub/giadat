@@ -23,6 +23,8 @@ import {
   validateAdminSegmentInput,
 } from '../src/components/modules/RoadSegmentAdminPanel';
 import {
+  extractValidatedExifGps,
+  NO_GPS_INFO_MESSAGE,
   parseNumericCoord,
   resolveManualAddressPanelState,
   resolveNextCoordSourceAfterEdit,
@@ -54,6 +56,7 @@ import {
 import {
   aggregateOcrPassResults,
   mergeOcrResults,
+  prioritizeGeoSnapCoordinateLines,
 } from '../src/utils/browserImageOcr';
 import {
   detectExifOcrConflict,
@@ -1506,6 +1509,292 @@ async function runGate22Verification(): Promise<void> {
       computeAnchorHash(leDuanSeg1Key) === '68121dec' &&
       computeAnchorHash(leDuanSeg2Key) === '94f51c32',
     '2.2.4-E.1 Safety invariants (OCR confirmation gate, Firestore anchor protection, and 2 distinct Lê Duẩn segments 68121dec & 94f51c32) remain 100% intact'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 17. GATE 2.2.5 — E1: IMAGE / EXIF GPS / GEOSNAPCAMERA OCR TESTS
+  // ---------------------------------------------------------------------------
+  console.log('\n17. Gate 2.2.5 — E1: Image / EXIF GPS (Take Photo vs Photo Library) & GeoSnapCamera OCR:');
+
+  // E1.1 Photo with standard EXIF GPS or raw EXIF GPS tags (DMS array + N/S/E/W ref) is extracted accurately
+  const exifStandard = extractValidatedExifGps({ latitude: 12.245081, longitude: 109.19432 }, null);
+  assert(
+    exifStandard.hasValidExifGps &&
+      exifStandard.latitude === 12.245081 &&
+      exifStandard.longitude === 109.19432,
+    '2.2.5-E1.1a Ảnh có EXIF GPS chuẩn (Photo Library / Choose File) đọc đúng Lat/Lon'
+  );
+
+  const exifFromRawDms = extractValidatedExifGps(null, {
+    GPSLatitude: [12, 0, 21.096],
+    GPSLatitudeRef: 'N',
+    GPSLongitude: [108, 56, 25.6812],
+    GPSLongitudeRef: 'E',
+  });
+  assert(
+    exifFromRawDms.hasValidExifGps &&
+      exifFromRawDms.latitude === 12.00586 &&
+      exifFromRawDms.longitude === 108.940467,
+    '2.2.5-E1.1b Ảnh có thẻ EXIF GPS thô (GPSLatitude/GPSLongitude DMS + N/E) được quy đổi chính xác sang độ thập phân'
+  );
+
+  const exifSouthWest = extractValidatedExifGps(null, {
+    GPSLatitude: 12.245081,
+    GPSLatitudeRef: 'S',
+    GPSLongitude: 109.19432,
+    GPSLongitudeRef: 'W',
+  });
+  assert(
+    exifSouthWest.hasValidExifGps &&
+      exifSouthWest.latitude === -12.245081 &&
+      exifSouthWest.longitude === -109.19432,
+    '2.2.5-E1.1c Thẻ GPSLatitudeRef="S" và GPSLongitudeRef="W" áp dụng đúng dấu âm (-)'
+  );
+
+  // E1.2 Photo without EXIF GPS (e.g. iOS Safari Take Photo direct camera capture) or invalid (0,0)/out-of-range
+  // does NOT fabricate coordinates and shows clear notice
+  const exifMissingTakePhoto = extractValidatedExifGps(null, {
+    Make: 'Apple',
+    Model: 'iPhone 15 Pro',
+    Orientation: 1,
+  });
+  const exifZeroRejected = extractValidatedExifGps({ latitude: 0, longitude: 0 }, {
+    GPSLatitude: 0,
+    GPSLongitude: 0,
+  });
+  const exifOutBoundsRejected = extractValidatedExifGps({ latitude: 95.1, longitude: 109.2 }, null);
+  assert(
+    !exifMissingTakePhoto.hasValidExifGps &&
+      exifMissingTakePhoto.latitude === null &&
+      exifMissingTakePhoto.longitude === null &&
+      !exifZeroRejected.hasValidExifGps &&
+      !exifOutBoundsRejected.hasValidExifGps &&
+      NO_GPS_INFO_MESSAGE ===
+        'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.',
+    '2.2.5-E1.2 Ảnh Take Photo không có EXIF GPS (hoặc tọa độ 0,0 / ngoài biên) không tự tạo tọa độ giả và hiển thị thông báo rõ ràng'
+  );
+
+  // Verify <input type="file" accept="image/*" /> preserves all 3 iOS choices (no forced capture attribute)
+  const fileInputMatch = quickLookupSource.match(/<input[\s\S]*?ref=\{fileInputRef\}[\s\S]*?\/>/);
+  assert(
+    Boolean(fileInputMatch) &&
+      fileInputMatch![0].includes('accept="image/*"') &&
+      !fileInputMatch![0].includes('capture='),
+    '2.2.5-E1.3 Nút gửi ảnh giữ nguyên 3 lựa chọn trên iOS (Photo Library, Take Photo, Choose File) — không ép thuộc tính capture'
+  );
+
+  // E1.4 GeoSnapCamera standard 1-line and 2-line formats + trailing degree symbol (° / º / * / misread o/O)
+  const geoSnap1Line = parseImageOcrText(
+    'Thị trấn Tô Hạp, Huyện Khánh Sơn, Tỉnh Khánh Hòa, Việt Nam\nLat 12.005860° Long 108.940467°\n28/11/2026 09:42 GMT+07:00'
+  );
+  const geoSnap2LinesMisreadDeg = parseImageOcrText(
+    '43 Lê Duẩn, Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa\nLat: 12.005860o\nLon: 108.940467O'
+  );
+  assert(
+    geoSnap1Line.hasCoordinates &&
+      geoSnap1Line.latitude === 12.00586 &&
+      geoSnap1Line.longitude === 108.940467 &&
+      geoSnap2LinesMisreadDeg.hasCoordinates &&
+      geoSnap2LinesMisreadDeg.latitude === 12.00586 &&
+      geoSnap2LinesMisreadDeg.longitude === 108.940467 &&
+      geoSnap2LinesMisreadDeg.coordinateHadCharSubstitution === false,
+    '2.2.5-E1.4 Ảnh GeoSnapCamera chuẩn (1 dòng hoặc 2 dòng, kể cả ký hiệu độ ° cuối số bị OCR đọc nhầm thành o/O) nhận diện đúng 6 chữ số thập phân Lat/Lon'
+  );
+
+  // E1.5 GeoSnapCamera OCR noise: decimal comma, extra spaces, character substitutions, mini-map prefix noise, and priority of labeled Lat/Lon over random numbers
+  const geoSnapMiniMapNoise = prioritizeGeoSnapCoordinateLines(
+    '43 Lê Duẩn, Thị trấn Tô Hạp, Khánh Sơn, Khánh Hòa\nGoogle 50m 14.555555, 107.666666 | Lat: 12,005860°  L0n: 108,94O467°'
+  );
+  const parsedGeoSnapNoisy = parseImageOcrText(
+    `15.123456, 107.654321\n${geoSnapMiniMapNoise}`
+  );
+  assert(
+    parsedGeoSnapNoisy.hasCoordinates &&
+      parsedGeoSnapNoisy.latitude === 12.00586 &&
+      parsedGeoSnapNoisy.longitude === 108.940467 &&
+      parsedGeoSnapNoisy.coordinateHadCharSubstitution === true &&
+      parsedGeoSnapNoisy.coordinateHadLabelVariant === true,
+    '2.2.5-E1.5 Dòng có nhãn Lat/Lon được ưu tiên tuyệt đối hơn các cặp số không nhãn hoặc nhiễu bản đồ thu nhỏ trên ảnh'
+  );
+
+  // E1.6 Swapped Lat/Lon values under Lat/Lon labels are detected, normalized to valid Lat/Lon, and downgraded to low confidence
+  const swappedLabeled = parseImageOcrText('Lat: 108.940467  Lon: 12.005860');
+  assert(
+    swappedLabeled.hasCoordinates &&
+      swappedLabeled.latitude === 12.00586 &&
+      swappedLabeled.longitude === 108.940467 &&
+      swappedLabeled.coordinateConfidence === 'low' &&
+      shouldAutoApplyOcrCoordinates(swappedLabeled, false) === false,
+    '2.2.5-E1.6 Khi giá trị dưới nhãn Lat và Lon bị đảo ngược (Lat=108.94, Lon=12.00), hệ thống không bao giờ gán Lat > 90 mà chuẩn hóa lại và hạ mức tin cậy xuống low'
+  );
+
+  // E1.7 Invalid hemisphere combinations (Lat with E/W or Lon with N/S) or out-of-range coordinates are strictly rejected
+  const invalidHemi = parseImageOcrText('Lat: 12.005860 E  Lon: 108.940467 N');
+  const invalidOutBounds = parseImageOcrText('Lat: 95.123450  Lon: 195.123450');
+  assert(
+    !invalidHemi.hasCoordinates &&
+      invalidHemi.invalidCoordinateDetected &&
+      !invalidOutBounds.hasCoordinates &&
+      invalidOutBounds.invalidCoordinateDetected,
+    '2.2.5-E1.7 Tọa độ sai ký hiệu bán cầu (Lat đi với E/W hoặc Lon đi với N/S) hoặc ngoài biên WGS84 bị từ chối hoàn toàn'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 18. GATE 2.2.5 — E2: ADMIN UI SIMPLIFICATION (16 REQUIREMENTS) & GIS PANEL REMOVAL
+  // ---------------------------------------------------------------------------
+  console.log('\n18. Gate 2.2.5 — E2: Admin UI Simplification (16 Requirements) & GIS Module Removal:');
+
+  const adminLoginSource = fs.readFileSync(
+    new URL('../src/components/admin/AdminLoginPage.tsx', import.meta.url),
+    'utf-8'
+  );
+  const adminPortalSource = fs.readFileSync(
+    new URL('../src/components/admin/AdminPortalPage.tsx', import.meta.url),
+    'utf-8'
+  );
+  const dataManagementSource = fs.readFileSync(
+    new URL('../src/components/modules/DataManagementModule.tsx', import.meta.url),
+    'utf-8'
+  );
+
+  // B1: Removed long authorization notice on AdminLoginPage
+  assert(
+    !adminLoginSource.includes(
+      'Khu vực dành riêng cho Quản trị viên được cấp quyền qua Firebase Authentication (Google Sign-In)'
+    ) &&
+      !adminLoginSource.includes('Hệ thống không hỗ trợ tự đăng ký tài khoản quản trị.'),
+    '2.2.5-B1 Đã xóa đoạn thông báo phân quyền dài dòng trên trang đăng nhập Admin'
+  );
+
+  // B2: Replaced "CỔNG QUẢN TRỊ (ADMIN) / Tra cứu nhanh giá đất – Khánh Hòa" with "QUẢN TRỊ HỆ THỐNG"
+  assert(
+    adminLoginSource.includes('QUẢN TRỊ HỆ THỐNG') &&
+      !adminLoginSource.includes('Cổng Quản Trị (Admin)') &&
+      !adminLoginSource.includes('Tra cứu nhanh giá đất – Khánh Hòa'),
+    '2.2.5-B2 Đã đổi tiêu đề cổng đăng nhập thành "QUẢN TRỊ HỆ THỐNG"'
+  );
+
+  // B3: Removed "Hoặc đăng nhập bằng Email & mật khẩu Firebase" and deny-by-default security paragraph while keeping login form
+  assert(
+    !adminLoginSource.toLowerCase().includes('hoặc đăng nhập bằng email & mật khẩu firebase') &&
+      !adminLoginSource.includes('Mọi quyền ghi dữ liệu đều áp dụng nguyên tắc từ chối mặc định') &&
+      adminLoginSource.includes('signInWithGoogle') &&
+      adminLoginSource.includes('signInWithEmail'),
+    '2.2.5-B3 Đã xóa 2 đoạn ghi chú dài dòng ở vùng đăng nhập nhưng bảo toàn nguyên vẹn chức năng đăng nhập Google & Email'
+  );
+
+  // B4: Replaced "Quay lại ứng dụng tra cứu" with "Quay lại Trang chủ"
+  assert(
+    adminLoginSource.includes('Quay lại Trang chủ') &&
+      !adminLoginSource.includes('Quay lại ứng dụng tra cứu'),
+    '2.2.5-B4 Đã đổi nút quay lại thành "Quay lại Trang chủ"'
+  );
+
+  // B5: Removed "Đang đăng nhập với tài khoản ... Mọi thao tác nạp phiên bản..."
+  assert(
+    !adminPortalSource.includes('Đang đăng nhập với tài khoản') &&
+      !adminPortalSource.includes(
+        'Mọi thao tác nạp phiên bản, kích hoạt, khôi phục (rollback) và cập nhật danh mục PDF được thực thi trực tiếp trên Cloud Firestore'
+      ),
+    '2.2.5-B5 Đã xóa đoạn mô tả tài khoản và database dài dòng trên AdminPortalPage'
+  );
+
+  // B6: Replaced "Quản trị Kho dữ liệu Giá đất Khánh Hòa" with "Dữ liệu giá đất"
+  assert(
+    adminPortalSource.includes('Dữ liệu giá đất') &&
+      !adminPortalSource.includes('Quản trị Kho dữ liệu Giá đất Khánh Hòa'),
+    '2.2.5-B6 Đã đổi tiêu đề kho dữ liệu thành "Dữ liệu giá đất"'
+  );
+
+  // B7: Replaced "Khu vực Quản trị (Admin Portal) · Cloud Firestore (giadat)" with "QUẢN TRỊ HỆ THỐNG"
+  assert(
+    adminPortalSource.includes('QUẢN TRỊ HỆ THỐNG') &&
+      !adminPortalSource.includes('Khu vực Quản trị (Admin Portal)'),
+    '2.2.5-B7 Đã đổi tiêu đề khu vực quản trị trên thanh điều hướng thành "QUẢN TRỊ HỆ THỐNG"'
+  );
+
+  // B8: Replaced "Giao diện tra cứu" with "Trang chủ"
+  assert(
+    adminPortalSource.includes('Trang chủ') &&
+      !adminPortalSource.includes('Giao diện tra cứu'),
+    '2.2.5-B8 Đã đổi nhãn điều hướng "Giao diện tra cứu" thành "Trang chủ"'
+  );
+
+  // B9: Replaced "Nạp bộ dữ liệu mới (Staging-First & Xác minh nguyên tử)" + subtitle with "Nhập dữ liệu"
+  assert(
+    dataManagementSource.includes('Nhập dữ liệu') &&
+      !dataManagementSource.includes('Nạp bộ dữ liệu mới') &&
+      !dataManagementSource.includes('Dữ liệu được kiểm lỗi trước khi nạp, ghi theo lô'),
+    '2.2.5-B9 Đã đổi tiêu đề khối nạp dữ liệu thành "Nhập dữ liệu" và bỏ đoạn mô tả dài phía dưới'
+  );
+
+  // B10: Replaced "Lịch sử phiên bản, Khôi phục (Rollback) & Sao lưu JSON" + subtitle with "Phiên bản"
+  assert(
+    dataManagementSource.includes('Phiên bản') &&
+      !dataManagementSource.includes('Lịch sử phiên bản, Khôi phục (Rollback)') &&
+      !dataManagementSource.includes('Các phiên bản đã xác nhận (committed) là bất biến'),
+    '2.2.5-B10 Đã đổi tiêu đề lịch sử phiên bản thành "Phiên bản" và bỏ đoạn mô tả dài phía dưới'
+  );
+
+  // B11: Replaced "Nhật ký kích hoạt & khôi phục (/activation_history)" + subtitle with "Nhật ký cập nhật"
+  assert(
+    dataManagementSource.includes('Nhật ký cập nhật') &&
+      !dataManagementSource.includes('Nhật ký kích hoạt') &&
+      !dataManagementSource.includes('Ghi nhận nguyên tử mọi sự kiện chuyển phiên bản đang hoạt động'),
+    '2.2.5-B11 Đã đổi tiêu đề nhật ký thành "Nhật ký cập nhật" và bỏ đoạn mô tả dài phía dưới'
+  );
+
+  // B12: Replaced "Danh mục tài liệu PDF nguồn (/pdf_documents)" + subtitle with "Dữ liệu văn bản"
+  assert(
+    dataManagementSource.includes('Dữ liệu văn bản') &&
+      !dataManagementSource.includes('Danh mục tài liệu PDF nguồn') &&
+      !dataManagementSource.includes('Chỉ lưu siêu dữ liệu văn bản pháp lý'),
+    '2.2.5-B12 Đã đổi tiêu đề danh mục PDF thành "Dữ liệu văn bản" và bỏ đoạn mô tả dài phía dưới'
+  );
+
+  // B13: Replaced "Tên tệp PDF" with "Tên file PDF"
+  assert(
+    dataManagementSource.includes('Tên file PDF') &&
+      !dataManagementSource.includes('Tên tệp PDF'),
+    '2.2.5-B13 Đã đổi nhãn "Tên tệp PDF" thành "Tên file PDF"'
+  );
+
+  // PHẦN C: Removed RoadSegmentAdminPanel from Admin UI (DataManagementModule), while preserving RoadSegmentAdminPanel.tsx and shared GIS/road-segment modules
+  assert(
+    !dataManagementSource.includes('RoadSegmentAdminPanel') &&
+      !adminPortalSource.includes('RoadSegmentAdminPanel') &&
+      fs.existsSync(new URL('../src/components/modules/RoadSegmentAdminPanel.tsx', import.meta.url)) &&
+      fs.existsSync(new URL('../src/utils/roadSegmentMatcher.ts', import.meta.url)) &&
+      fs.existsSync(new URL('../src/services/segmentAnchorStore.ts', import.meta.url)),
+    '2.2.5-C Đã xóa module "Xác minh tọa độ đoạn đường bảng giá (GIS · OpenStreetMap)" khỏi giao diện Admin nhưng giữ nguyên các file logic/dữ liệu dùng chung'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 19. GATE 2.2.5 — E3: DATA INTEGRITY & PUBLIC LOOKUP PRESERVATION
+  // ---------------------------------------------------------------------------
+  console.log('\n19. Gate 2.2.5 — E3: Data Integrity (3 Price Groups, Road Segments, Anchors, Valuation Logic):');
+
+  const e3Lookup = runUnifiedLandPriceLookup({
+    query: {
+      latitude: 12.006,
+      longitude: 108.9415,
+      radiusMeters: 1000,
+      districtCity: 'Huyện Khánh Sơn',
+      wardCommune: 'Thị trấn Tô Hạp',
+      streetName: 'Đường Lê Duẩn',
+      landType: 'Đất ở tại đô thị (ODT)',
+    },
+    stateRecords: [mockStateSeg1, mockStateSeg2],
+    ecovisRecords: [mockEcovisSeg1, mockEcovisSeg2],
+    marketListings: [mockValidMarketListing],
+  });
+  assert(
+    e3Lookup.statePrice.exactMatches.length === 2 &&
+      e3Lookup.ecovis.exactMatches.length === 2 &&
+      marketWithMatches.items.length === 1 &&
+      computeAnchorHash(leDuanSeg1Key) === '68121dec' &&
+      computeAnchorHash(leDuanSeg2Key) === '94f51c32',
+    '2.2.5-E3.1 Ba nhóm giá (Nhà nước, ECOVIS, Thị trường), gợi ý đoạn đường công khai và dữ liệu anchor/segmentKey được bảo toàn 100%'
   );
 
   console.log('\n==================================================================');

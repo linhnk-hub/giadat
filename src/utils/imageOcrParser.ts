@@ -100,12 +100,23 @@ interface SanitizedNumericMeta {
 }
 
 /**
+ * Strip a trailing degree symbol (° / º / * or OCR-misread o / O / Q immediately
+ * after >= 4 fractional digits, e.g. "12.005860°" read as "12.005860o" or "12.005860O")
+ * so the degree marker is not turned into an extra trailing '0' digit.
+ */
+function stripTrailingDegreeMarker(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^([+-]?[\dOoQqIl|]{1,3}[.,][\dOoQqIl|]{4,8}?)[oOQ°º*]+$/, '$1');
+}
+
+/**
  * Fix common OCR character confusions inside numeric coordinate tokens
  * (e.g., O/o/Q/q -> 0, l/I/| -> 1, decimal comma -> dot) while recording
  * whether any substitution or internal whitespace removal occurred.
  */
 function sanitizeNumericTokenWithMeta(raw: string): SanitizedNumericMeta {
-  const trimmed = raw.trim();
+  const trimmed = stripTrailingDegreeMarker(raw);
   const hadCharSubstitution = /[OoQqIl|]/.test(trimmed);
   const hadInternalWhitespace = /\s/.test(trimmed);
   const cleaned = trimmed
@@ -457,52 +468,63 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     }
   }
 
+  // Helper to compute 0-based line index of a character offset
+  const getLineIndexAtOffset = (textStr: string, charOffset: number): number => {
+    let lineIdx = 0;
+    const limit = Math.min(charOffset, textStr.length);
+    for (let i = 0; i < limit; i++) {
+      if (textStr.charCodeAt(i) === 10) lineIdx++;
+    }
+    return lineIdx;
+  };
+
   // 2. Explicitly labeled LAT and LON (on same line or adjacent lines)
-  // Supports standard labels plus OCR variants: L0N, 1ON, L0NG, 1ONG, LDN, 1AT
+  // Supports standard labels plus OCR variants: L0N, 1ON, L0NG, 1ONG, LDN, LCN, 1AT, L4T, LA1
   const numPattern = '([+-]?[\\dOoQqIl|]{1,3}[.,][\\dOoQqIl|]{2,9})';
   const latLabelRegex = new RegExp(
-    `((?:\\b(?:lat(?:itude)?|l[ạaâ]t|1at(?:itude)?|l4t)\\b|v[ĩi]\\s*[đd][ộo]))\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([NS])\\s*)?${numPattern}\\s*[°*]?(?:\\s*([NS])(?![A-Za-z]))?`,
+    `((?:\\b(?:lat(?:itude)?|l[ạaâ]t|1at(?:itude)?|l4t|la1)\\b|v[ĩi]\\s*[đd][ộo]))\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([NSEW])\\s*)?${numPattern}\\s*[°*]?(?:\\s*([NSEW])(?![A-Za-z]))?`,
     'gi'
   );
   const lonLabelRegex = new RegExp(
-    `((?:\\b(?:lon(?:g(?:itude)?)?|lng|l0n(?:g(?:itude)?)?|1on(?:g(?:itude)?)?|1ng|ldn)\\b|kinh\\s*[đd][ộo]))\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([EW])\\s*)?${numPattern}\\s*[°*]?(?:\\s*([EW])(?![A-Za-z]))?`,
+    `((?:\\b(?:lon(?:g(?:itude)?)?|lng|l0n(?:g(?:itude)?)?|1on(?:g(?:itude)?)?|1ng|ldn|lcn)\\b|kinh\\s*[đd][ộo]))\\s*[.:=\\-]?\\s*(?:(?<![A-Za-z])([NSEW])\\s*)?${numPattern}\\s*[°*]?(?:\\s*([NSEW])(?![A-Za-z]))?`,
     'gi'
   );
 
-  const latMatches: Array<{
+  interface LabeledCoordTokenMatch {
     value: number;
     decimals: number;
     index: number;
+    endIndex: number;
+    lineIndex: number;
     raw: string;
     valid: boolean;
+    IncompatibleHemisphere: boolean;
     hadCharSubstitution: boolean;
     hadWhitespaceRepair: boolean;
     hadLabelVariant: boolean;
-  }> = [];
-  const lonMatches: Array<{
-    value: number;
-    decimals: number;
-    index: number;
-    raw: string;
-    valid: boolean;
-    hadCharSubstitution: boolean;
-    hadWhitespaceRepair: boolean;
-    hadLabelVariant: boolean;
-  }> = [];
+  }
+
+  const latMatches: LabeledCoordTokenMatch[] = [];
+  const lonMatches: LabeledCoordTokenMatch[] = [];
 
   while ((m = latLabelRegex.exec(normalized)) !== null) {
     const labelText = m[1];
+    const hemi = (m[4] || m[2] || '').trim().toUpperCase();
+    const incompatibleHemi = hemi === 'E' || hemi === 'W';
     const numMeta = parseStrictCoordNumberWithMeta(m[3]);
     if (numMeta.value !== null) {
-      const val = Number(applyHemisphere(numMeta.value, m[4] || m[2]).toFixed(6));
-      const valid = Math.abs(val) <= 90 && val !== 0;
+      const val = Number(applyHemisphere(numMeta.value, incompatibleHemi ? undefined : hemi).toFixed(6));
+      const valid = !incompatibleHemi && Math.abs(val) <= 90 && val !== 0;
       const cleanedTok = sanitizeNumericToken(m[3]);
       latMatches.push({
         value: val,
         decimals: numMeta.decimals,
         index: m.index,
+        endIndex: m.index + m[0].length,
+        lineIndex: getLineIndexAtOffset(normalized, m.index),
         raw: m[0].trim(),
         valid,
+        IncompatibleHemisphere: incompatibleHemi,
         hadCharSubstitution: numMeta.hadCharSubstitution,
         hadWhitespaceRepair: numMeta.hadInternalWhitespace || repairedTokens.has(cleanedTok),
         hadLabelVariant: !isStandardLatLabel(labelText),
@@ -515,17 +537,22 @@ export function extractCoordinatesFromOcrText(rawText: string): {
 
   while ((m = lonLabelRegex.exec(normalized)) !== null) {
     const labelText = m[1];
+    const hemi = (m[4] || m[2] || '').trim().toUpperCase();
+    const incompatibleHemi = hemi === 'N' || hemi === 'S';
     const numMeta = parseStrictCoordNumberWithMeta(m[3]);
     if (numMeta.value !== null) {
-      const val = Number(applyHemisphere(numMeta.value, m[4] || m[2]).toFixed(6));
-      const valid = Math.abs(val) <= 180 && val !== 0;
+      const val = Number(applyHemisphere(numMeta.value, incompatibleHemi ? undefined : hemi).toFixed(6));
+      const valid = !incompatibleHemi && Math.abs(val) <= 180 && val !== 0;
       const cleanedTok = sanitizeNumericToken(m[3]);
       lonMatches.push({
         value: val,
         decimals: numMeta.decimals,
         index: m.index,
+        endIndex: m.index + m[0].length,
+        lineIndex: getLineIndexAtOffset(normalized, m.index),
         raw: m[0].trim(),
         valid,
+        IncompatibleHemisphere: incompatibleHemi,
         hadCharSubstitution: numMeta.hadCharSubstitution,
         hadWhitespaceRepair: numMeta.hadInternalWhitespace || repairedTokens.has(cleanedTok),
         hadLabelVariant: !isStandardLonLabel(labelText),
@@ -537,45 +564,115 @@ export function extractCoordinatesFromOcrText(rawText: string): {
   }
 
   for (const latItem of latMatches) {
-    if (!latItem.valid) continue;
-    let bestLon: (typeof lonMatches)[number] | null = null;
-    let bestDist = Infinity;
-    for (const lonItem of lonMatches) {
-      if (!lonItem.valid) continue;
-      const dist = Math.abs(lonItem.index - latItem.index);
-      if (dist <= 180 && dist < bestDist) {
-        bestDist = dist;
-        bestLon = lonItem;
+    // Case 1: Normal valid Lat (|val| <= 90) paired with valid Lon on same or adjacent line
+    if (latItem.valid) {
+      let bestLon: LabeledCoordTokenMatch | null = null;
+      let bestRank = Infinity;
+      for (const lonItem of lonMatches) {
+        if (!lonItem.valid) continue;
+        // Reject duplicated identical value (e.g. Lat 12.245081 and Lon 12.245081)
+        if (Math.abs(latItem.value - lonItem.value) < 1e-6 && Math.abs(latItem.value) <= 25) {
+          invalidDetected = true;
+          continue;
+        }
+        const lineDiff = Math.abs(lonItem.lineIndex - latItem.lineIndex);
+        const charDist = Math.abs(lonItem.index - latItem.index);
+        if (lineDiff <= 2 && charDist <= 160) {
+          const rank = lineDiff * 100 + charDist;
+          if (rank < bestRank) {
+            bestRank = rank;
+            bestLon = lonItem;
+          }
+        }
       }
+      if (bestLon && isValidLatLon(latItem.value, bestLon.value)) {
+        const hadCharSubstitution = latItem.hadCharSubstitution || bestLon.hadCharSubstitution;
+        const hadWhitespaceRepair = latItem.hadWhitespaceRepair || bestLon.hadWhitespaceRepair;
+        const hadLabelVariant = latItem.hadLabelVariant || bestLon.hadLabelVariant;
+        const evalRes = evaluateSinglePassConfidence({
+          lat: latItem.value,
+          lon: bestLon.value,
+          latDecimals: latItem.decimals,
+          lonDecimals: bestLon.decimals,
+          isLabeled: true,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant,
+        });
+        candidates.push({
+          latitude: latItem.value,
+          longitude: bestLon.value,
+          format: 'labeled_decimal',
+          matchedText: `${latItem.raw} · ${bestLon.raw}`,
+          confidenceScore: 102 + scoreCoordRegion(latItem.value, bestLon.value),
+          confidence: evalRes.confidence,
+          latDecimals: latItem.decimals,
+          lonDecimals: bestLon.decimals,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant,
+          downgradeReasons: evalRes.downgradeReasons,
+        });
+      }
+      continue;
     }
-    if (bestLon && isValidLatLon(latItem.value, bestLon.value)) {
-      const hadCharSubstitution = latItem.hadCharSubstitution || bestLon.hadCharSubstitution;
-      const hadWhitespaceRepair = latItem.hadWhitespaceRepair || bestLon.hadWhitespaceRepair;
-      const hadLabelVariant = latItem.hadLabelVariant || bestLon.hadLabelVariant;
-      const evalRes = evaluateSinglePassConfidence({
-        lat: latItem.value,
-        lon: bestLon.value,
-        latDecimals: latItem.decimals,
-        lonDecimals: bestLon.decimals,
-        isLabeled: true,
-        hadCharSubstitution,
-        hadWhitespaceRepair,
-        hadLabelVariant,
-      });
-      candidates.push({
-        latitude: latItem.value,
-        longitude: bestLon.value,
-        format: 'labeled_decimal',
-        matchedText: `${latItem.raw} · ${bestLon.raw}`,
-        confidenceScore: 102 + scoreCoordRegion(latItem.value, bestLon.value),
-        confidence: evalRes.confidence,
-        latDecimals: latItem.decimals,
-        lonDecimals: bestLon.decimals,
-        hadCharSubstitution,
-        hadWhitespaceRepair,
-        hadLabelVariant,
-        downgradeReasons: evalRes.downgradeReasons,
-      });
+
+    // Case 2: Swapped values under Lat / Lon labels (e.g. "Lat: 108.940467 Lon: 12.005860")
+    // where the number under Lat is a valid Longitude in (90, 180] and the number under Lon is a valid Latitude in [-90, 90]
+    if (
+      !latItem.IncompatibleHemisphere &&
+      Math.abs(latItem.value) > 90 &&
+      Math.abs(latItem.value) <= 180
+    ) {
+      let swappedLonItem: LabeledCoordTokenMatch | null = null;
+      let bestRank = Infinity;
+      for (const lonItem of lonMatches) {
+        if (lonItem.IncompatibleHemisphere) continue;
+        if (Math.abs(lonItem.value) === 0 || Math.abs(lonItem.value) > 90) continue;
+        const lineDiff = Math.abs(lonItem.lineIndex - latItem.lineIndex);
+        const charDist = Math.abs(lonItem.index - latItem.index);
+        if (lineDiff <= 1 && charDist <= 160) {
+          const rank = lineDiff * 100 + charDist;
+          if (rank < bestRank) {
+            bestRank = rank;
+            swappedLonItem = lonItem;
+          }
+        }
+      }
+      if (swappedLonItem && isValidLatLon(swappedLonItem.value, latItem.value)) {
+        const hadCharSubstitution =
+          latItem.hadCharSubstitution || swappedLonItem.hadCharSubstitution;
+        const hadWhitespaceRepair =
+          latItem.hadWhitespaceRepair || swappedLonItem.hadWhitespaceRepair;
+        const evalRes = evaluateSinglePassConfidence({
+          lat: swappedLonItem.value,
+          lon: latItem.value,
+          latDecimals: swappedLonItem.decimals,
+          lonDecimals: latItem.decimals,
+          isLabeled: true,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant: true,
+        });
+        const swapReasons = [
+          'Giá trị dưới nhãn LAT và LON bị đảo ngược — đã chuẩn hóa lại LAT/LON, cần kiểm tra trước khi xác nhận',
+          ...evalRes.downgradeReasons,
+        ];
+        candidates.push({
+          latitude: swappedLonItem.value,
+          longitude: latItem.value,
+          format: 'labeled_decimal',
+          matchedText: `${latItem.raw} · ${swappedLonItem.raw}`,
+          confidenceScore: 88 + scoreCoordRegion(swappedLonItem.value, latItem.value),
+          confidence: 'low',
+          latDecimals: swappedLonItem.decimals,
+          lonDecimals: latItem.decimals,
+          hadCharSubstitution,
+          hadWhitespaceRepair,
+          hadLabelVariant: true,
+          downgradeReasons: swapReasons,
+        });
+      }
     }
   }
 
@@ -693,12 +790,20 @@ export function extractCoordinatesFromOcrText(rawText: string): {
   }
 
   // 4. Unlabeled coordinate pairs: "12.345678, 108.123456" or swapped "108.123456, 12.345678"
+  // Mask out explicitly labeled Lat/Lon tokens first so invalid labeled numbers (e.g. "Lat: 95.12345")
+  // are never re-parsed as unlabeled coordinate pairs.
+  const maskedForUnlabeled = masked
+    .replace(latLabelRegex, ' ')
+    .replace(lonLabelRegex, ' ');
+
   // Require at least 3 decimal digits on BOTH numbers to prevent false positives on areas/prices/dates.
   const pairRegex =
     /(?:^|[^\d.])([+-]?[\dOoQqIl|]{1,3}[.,][\dOoQqIl|]{3,9})\s*[°*]?\s*(?:[,;/|]|\s+)\s*([+-]?[\dOoQqIl|]{1,3}[.,][\dOoQqIl|]{3,9})\s*[°*]?(?=$|[^\d.])/gm;
 
-  while ((m = pairRegex.exec(masked)) !== null) {
-    const tail = masked.slice(m.index + m[0].length, m.index + m[0].length + 10).toLowerCase();
+  while ((m = pairRegex.exec(maskedForUnlabeled)) !== null) {
+    const tail = maskedForUnlabeled
+      .slice(m.index + m[0].length, m.index + m[0].length + 10)
+      .toLowerCase();
     if (/^\s*(m2|m²|ha|km|cm|mm|m\b|vnd|đ|%|kg|°[cf])/.test(tail)) continue;
 
     const m1 = parseStrictCoordNumberWithMeta(m[1]);
@@ -787,9 +892,17 @@ export function extractCoordinatesFromOcrText(rawText: string): {
     return { best: null, invalidDetected };
   }
 
-  // Prefer cleanest candidate (fewest downgrade reasons) first, then structural format/region score.
-  // Never prefer a candidate solely because it has more decimal digits.
+  const isExplicitlyLabeledFormat = (fmt: OcrCoordinateCandidate['format']): boolean =>
+    fmt === 'labeled_decimal' || fmt === 'dms' || fmt === 'ddm' || fmt === 'gps_labeled';
+
+  // Always prioritize explicitly labeled Lat/Lon candidates over unlabeled number pairs,
+  // then prefer fewest downgrade reasons, then structural format/region score.
   candidates.sort((a, b) => {
+    const aLabeled = isExplicitlyLabeledFormat(a.format);
+    const bLabeled = isExplicitlyLabeledFormat(b.format);
+    if (aLabeled !== bLabeled) {
+      return aLabeled ? -1 : 1;
+    }
     if (a.downgradeReasons.length !== b.downgradeReasons.length) {
       return a.downgradeReasons.length - b.downgradeReasons.length;
     }
