@@ -90,7 +90,10 @@ import {
   searchMarketSurveyListings,
   type MarketSurveyComparableItem,
 } from '../../utils/marketSurveySearch';
-import { ParcelMapAndSegmentCard } from './ParcelMapAndSegmentCard';
+import {
+  ParcelMapAndSegmentCard,
+  type LandPositionOption,
+} from './ParcelMapAndSegmentCard';
 
 interface PhotoExifSummary {
   fileName: string;
@@ -351,6 +354,8 @@ export const QuickLookupModule: React.FC = () => {
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [selectedRoadSegment, setSelectedRoadSegment] =
     useState<PriceTableSegmentSummary | null>(null);
+  const [selectedLandPosition, setSelectedLandPosition] =
+    useState<LandPositionOption | null>(null);
 
   // Targeted Firestore query results for datasets > 500 rows
   const [targetedRecords, setTargetedRecords] = useState<{
@@ -360,10 +365,6 @@ export const QuickLookupModule: React.FC = () => {
   } | null>(null);
   const [runningTargetedQuery, setRunningTargetedQuery] = useState(false);
   const [targetedQueryError, setTargetedQueryError] = useState<string | null>(null);
-
-  // Expandable nearby rows toggle per pillar
-  const [expandStateNearby, setExpandStateNearby] = useState(false);
-  const [expandEcovisNearby, setExpandEcovisNearby] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -757,8 +758,6 @@ export const QuickLookupModule: React.FC = () => {
     setActiveCoordSource(null);
     setOcrRunning(true);
     setOcrProgress({ stage: 'Đang chuẩn bị nhận diện chữ trên ảnh...', progress: 5 });
-    setExpandStateNearby(false);
-    setExpandEcovisNearby(false);
 
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
@@ -1166,11 +1165,10 @@ export const QuickLookupModule: React.FC = () => {
     setStreetName('');
     setLandType('');
     setSelectedRoadSegment(null);
+    setSelectedLandPosition(null);
     setShowAdvancedFilters(false);
     setTargetedRecords(null);
     setTargetedQueryError(null);
-    setExpandStateNearby(false);
-    setExpandEcovisNearby(false);
   };
 
   const totalDatasetsEmpty =
@@ -1955,459 +1953,33 @@ export const QuickLookupModule: React.FC = () => {
         </div>
       )}
 
-      {/* STEP 2: Three Independent Land Price Pillars */}
+      {/* STEP 2: Unified Land Price Results (Road Segment, Land Position, State Price, ECOVIS & Market Reference) */}
       {hasAnyActiveInput && (
         <div className="space-y-4">
-          {/* Interactive OpenStreetMap Parcel Location + User-Selectable Road-Segment Price Comparison */}
-          {isValidCoordinatePair(parsedLat, parsedLng) && (
-            <ParcelMapAndSegmentCard
-              latitude={parsedLat!}
-              longitude={parsedLng!}
-              coordSource={effectiveCoordSource}
-              currentUnitName={currentAdminUnit}
-              districtCity={districtCity}
-              wardCommune={wardCommune}
-              ocrStreetName={ocrResult?.address.streetName ?? null}
-              selectedLandType={landType}
-              loadingOsm={loadingOsmRoads}
-              osmResult={osmRoadsResult}
-              segmentMatch={coordinateSegmentMatch}
-              selectedSegmentKey={selectedRoadSegment?.segmentKey ?? null}
-              onSelectSegment={handleSelectRoadSegment}
-            />
-          )}
-
-          {/* Missing-GPS dataset honest explanation notice */}
-          {lookupResult.hasQueryCoords &&
-            effectiveStateRecords.length + effectiveEcovisRecords.length > 0 &&
-            lookupResult.statePrice.datasetSpatialCount === 0 &&
-            lookupResult.ecovis.datasetSpatialCount === 0 && (
-              <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-4 py-3 text-[13px] text-[#174632] flex items-start gap-2.5">
-                <Info className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
-                <span>
-                  Dữ liệu Nhà nước và ECOVIS hiện hành được lập theo tuyến đường &amp; địa bàn hành chính (chưa có tọa độ GPS cho từng tuyến). Hệ thống đang đối chiếu theo địa bàn đã xác định từ tọa độ GPS của ảnh.
-                </span>
-              </div>
-            )}
-
-          {/* 3-Pillar Top Summary Strip */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            {/* Summary 1: State Price */}
-            <div className="banking-card p-4">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#09a463]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Landmark className="h-3.5 w-3.5" />
-                  1. GIÁ ĐẤT NHÀ NƯỚC
-                </span>
-                <span className="font-mono text-[#6B7280]">
-                  {lookupResult.statePrice.exactMatches.length > 0
-                    ? `${lookupResult.statePrice.exactMatches.length} đúng vị trí`
-                    : `${lookupResult.statePrice.nearbyMatches.length} lân cận`}
-                </span>
-              </div>
-              <div className="mt-2 banking-figure text-lg font-bold text-[#1F2429]">
-                {lookupResult.statePrice.exactMatches.length > 0
-                  ? formatPriceRange(
-                      lookupResult.statePrice.exactStats.min,
-                      lookupResult.statePrice.exactStats.max
-                    )
-                  : lookupResult.statePrice.nearbyMatches.length > 0
-                  ? formatPriceRange(
-                      lookupResult.statePrice.nearbyStats.min,
-                      lookupResult.statePrice.nearbyStats.max
-                    )
-                  : 'Chưa có dữ liệu khớp'}
-              </div>
-              <div className="mt-1 text-xs text-[#6B7280] truncate">
-                {activeStateMeta ? 'Bảng giá đất Nhà nước' : 'Chưa có dữ liệu Nhà nước'}
-              </div>
-            </div>
-
-            {/* Summary 2: ECOVIS */}
-            <div className="banking-card p-4">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#0B5D3F]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Building2 className="h-3.5 w-3.5" />
-                  2. GIÁ ĐẤT ECOVIS
-                </span>
-                <span className="font-mono text-[#6B7280]">
-                  {lookupResult.ecovis.exactMatches.length > 0
-                    ? `${lookupResult.ecovis.exactMatches.length} đúng vị trí`
-                    : `${lookupResult.ecovis.nearbyMatches.length} lân cận`}
-                </span>
-              </div>
-              <div className="mt-2 banking-figure text-lg font-bold text-[#1F2429]">
-                {lookupResult.ecovis.exactMatches.length > 0
-                  ? formatPriceRange(
-                      lookupResult.ecovis.exactStats.min,
-                      lookupResult.ecovis.exactStats.max
-                    )
-                  : lookupResult.ecovis.nearbyMatches.length > 0
-                  ? formatPriceRange(
-                      lookupResult.ecovis.nearbyStats.min,
-                      lookupResult.ecovis.nearbyStats.max
-                    )
-                  : 'Chưa có dữ liệu khớp'}
-              </div>
-              <div className="mt-1 text-xs text-[#6B7280] truncate">
-                {activeEcovisMeta ? 'Dữ liệu khảo sát ECOVIS' : 'Chưa có dữ liệu ECOVIS'}
-              </div>
-            </div>
-
-            {/* Summary 3: Market */}
-            <div className="banking-card p-4">
-              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#374151]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Store className="h-3.5 w-3.5" />
-                  3. GIÁ THAM KHẢO THỊ TRƯỜNG
-                </span>
-                <span className="font-mono text-[#6B7280]">
-                  {marketSearchResult.hasMatches && marketSearchResult.summary
-                    ? `${marketSearchResult.summary.sampleCount} tin khớp`
-                    : '0 tin'}
-                </span>
-              </div>
-              <div className="mt-2 banking-figure text-lg font-bold text-[#1F2429]">
-                {marketSearchResult.hasMatches && marketSearchResult.summary
-                  ? marketSearchResult.summary.minUnitPrice !== null &&
-                    marketSearchResult.summary.maxUnitPrice !== null
-                    ? formatPriceRange(
-                        marketSearchResult.summary.minUnitPrice,
-                        marketSearchResult.summary.maxUnitPrice
-                      )
-                    : formatPriceRange(
-                        marketSearchResult.summary.minAskingPrice,
-                        marketSearchResult.summary.maxAskingPrice
-                      )
-                  : 'Chưa có số liệu'}
-              </div>
-              <div className="mt-1 text-xs text-[#6B7280] truncate">
-                {marketSearchResult.hasMatches && marketSearchResult.summary
-                  ? marketSearchResult.summary.medianUnitPrice !== null
-                    ? `Trung vị: ${formatCurrencyVnd(marketSearchResult.summary.medianUnitPrice)}/m² (giá rao bán)`
-                    : 'Giá rao bán, không phải giá giao dịch thành công'
-                  : EMPTY_MARKET_SURVEY_MESSAGE}
-              </div>
-            </div>
-          </div>
-
-          {/* DETAILED PILLAR 1: STATE LAND PRICE */}
-          <section className="banking-card overflow-hidden">
-            <div className="px-4 py-3.5 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
-              <div className="flex items-center gap-2">
-                <Landmark className="h-4 w-4 text-[#09a463]" />
-                <h3 className="text-[15px] font-semibold text-[#1F2429]">
-                  Bảng giá đất Nhà nước
-                </h3>
-              </div>
-            </div>
-
-            <div className="p-4 sm:p-5 space-y-3">
-              {lookupResult.statePrice.exactMatches.length > 0 ? (
-                <div className="space-y-2.5">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-[#0B5D3F]">
-                    Khớp đúng vị trí ({lookupResult.statePrice.exactMatches.length} bản ghi)
-                  </div>
-                  <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                    {lookupResult.statePrice.exactMatches.slice(0, 12).map((item) => (
-                      <StatePriceRow key={item.record.id} item={item} />
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="text-[13px] text-[#4B5563]">
-                  {lookupResult.statePrice.missingDataReason ||
-                    'Chưa có bản ghi Bảng giá đất Nhà nước khớp đúng vị trí này.'}
-                </div>
-              )}
-
-              {lookupResult.statePrice.nearbyMatches.length > 0 && (
-                <div className="pt-2 border-t border-[#E2E5E9]">
-                  <button
-                    type="button"
-                    onClick={() => setExpandStateNearby((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#09a463] hover:underline cursor-pointer"
-                  >
-                    {expandStateNearby ? (
-                      <ChevronUp className="h-4 w-4" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4" />
-                    )}
-                    Tham chiếu khu vực lân cận ({lookupResult.statePrice.nearbyMatches.length} bản ghi)
-                  </button>
-                  {expandStateNearby && (
-                    <div className="mt-2.5 divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                      {lookupResult.statePrice.nearbyMatches.slice(0, 15).map((item) => (
-                        <StatePriceRow key={item.record.id} item={item} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-
-          {/* DETAILED PILLAR 2: ECOVIS */}
-          <section className="banking-card overflow-hidden">
-            <div className="px-4 py-3.5 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
-              <div className="flex items-center gap-2">
-                <Building2 className="h-4 w-4 text-[#0B5D3F]" />
-                <h3 className="text-[15px] font-semibold text-[#1F2429]">
-                  Giá đất khảo sát ECOVIS
-                </h3>
-              </div>
-            </div>
-
-            <div className="p-4 sm:p-5 space-y-3">
-              {lookupResult.ecovis.exactMatches.length > 0 ? (
-                <div className="space-y-2.5">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-[#0B5D3F]">
-                    Khớp đúng vị trí ({lookupResult.ecovis.exactMatches.length} bản ghi)
-                  </div>
-                  <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                    {lookupResult.ecovis.exactMatches.slice(0, 12).map((item) => (
-                      <EcovisRow key={item.record.id} item={item} />
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="text-[13px] text-[#4B5563]">
-                  {lookupResult.ecovis.missingDataReason ||
-                    'Chưa có bản ghi khảo sát ECOVIS khớp đúng vị trí này.'}
-                </div>
-              )}
-
-              {lookupResult.ecovis.nearbyMatches.length > 0 && (
-                <div className="pt-2 border-t border-[#E2E5E9]">
-                  <button
-                    type="button"
-                    onClick={() => setExpandEcovisNearby((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#0B5D3F] hover:underline cursor-pointer"
-                  >
-                    {expandEcovisNearby ? (
-                      <ChevronUp className="h-4 w-4" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4" />
-                    )}
-                    Tham chiếu khu vực lân cận ({lookupResult.ecovis.nearbyMatches.length} bản ghi)
-                  </button>
-                  {expandEcovisNearby && (
-                    <div className="mt-2.5 divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                      {lookupResult.ecovis.nearbyMatches.slice(0, 15).map((item) => (
-                        <EcovisRow key={item.record.id} item={item} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-
-          {/* DETAILED PILLAR 3: MARKET REFERENCE */}
-          <section className="banking-card overflow-hidden">
-            <div className="px-4 py-3.5 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
-              <div className="flex items-center gap-2">
-                <Store className="h-4 w-4 text-[#374151]" />
-                <h3 className="text-[15px] font-semibold text-[#1F2429]">
-                  Giá thị trường tham khảo
-                </h3>
-              </div>
-              <span className="text-xs text-[#6B7280]">
-                {marketSearchResult.disclaimer}
-              </span>
-            </div>
-
-            <div className="p-4 sm:p-5 space-y-3.5">
-              {marketSearchResult.hasMatches && marketSearchResult.summary ? (
-                <>
-                  {/* Tổng hợp thống kê mẫu rao bán khớp vị trí */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                    <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3">
-                      <div className="text-[11px] text-[#6B7280]">Khoảng đơn giá rao bán</div>
-                      <div className="mt-0.5 font-mono font-bold text-sm text-[#1F2429]">
-                        {marketSearchResult.summary.minUnitPrice !== null &&
-                        marketSearchResult.summary.maxUnitPrice !== null
-                          ? `${formatPriceRange(
-                              marketSearchResult.summary.minUnitPrice,
-                              marketSearchResult.summary.maxUnitPrice
-                            )} /m²`
-                          : formatPriceRange(
-                              marketSearchResult.summary.minAskingPrice,
-                              marketSearchResult.summary.maxAskingPrice
-                            )}
-                      </div>
-                    </div>
-
-                    <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3">
-                      <div className="text-[11px] text-[#6B7280]">
-                        Trung vị đơn giá ({marketSearchResult.summary.unitPriceSampleCount} mẫu đủ dữ liệu)
-                      </div>
-                      <div className="mt-0.5 font-mono font-bold text-sm text-[#0B5D3F]">
-                        {marketSearchResult.summary.medianUnitPrice !== null
-                          ? `${formatCurrencyVnd(marketSearchResult.summary.medianUnitPrice)} /m²`
-                          : 'Chưa đủ dữ liệu quy đổi m²'}
-                      </div>
-                    </div>
-
-                    <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3">
-                      <div className="text-[11px] text-[#6B7280]">Số lượng mẫu &amp; phạm vi so sánh</div>
-                      <div className="mt-0.5 font-semibold text-[#1F2429]">
-                        {marketSearchResult.summary.sampleCount} tin rao hợp lệ
-                      </div>
-                      <div className="text-[11px] text-[#4B5563]">
-                        {marketSearchResult.summary.comparisonScopeLabel}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Danh sách từng tin rao có địa điểm xác định và URL gốc */}
-                  <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                    {marketSearchResult.items.slice(0, 15).map((item) => (
-                      <MarketComparableRow key={item.record.id} item={item} />
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-4 py-3 text-sm font-medium text-[#1F2429]">
-                  {EMPTY_MARKET_SURVEY_MESSAGE}
-                </div>
-              )}
-            </div>
-          </section>
+          <ParcelMapAndSegmentCard
+            latitude={isValidCoordinatePair(parsedLat, parsedLng) ? parsedLat : null}
+            longitude={isValidCoordinatePair(parsedLat, parsedLng) ? parsedLng : null}
+            coordSource={effectiveCoordSource}
+            currentUnitName={currentAdminUnit}
+            districtCity={districtCity}
+            wardCommune={wardCommune}
+            streetName={streetName}
+            ocrStreetName={ocrResult?.address.streetName ?? null}
+            selectedLandType={landType}
+            loadingOsm={loadingOsmRoads}
+            osmResult={osmRoadsResult}
+            segmentMatch={coordinateSegmentMatch}
+            selectedSegmentKey={selectedRoadSegment?.segmentKey ?? null}
+            onSelectSegment={handleSelectRoadSegment}
+            fallbackStateRecords={lookupResult.statePrice.exactMatches.map((m) => m.record)}
+            fallbackEcovisRecords={lookupResult.ecovis.exactMatches.map((m) => m.record)}
+            marketSearchResult={marketSearchResult}
+            selectedLandPosition={selectedLandPosition}
+            onSelectLandPosition={setSelectedLandPosition}
+          />
         </div>
       )}
     </div>
   );
 };
 
-const StatePriceRow: React.FC<{ item: MatchedLookupItem<StateLandPriceRecord> }> = ({ item }) => {
-  const { record, distanceMeters, matchReason } = item;
-  return (
-    <div className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
-      <div className="min-w-0 space-y-1">
-        <div className="text-sm font-semibold text-[#1F2429]">
-          {record.streetName !== '-' ? record.streetName : record.landType}
-          {record.roadSegment ? (
-            <span className="font-normal text-[#4B5563]"> · {record.roadSegment}</span>
-          ) : null}
-        </div>
-        <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
-          <span>
-            Địa bàn: <strong className="text-[#1F2429]">{record.wardCommune}</strong>
-            {record.districtCity ? `, ${record.districtCity}` : ''}
-          </span>
-          <span>Loại đất: {record.landType}</span>
-          <span>Vị trí: {record.position}</span>
-        </div>
-        {(distanceMeters !== null || matchReason) && (
-          <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-            {distanceMeters !== null && <span>Cách {formatDistanceVi(distanceMeters)}</span>}
-            {matchReason && <span className="text-[#0B5D3F]">{matchReason}</span>}
-          </div>
-        )}
-      </div>
-      <div className="sm:text-right shrink-0">
-        <div className="banking-figure text-base font-bold text-[#09a463]">
-          {formatCurrencyVnd(record.unitPrice)}
-        </div>
-        <div className="text-[11px] text-[#6B7280]">{record.unit || 'đ/m²'}</div>
-      </div>
-    </div>
-  );
-};
-
-const EcovisRow: React.FC<{ item: MatchedLookupItem<EcovisRecord> }> = ({ item }) => {
-  const { record, distanceMeters, matchReason } = item;
-  return (
-    <div className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
-      <div className="min-w-0 space-y-1">
-        <div className="text-sm font-semibold text-[#1F2429]">
-          {record.streetName !== '-' ? record.streetName : record.landType}
-          {record.roadSegment ? (
-            <span className="font-normal text-[#4B5563]"> · {record.roadSegment}</span>
-          ) : null}
-        </div>
-        <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
-          <span>
-            Địa bàn: <strong className="text-[#1F2429]">{record.wardCommune || 'Toàn địa bàn'}</strong>
-            {record.districtCity ? `, ${record.districtCity}` : ''}
-          </span>
-          <span>Loại đất: {record.landType}</span>
-          <span>Vị trí: {record.position}</span>
-        </div>
-        {(distanceMeters !== null || matchReason) && (
-          <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-            {distanceMeters !== null && <span>Cách {formatDistanceVi(distanceMeters)}</span>}
-            {matchReason && <span className="text-[#0B5D3F]">{matchReason}</span>}
-          </div>
-        )}
-      </div>
-      <div className="sm:text-right shrink-0">
-        <div className="banking-figure text-base font-bold text-[#0B5D3F]">
-          {formatCurrencyVnd(record.surveyUnitPrice)}
-        </div>
-        <div className="text-[11px] text-[#6B7280]">{record.unit || 'đ/m²'}</div>
-      </div>
-    </div>
-  );
-};
-
-const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ item }) => {
-  const safeUrl = sanitizeExternalUrl(item.sourceUrl);
-  return (
-    <div className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
-      <div className="min-w-0 space-y-1">
-        <div className="text-sm font-semibold text-[#1F2429] flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span>{item.locationLabel}</span>
-          {safeUrl && (
-            <a
-              href={safeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-0.5 text-xs font-medium text-[#09a463] hover:underline whitespace-nowrap"
-            >
-              (Nguồn)
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
-        </div>
-        <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
-          {item.askingPriceVnd !== null && (
-            <span>
-              Giá rao bán: <strong className="text-[#1F2429]">{formatCurrencyVnd(item.askingPriceVnd)}</strong>
-            </span>
-          )}
-          {item.areaSqm !== null && (
-            <span>Diện tích: {item.areaSqm.toLocaleString('vi-VN')} m²</span>
-          )}
-          {item.distanceMeters !== null && (
-            <span className="text-[#0B5D3F] font-medium">
-              Khoảng cách: {formatDistanceVi(item.distanceMeters)}
-            </span>
-          )}
-        </div>
-        <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-          {item.postedDate && <span>Ngày đăng tin: {item.postedDate}</span>}
-          {item.discoveredDate && (
-            <span>Cập nhật hệ thống: {formatDateTimeVi(item.discoveredDate)}</span>
-          )}
-          {item.matchedSameStreet && (
-            <span className="text-[#0B5D3F]">Cùng tuyến đường</span>
-          )}
-        </div>
-      </div>
-      <div className="sm:text-right shrink-0">
-        <div className="banking-figure text-base font-bold text-[#1F2429]">
-          {item.unitPricePerSqm !== null
-            ? formatCurrencyVnd(item.unitPricePerSqm)
-            : item.askingPriceVnd !== null
-            ? formatCurrencyVnd(item.askingPriceVnd)
-            : '—'}
-        </div>
-        <div className="text-[11px] text-[#6B7280]">
-          {item.unitPricePerSqm !== null ? 'đồng/m² (Giá rao bán)' : 'Tổng giá rao bán'}
-        </div>
-      </div>
-    </div>
-  );
-};

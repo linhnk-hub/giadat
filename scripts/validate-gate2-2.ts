@@ -29,7 +29,15 @@ import {
   resolveOcrCoordinateState,
   type ManualAddressSnapshot,
 } from '../src/components/modules/QuickLookupModule';
-import { resolveRoadSegmentSelectionState } from '../src/components/modules/ParcelMapAndSegmentCard';
+import {
+  EMPTY_MARKET_REFERENCE_TEXT,
+  filterRecordsByLandPosition,
+  LAND_POSITION_EXPLANATION,
+  LAND_POSITION_OPTIONS,
+  matchesSelectedLandPosition,
+  resolveRoadSegmentSelectionState,
+} from '../src/components/modules/ParcelMapAndSegmentCard';
+import { searchMarketSurveyListings } from '../src/utils/marketSurveySearch';
 import {
   fetchOsmRoadsAroundPoint,
   searchNominatimKhanhHoaCandidatesDetailed,
@@ -63,7 +71,11 @@ import {
   matchCoordinateToPriceSegments,
   type VerifiedSegmentAnchor,
 } from '../src/utils/roadSegmentMatcher';
-import type { EcovisRecord, StateLandPriceRecord } from '../src/types/valuation';
+import type {
+  EcovisRecord,
+  MarketListingRecord,
+  StateLandPriceRecord,
+} from '../src/types/valuation';
 
 let passedCount = 0;
 let failedCount = 0;
@@ -1221,6 +1233,279 @@ async function runGate22Verification(): Promise<void> {
   assert(
     snapshotPreserved && !hasOldAutoOpenCondition && !hasAutoSetAdvancedTrue,
     'B.6 Address and coordinate data are preserved 100%, and QuickLookupModule never auto-opens showAdvancedFilters'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 12. GATE 2.2.4 — NHÓM A: XÓA "(3 DÒNG)" & BẢO TOÀN DỮ LIỆU
+  // ---------------------------------------------------------------------------
+  console.log('\n12. Gate 2.2.4 — Nhóm A: Remove "(3 dòng)" Label & Preserve 100% Data Rows:');
+
+  const mockStateSeg1VT2: StateLandPriceRecord = {
+    ...mockStateSeg1,
+    id: 'st-ld-1-vt2',
+    recordCode: 'ST-LD-1-VT2',
+    position: 'Vị trí 2',
+    unitPrice: 5_040_000,
+  };
+  const mockStateSeg1VT3: StateLandPriceRecord = {
+    ...mockStateSeg1,
+    id: 'st-ld-1-vt3',
+    recordCode: 'ST-LD-1-VT3',
+    position: 'Vị trí 3',
+    unitPrice: 3_600_000,
+  };
+
+  const mockEcovisSeg1VT2: EcovisRecord = {
+    ...mockEcovisSeg1,
+    id: 'ec-ld-1-vt2',
+    recordCode: 'EC-LD-1-VT2',
+    position: 'Vị trí 2',
+    surveyUnitPrice: 12_600_000,
+  };
+  const mockEcovisSeg1VT3: EcovisRecord = {
+    ...mockEcovisSeg1,
+    id: 'ec-ld-1-vt3',
+    recordCode: 'EC-LD-1-VT3',
+    position: 'Vị trí 3',
+    surveyUnitPrice: 9_000_000,
+  };
+
+  const stateThreeRows = [mockStateSeg1, mockStateSeg1VT2, mockStateSeg1VT3];
+  const ecovisThreeRows = [mockEcovisSeg1, mockEcovisSeg1VT2, mockEcovisSeg1VT3];
+
+  // A.1 State Price header contains "BẢNG GIÁ ĐẤT NHÀ NƯỚC" and zero "(3 dòng)" or "dòng)"
+  const hasCleanStateHeader =
+    parcelCardSource.includes('<span>BẢNG GIÁ ĐẤT NHÀ NƯỚC</span>') &&
+    !parcelCardSource.includes('Bảng giá Nhà nước (') &&
+    !/BẢNG GIÁ ĐẤT NHÀ NƯỚC\s*\([^)]*dòng\)/i.test(parcelCardSource);
+  assert(
+    hasCleanStateHeader,
+    '2.2.4-A.1 Tiêu đề BẢNG GIÁ ĐẤT NHÀ NƯỚC không chứa "(3 dòng)" hoặc ghi chú số dòng'
+  );
+
+  // A.2 ECOVIS header contains "KHẢO SÁT ECOVIS" and zero "(3 dòng)" or "dòng)"
+  const hasCleanEcovisHeader =
+    parcelCardSource.includes('<span>KHẢO SÁT ECOVIS</span>') &&
+    !parcelCardSource.includes('Khảo sát ECOVIS (') &&
+    !/KHẢO SÁT ECOVIS\s*\([^)]*dòng\)/i.test(parcelCardSource);
+  assert(
+    hasCleanEcovisHeader,
+    '2.2.4-A.2 Tiêu đề KHẢO SÁT ECOVIS không chứa "(3 dòng)" hoặc ghi chú số dòng'
+  );
+
+  // A.3 & A.4 All 3 rows and exact unit prices remain 100% intact when unselected
+  const unselectedStateRows = filterRecordsByLandPosition(stateThreeRows, null);
+  const unselectedEcovisRows = filterRecordsByLandPosition(ecovisThreeRows, null);
+  assert(
+    unselectedStateRows.length === 3 &&
+      unselectedStateRows[0].unitPrice === 7_200_000 &&
+      unselectedStateRows[1].unitPrice === 5_040_000 &&
+      unselectedStateRows[2].unitPrice === 3_600_000 &&
+      unselectedEcovisRows.length === 3 &&
+      unselectedEcovisRows[0].surveyUnitPrice === 18_000_000 &&
+      unselectedEcovisRows[1].surveyUnitPrice === 12_600_000 &&
+      unselectedEcovisRows[2].surveyUnitPrice === 9_000_000,
+    '2.2.4-A.3/A.4 Toàn bộ 3 dòng dữ liệu thực tế (Vị trí 1, Vị trí 2, Vị trí 3) và giá trị đơn giá được bảo toàn 100%'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 13. GATE 2.2.4 — NHÓM B: LỰA CHỌN VỊ TRÍ ĐẤT (VỊ TRÍ 1, VỊ TRÍ 2, VỊ TRÍ 3)
+  // ---------------------------------------------------------------------------
+  console.log('\n13. Gate 2.2.4 — Nhóm B: Land Position Selection & Explanation:');
+
+  // B.1 Exact 3 land position options: Vị trí 1, Vị trí 2, Vị trí 3
+  assert(
+    LAND_POSITION_OPTIONS.length === 3 &&
+      LAND_POSITION_OPTIONS[0] === 'Vị trí 1' &&
+      LAND_POSITION_OPTIONS[1] === 'Vị trí 2' &&
+      LAND_POSITION_OPTIONS[2] === 'Vị trí 3',
+    '2.2.4-B.1 Có đủ 3 lựa chọn Vị trí đất: Vị trí 1, Vị trí 2, Vị trí 3'
+  );
+
+  // B.2 & B.3 User can select each position (Vị trí 1, Vị trí 2, Vị trí 3) and filtering reflects the exact chosen position
+  const filteredVT1State = filterRecordsByLandPosition(stateThreeRows, 'Vị trí 1');
+  const filteredVT2State = filterRecordsByLandPosition(stateThreeRows, 'Vị trí 2');
+  const filteredVT3State = filterRecordsByLandPosition(stateThreeRows, 'Vị trí 3');
+  const filteredVT1Ecovis = filterRecordsByLandPosition(ecovisThreeRows, 'Vị trí 1');
+  const filteredVT2Ecovis = filterRecordsByLandPosition(ecovisThreeRows, 'Vị trí 2');
+  const filteredVT3Ecovis = filterRecordsByLandPosition(ecovisThreeRows, 'Vị trí 3');
+
+  assert(
+    filteredVT1State.length === 1 &&
+      filteredVT1State[0].position === 'Vị trí 1' &&
+      filteredVT1State[0].unitPrice === 7_200_000 &&
+      filteredVT2State.length === 1 &&
+      filteredVT2State[0].position === 'Vị trí 2' &&
+      filteredVT2State[0].unitPrice === 5_040_000 &&
+      filteredVT3State.length === 1 &&
+      filteredVT3State[0].position === 'Vị trí 3' &&
+      filteredVT3State[0].unitPrice === 3_600_000 &&
+      filteredVT1Ecovis.length === 1 &&
+      filteredVT1Ecovis[0].surveyUnitPrice === 18_000_000 &&
+      filteredVT2Ecovis.length === 1 &&
+      filteredVT2Ecovis[0].surveyUnitPrice === 12_600_000 &&
+      filteredVT3Ecovis.length === 1 &&
+      filteredVT3Ecovis[0].surveyUnitPrice === 9_000_000 &&
+      matchesSelectedLandPosition('VT1', 'Vị trí 1') &&
+      matchesSelectedLandPosition('VT2', 'Vị trí 2') &&
+      matchesSelectedLandPosition('VT3', 'Vị trí 3'),
+    '2.2.4-B.2/B.3 Chọn từng vị trí (Vị trí 1, Vị trí 2, Vị trí 3) lọc và phản ánh đúng bản ghi vị trí tương ứng'
+  );
+
+  // B.4 Land position explanation covers Vị trí 1, Vị trí 2, Vị trí 3 and includes legal verification note
+  assert(
+    LAND_POSITION_EXPLANATION.positions.length === 3 &&
+      LAND_POSITION_EXPLANATION.positions[0].position === 'Vị trí 1' &&
+      LAND_POSITION_EXPLANATION.positions[0].description.length > 20 &&
+      LAND_POSITION_EXPLANATION.positions[1].position === 'Vị trí 2' &&
+      LAND_POSITION_EXPLANATION.positions[1].description.length > 20 &&
+      LAND_POSITION_EXPLANATION.positions[2].position === 'Vị trí 3' &&
+      LAND_POSITION_EXPLANATION.positions[2].description.length > 20 &&
+      LAND_POSITION_EXPLANATION.legalVerificationNote.includes('văn bản quy định bảng giá đất hiện hành'),
+    '2.2.4-B.4 Phần thuyết minh nguyên tắc xác định vị trí đất đầy đủ cho Vị trí 1, Vị trí 2, Vị trí 3 và lưu ý đối chiếu văn bản hiện hành'
+  );
+
+  // B.5 Never auto-assigns a land position when basis is missing (default state is null)
+  const hasNullInitialPositionInCard = parcelCardSource.includes(
+    'useState<LandPositionOption | null>(null)'
+  );
+  const hasNullInitialPositionInLookup = quickLookupSource.includes(
+    'useState<LandPositionOption | null>(null)'
+  );
+  assert(
+    hasNullInitialPositionInCard &&
+      hasNullInitialPositionInLookup &&
+      matchesSelectedLandPosition('Vị trí 1', null) &&
+      matchesSelectedLandPosition('Vị trí 2', null) &&
+      matchesSelectedLandPosition('Vị trí 3', null),
+    '2.2.4-B.5 Không tự động gán vị trí đất khi chưa có căn cứ (trạng thái mặc định là null / hiển thị tất cả vị trí)'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 14. GATE 2.2.4 — NHÓM C: GIÁ THỊ TRƯỜNG (THAM KHẢO)
+  // ---------------------------------------------------------------------------
+  console.log('\n14. Gate 2.2.4 — Nhóm C: Market Reference Price Section:');
+
+  // C.1 Section "GIÁ THỊ TRƯỜNG (THAM KHẢO)" appears immediately after "KHẢO SÁT ECOVIS"
+  const idxStateTitle = parcelCardSource.indexOf('<span>BẢNG GIÁ ĐẤT NHÀ NƯỚC</span>');
+  const idxEcovisTitle = parcelCardSource.indexOf('<span>KHẢO SÁT ECOVIS</span>');
+  const idxMarketTitle = parcelCardSource.indexOf('<span>GIÁ THỊ TRƯỜNG (THAM KHẢO)</span>');
+  assert(
+    idxStateTitle !== -1 &&
+      idxEcovisTitle !== -1 &&
+      idxMarketTitle !== -1 &&
+      idxStateTitle < idxEcovisTitle &&
+      idxEcovisTitle < idxMarketTitle,
+    '2.2.4-C.1 Mục GIÁ THỊ TRƯỜNG (THAM KHẢO) nằm ngay phía dưới phần KHẢO SÁT ECOVIS'
+  );
+
+  // C.2 When valid market data exists, searchMarketSurveyListings returns valid summary & items
+  const mockValidMarketListing: MarketListingRecord = {
+    id: 'mkt-ld-1',
+    listingCode: 'MKT-LD-1',
+    sourceName: 'Batdongsan',
+    url: 'https://batdongsan.com.vn/ban-dat-duong-le-duan-khanh-son-pr123456',
+    postedDate: '2025-11-15',
+    address: 'Đường Lê Duẩn, Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa',
+    wardCommune: 'Thị trấn Tô Hạp',
+    areaSqm: 100,
+    askingPriceVnd: 1_950_000_000,
+    unitPricePerSqm: 19_500_000,
+    propertyType: 'Đất ở',
+    locationInfo: 'Mặt tiền đường Lê Duẩn',
+    verificationStatus: 'da_xac_minh_so_bo',
+    verificationNote: 'Giá rao bán tham khảo',
+    isDuplicate: false,
+    createdAt: '2025-11-16T00:00:00.000Z',
+    latitude: 12.00605,
+    longitude: 108.9417,
+  };
+  const marketWithMatches = searchMarketSurveyListings([mockValidMarketListing], {
+    latitude: 12.00605,
+    longitude: 108.9417,
+    radiusMeters: 1000,
+    legacyDistrict: 'Huyện Khánh Sơn',
+    legacyWard: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    configuredSourceUrls: [],
+  });
+  assert(
+    marketWithMatches.hasMatches === true &&
+      marketWithMatches.summary !== null &&
+      marketWithMatches.summary.sampleCount === 1 &&
+      marketWithMatches.summary.medianUnitPrice === 19_500_000 &&
+      marketWithMatches.items[0].locationLabel.includes('Lê Duẩn'),
+    '2.2.4-C.2 Khi có dữ liệu thị trường hợp lệ, hệ thống hiển thị đầy đủ thống kê và danh sách mẫu rao bán'
+  );
+
+  // C.3 & C.4 When no market data matches, displays exact text "Chưa có số liệu về giá trị thị trường." and never fabricates from State or ECOVIS
+  const marketWithoutMatches = searchMarketSurveyListings([], {
+    latitude: 12.00605,
+    longitude: 108.9417,
+    radiusMeters: 1000,
+    legacyDistrict: 'Huyện Khánh Sơn',
+    legacyWard: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    configuredSourceUrls: [],
+  });
+  assert(
+    EMPTY_MARKET_REFERENCE_TEXT === 'Chưa có số liệu về giá trị thị trường.' &&
+      parcelCardSource.includes('EMPTY_MARKET_REFERENCE_TEXT') &&
+      marketWithoutMatches.hasMatches === false &&
+      marketWithoutMatches.summary === null &&
+      marketWithoutMatches.items.length === 0,
+    '2.2.4-C.3/C.4 Khi không có dữ liệu thị trường, hiển thị đúng "Chưa có số liệu về giá trị thị trường." và không tự tạo giá giả từ Nhà nước hoặc ECOVIS'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 15. GATE 2.2.4 — NHÓM D: XÓA PHẦN TÓM TẮT & MENU ĐIỀU HƯỚNG TRÙNG LẶP
+  // ---------------------------------------------------------------------------
+  console.log('\n15. Gate 2.2.4 — Nhóm D: Remove Redundant 3-Group Summary & Duplicate Sections:');
+
+  // D.1 Removed redundant 3-group summary strip ("1. GIÁ ĐẤT NHÀ NƯỚC", "2. GIÁ ĐẤT ECOVIS", "3. GIÁ THAM KHẢO THỊ TRƯỜNG")
+  const hasRedundantSummaryStrip =
+    quickLookupSource.includes('1. GIÁ ĐẤT NHÀ NƯỚC') ||
+    quickLookupSource.includes('2. GIÁ ĐẤT ECOVIS') ||
+    quickLookupSource.includes('3. GIÁ THAM KHẢO THỊ TRƯỜNG');
+  assert(
+    !hasRedundantSummaryStrip,
+    '2.2.4-D.1 Đã xóa hoàn toàn danh sách tóm tắt 3 nhóm giá (1. GIÁ ĐẤT NHÀ NƯỚC, 2. GIÁ ĐẤT ECOVIS, 3. GIÁ THAM KHẢO THỊ TRƯỜNG)'
+  );
+
+  // D.2 Removed redundant duplicate bottom sections ("Bảng giá đất Nhà nước", "Giá đất khảo sát ECOVIS", "Giá thị trường tham khảo")
+  const hasRedundantDuplicateSections =
+    quickLookupSource.includes('DETAILED PILLAR 1') ||
+    quickLookupSource.includes('DETAILED PILLAR 2') ||
+    quickLookupSource.includes('DETAILED PILLAR 3') ||
+    quickLookupSource.includes('Giá đất khảo sát ECOVIS') ||
+    quickLookupSource.includes('Giá thị trường tham khảo');
+  assert(
+    !hasRedundantDuplicateSections,
+    '2.2.4-D.2 Đã xóa các khối/menu lặp lại (Bảng giá đất Nhà nước, Giá đất khảo sát ECOVIS, Giá thị trường tham khảo) ở phần dưới'
+  );
+
+  // D.3 Results view displays all 3 price groups in exact order: 1. BẢNG GIÁ ĐẤT NHÀ NƯỚC -> 2. KHẢO SÁT ECOVIS -> 3. GIÁ THỊ TRƯỜNG (THAM KHẢO)
+  const idxPosControl = parcelCardSource.indexOf('Vị trí đất:');
+  assert(
+    idxPosControl !== -1 &&
+      idxPosControl < idxStateTitle &&
+      idxStateTitle < idxEcovisTitle &&
+      idxEcovisTitle < idxMarketTitle,
+    '2.2.4-D.3 Kết quả tra cứu hiển thị liền mạch theo đúng thứ tự: Vị trí đất -> 1. BẢNG GIÁ ĐẤT NHÀ NƯỚC -> 2. KHẢO SÁT ECOVIS -> 3. GIÁ THỊ TRƯỜNG (THAM KHẢO)'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 16. GATE 2.2.4 — NHÓM E: SAFETY REGRESSION
+  // ---------------------------------------------------------------------------
+  console.log('\n16. Gate 2.2.4 — Nhóm E: Safety Regression (OCR, GPS, Road Segments, Anchors, Lê Duẩn):');
+
+  assert(
+    shouldAutoApplyOcrCoordinates(agreed3Pass, false) === false &&
+      shouldAutoApplyOcrCoordinates(agreed3Pass, true) === false &&
+      leDuanSeg1Key !== leDuanSeg2Key &&
+      computeAnchorHash(leDuanSeg1Key) === '68121dec' &&
+      computeAnchorHash(leDuanSeg2Key) === '94f51c32',
+    '2.2.4-E.1 Safety invariants (OCR confirmation gate, Firestore anchor protection, and 2 distinct Lê Duẩn segments 68121dec & 94f51c32) remain 100% intact'
   );
 
   console.log('\n==================================================================');

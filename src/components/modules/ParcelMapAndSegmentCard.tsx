@@ -1,17 +1,33 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
+  ExternalLink,
   Info,
+  Landmark,
   Loader2,
   MapPin,
   Route,
   ShieldCheck,
+  Store,
 } from 'lucide-react';
 import type { EcovisRecord, StateLandPriceRecord } from '../../types/valuation';
-import { formatCurrencyVnd, normalizeVietnameseText } from '../../utils/formatters';
+import {
+  formatCurrencyVnd,
+  formatDateTimeVi,
+  isValidCoordinatePair,
+  normalizeVietnameseText,
+  sanitizeExternalUrl,
+} from '../../utils/formatters';
 import { formatDistanceVi } from '../../utils/geoLookup';
+import type {
+  MarketSurveyComparableItem,
+  MarketSurveySearchResult,
+} from '../../utils/marketSurveySearch';
 import type { OsmRoadsAroundResult } from '../../utils/osmRoadGeometry';
 import {
   UNMATCHED_SEGMENT_MESSAGE,
@@ -25,13 +41,110 @@ import {
   type OsmMapPolylineOverlay,
 } from '../ui/OsmInteractiveMap';
 
+export type LandPositionOption = 'Vị trí 1' | 'Vị trí 2' | 'Vị trí 3';
+
+export const LAND_POSITION_OPTIONS: readonly LandPositionOption[] = [
+  'Vị trí 1',
+  'Vị trí 2',
+  'Vị trí 3',
+] as const;
+
+export const EMPTY_MARKET_REFERENCE_TEXT = 'Chưa có số liệu về giá trị thị trường.';
+
+export const LAND_POSITION_EXPLANATION = {
+  title: 'Thuyết minh nguyên tắc xác định vị trí đất',
+  generalPrinciple:
+    'Trong dữ liệu Bảng giá đất Nhà nước và Khảo sát giá đất ECOVIS hiện có trên hệ thống, mỗi đoạn đường được phân tách độc lập thành 3 mức vị trí (Vị trí 1, Vị trí 2, Vị trí 3). Hệ thống không tự động gán vị trí đất chỉ từ tọa độ GPS hay địa chỉ.',
+  positions: [
+    {
+      position: 'Vị trí 1' as LandPositionOption,
+      description:
+        'Áp dụng cho thửa đất có ít nhất một mặt tiếp giáp trực tiếp với mặt tiền tuyến đường/đoạn đường được quy định trong bảng giá, có điều kiện kết nối hạ tầng và sinh lợi thuận lợi nhất trên đoạn đường.',
+    },
+    {
+      position: 'Vị trí 2' as LandPositionOption,
+      description:
+        'Áp dụng cho thửa đất không tiếp giáp trực tiếp mặt tiền đường chính (nằm trong ngõ, hẻm, lối đi thông ra đoạn đường đang tra cứu) có điều kiện tiếp cận ở mức kế tiếp sau Vị trí 1 theo phân loại dữ liệu của đoạn đường.',
+    },
+    {
+      position: 'Vị trí 3' as LandPositionOption,
+      description:
+        'Áp dụng cho các thửa đất còn lại thuộc phạm vi đoạn đường đang tra cứu có điều kiện tiếp cận, bề rộng lối đi hoặc khoảng cách ra đường chính kém thuận lợi hơn Vị trí 1 và Vị trí 2 theo phân loại dữ liệu của đoạn đường.',
+    },
+  ],
+  legalVerificationNote:
+    'Lưu ý đối chiếu: Tiêu chí định lượng chi tiết (bề rộng ngõ/hẻm, chiều sâu hoặc khoảng cách tính từ mặt tiền đường chính) cần được đối chiếu trực tiếp với văn bản quy định bảng giá đất hiện hành của tỉnh Khánh Hòa và hiện trạng tiếp giáp thực tế của thửa đất.',
+} as const;
+
+/**
+ * Pure matcher checking whether a record's `position` field matches the user-selected
+ * land position (`Vị trí 1`, `Vị trí 2`, `Vị trí 3`).
+ * When `selectedPosition` is null or empty, returns `true` (shows all positions without auto-assigning).
+ */
+export function matchesSelectedLandPosition(
+  recordPosition: string,
+  selectedPosition: LandPositionOption | '' | null | undefined
+): boolean {
+  if (!selectedPosition) return true;
+  const normRec = normalizeVietnameseText(recordPosition).replace(/\s+/g, ' ').trim();
+  if (!normRec) return false;
+
+  if (selectedPosition === 'Vị trí 1') {
+    return (
+      normRec === 'vi tri 1' ||
+      normRec === 'vt1' ||
+      normRec === 'vt 1' ||
+      normRec === '1' ||
+      /\b(vi tri 1|vt\s*1)\b/.test(normRec)
+    );
+  }
+  if (selectedPosition === 'Vị trí 2') {
+    return (
+      normRec === 'vi tri 2' ||
+      normRec === 'vt2' ||
+      normRec === 'vt 2' ||
+      normRec === '2' ||
+      /\b(vi tri 2|vt\s*2)\b/.test(normRec)
+    );
+  }
+  if (selectedPosition === 'Vị trí 3') {
+    return (
+      normRec === 'vi tri 3' ||
+      normRec === 'vt3' ||
+      normRec === 'vt 3' ||
+      normRec === '3' ||
+      /\b(vi tri 3|vt\s*3)\b/.test(normRec)
+    );
+  }
+  return normRec === normalizeVietnameseText(selectedPosition);
+}
+
+/**
+ * Filters State Price or ECOVIS records by the user-selected land position (`Vị trí 1`, `Vị trí 2`, `Vị trí 3`).
+ * Never mutates the input array or fabricates new values.
+ */
+export function filterRecordsByLandPosition<T extends { position: string }>(
+  records: readonly T[],
+  selectedPosition: LandPositionOption | '' | null | undefined
+): T[] {
+  if (!selectedPosition) return [...records];
+  return records.filter((r) => matchesSelectedLandPosition(r.position, selectedPosition));
+}
+
+function formatPriceRange(min: number | null, max: number | null): string {
+  if (min === null || max === null) return 'Chưa có số liệu';
+  if (min === max) return formatCurrencyVnd(min);
+  return `${formatCurrencyVnd(min)} – ${formatCurrencyVnd(max)}`;
+}
+
 interface ParcelMapAndSegmentCardProps {
-  latitude: number;
-  longitude: number;
+  latitude: number | null;
+  longitude: number | null;
   coordSource: 'exif' | 'ocr' | 'manual';
   currentUnitName?: string;
   districtCity: string;
   wardCommune: string;
+  streetName?: string;
   ocrStreetName?: string | null;
   selectedLandType?: string;
   loadingOsm: boolean;
@@ -39,6 +152,11 @@ interface ParcelMapAndSegmentCardProps {
   segmentMatch: CoordinateSegmentMatchResult | null;
   selectedSegmentKey?: string | null;
   onSelectSegment?: (segment: PriceTableSegmentSummary) => void;
+  fallbackStateRecords?: StateLandPriceRecord[];
+  fallbackEcovisRecords?: EcovisRecord[];
+  marketSearchResult?: MarketSurveySearchResult | null;
+  selectedLandPosition?: LandPositionOption | null;
+  onSelectLandPosition?: (position: LandPositionOption | null) => void;
 }
 
 function filterRecordByLandType(recordLandType: string, selectedLandType?: string): boolean {
@@ -212,6 +330,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   currentUnitName,
   districtCity,
   wardCommune,
+  streetName = '',
   ocrStreetName,
   selectedLandType = '',
   loadingOsm,
@@ -219,15 +338,32 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   segmentMatch,
   selectedSegmentKey,
   onSelectSegment,
+  fallbackStateRecords = [],
+  fallbackEcovisRecords = [],
+  marketSearchResult = null,
+  selectedLandPosition,
+  onSelectLandPosition,
 }) => {
   const [internalSelectedKey, setInternalSelectedKey] = useState<string | null>(null);
+  const [internalSelectedPosition, setInternalSelectedPosition] =
+    useState<LandPositionOption | null>(null);
+
   const effectiveSelectedKey =
     selectedSegmentKey !== undefined ? selectedSegmentKey : internalSelectedKey;
+  const effectiveSelectedPosition =
+    selectedLandPosition !== undefined ? selectedLandPosition : internalSelectedPosition;
 
   const handleChooseSegment = (segment: PriceTableSegmentSummary) => {
     setInternalSelectedKey(segment.segmentKey);
     onSelectSegment?.(segment);
   };
+
+  const handleChooseLandPosition = (pos: LandPositionOption | null) => {
+    setInternalSelectedPosition(pos);
+    onSelectLandPosition?.(pos);
+  };
+
+  const hasValidCoordinates = isValidCoordinatePair(latitude, longitude);
 
   const selectionState = useMemo(
     () =>
@@ -244,6 +380,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
 
   // Build map vector overlays: nearby roads, nearest road, matched segment & perpendicular projection line
   const mapPolylines = useMemo<OsmMapPolylineOverlay[]>(() => {
+    if (!hasValidCoordinates || latitude === null || longitude === null) return [];
     const lines: OsmMapPolylineOverlay[] = [];
 
     if (osmResult?.ways) {
@@ -311,9 +448,10 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
     }
 
     return lines;
-  }, [osmResult, segmentMatch, activeDisplayCandidate, latitude, longitude]);
+  }, [hasValidCoordinates, osmResult, segmentMatch, activeDisplayCandidate, latitude, longitude]);
 
   const mapMarkers = useMemo<OsmMapMarkerOverlay[]>(() => {
+    if (!hasValidCoordinates || latitude === null || longitude === null) return [];
     const out: OsmMapMarkerOverlay[] = [
       {
         id: 'parcel_point',
@@ -354,7 +492,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
     }
 
     return out;
-  }, [latitude, longitude, activeDisplayCandidate, segmentMatch]);
+  }, [hasValidCoordinates, latitude, longitude, activeDisplayCandidate, segmentMatch]);
 
   const nearestRoad = segmentMatch?.nearestNamedOsmRoad ?? segmentMatch?.nearestOsmRoad ?? null;
   const proximityClass = segmentMatch?.roadProximityClass ?? 'outside_road';
@@ -368,121 +506,134 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
     ? `${currentUnitName.trim()}, Tỉnh Khánh Hòa`
     : legacyAdminLabel;
 
+  const fallbackMatchedLandTypes = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...fallbackStateRecords.map((r) => r.landType.trim()).filter(Boolean),
+          ...fallbackEcovisRecords.map((r) => r.landType.trim()).filter(Boolean),
+        ])
+      ),
+    [fallbackStateRecords, fallbackEcovisRecords]
+  );
+
   return (
     <div className="space-y-4">
       {/* SECTION A: VỊ TRÍ LÔ ĐẤT TRÊN BẢN ĐỒ */}
-      <section className="banking-card overflow-hidden">
-        <div className="px-4 py-3 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
-          <div className="flex items-center gap-2">
-            <Compass className="h-4 w-4 text-[#09a463] shrink-0" />
-            <h3 className="text-[14px] font-bold uppercase tracking-wide text-[#1F2429]">
-              Vị trí lô đất trên bản đồ
-            </h3>
-          </div>
-          <span className="inline-flex items-center gap-1 rounded border border-[#E2E5E9] bg-[#F8F9FA] px-2 py-0.5 text-[11px] font-medium text-[#374151]">
-            <MapPin className="h-3 w-3 text-[#09a463]" />
-            {getCoordSourceLabel(coordSource)}
-          </span>
-        </div>
-
-        <div className="p-4 sm:p-5 space-y-3.5">
-          {/* Structured Spatial Readout */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-            <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-              <div className="text-[11px] text-[#6B7280]">Điểm tọa độ GPS (WGS84)</div>
-              <div className="mt-0.5 font-mono font-semibold text-[#1F2429]">
-                {latitude.toFixed(6)}, {longitude.toFixed(6)}
-              </div>
+      {hasValidCoordinates && latitude !== null && longitude !== null && (
+        <section className="banking-card overflow-hidden">
+          <div className="px-4 py-3 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
+            <div className="flex items-center gap-2">
+              <Compass className="h-4 w-4 text-[#09a463] shrink-0" />
+              <h3 className="text-[14px] font-bold uppercase tracking-wide text-[#1F2429]">
+                Vị trí lô đất trên bản đồ
+              </h3>
             </div>
-
-            <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-              <div className="text-[11px] text-[#6B7280]">Tên đường theo hình học OSM</div>
-              <div className="mt-0.5 font-semibold text-[#1F2429]">
-                {loadingOsm ? (
-                  <span className="inline-flex items-center gap-1 text-[#4B5563] font-normal">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    Đang đối chiếu OSM...
-                  </span>
-                ) : nearestRoad?.roadName ? (
-                  nearestRoad.roadName
-                ) : (
-                  'Chưa có tuyến đường đặt tên gần điểm này'
-                )}
-              </div>
-              {ocrStreetName &&
-                nearestRoad?.roadName &&
-                ocrStreetName.trim().toLowerCase() !== nearestRoad.roadName.trim().toLowerCase() && (
-                  <div className="mt-0.5 text-[10px] text-[#B45309]">
-                    OCR đọc: "{ocrStreetName}" (khác tên đường OSM gần nhất)
-                  </div>
-                )}
-            </div>
-
-            <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-              <div className="text-[11px] text-[#6B7280]">Khoảng cách tới tuyến đường gần nhất</div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                <span className="font-mono font-semibold text-[#1F2429]">
-                  {loadingOsm
-                    ? '...'
-                    : nearestRoad
-                    ? formatDistanceVi(nearestRoad.projection.perpendicularDistanceMeters)
-                    : 'Không xác định'}
-                </span>
-                {!loadingOsm && (
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                      proximityClass === 'on_road'
-                        ? 'bg-[#E8F5EE] text-[#0B5D3F]'
-                        : proximityClass === 'near_road'
-                        ? 'bg-[#FEF3C7] text-[#92400E]'
-                        : 'bg-[#DCFCE7] text-[#09a463]'
-                    }`}
-                  >
-                    {proximityLabel}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-              <div className="text-[11px] text-[#6B7280]">Địa chỉ</div>
-              <div className="mt-0.5 font-semibold text-[#1F2429]">
-                {adminAreaLabel || 'Chưa xác định đầy đủ địa chỉ'}
-              </div>
-              {currentUnitName?.trim() && legacyAdminLabel && (
-                <div className="mt-0.5 text-[10px] text-[#6B7280]">
-                  Trước 01/07/2025: {legacyAdminLabel}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {osmResult && !osmResult.available && osmResult.note && (
-            <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2 text-xs text-[#784A0A] flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
-              <span>{osmResult.note}</span>
-            </div>
-          )}
-
-          {/* Interactive OpenStreetMap View + Google Maps Link */}
-          <OsmInteractiveMap
-            centerLat={latitude}
-            centerLng={longitude}
-            initialZoom={17}
-            polylines={mapPolylines}
-            markers={mapMarkers}
-            googleMapsLat={latitude}
-            googleMapsLng={longitude}
-          />
-
-          <div className="text-[11px] text-[#4B5563] bg-[#F8F9FA] border border-[#E2E5E9] rounded px-3 py-2 flex items-start gap-2">
-            <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#6B7280]" />
-            <span>
-              <strong>Lưu ý pháp lý &amp; độ tin cậy:</strong> Tọa độ GPS từ ảnh (EXIF/OCR) hoặc nhập tay chỉ phục vụ định vị tham khảo trên bản đồ, <strong>không phải bằng chứng pháp lý về ranh giới thửa đất</strong>. Tên đường trên ảnh OCR chỉ là gợi ý ban đầu, không dùng để tự kết luận vị trí giá đất.
+            <span className="inline-flex items-center gap-1 rounded border border-[#E2E5E9] bg-[#F8F9FA] px-2 py-0.5 text-[11px] font-medium text-[#374151]">
+              <MapPin className="h-3 w-3 text-[#09a463]" />
+              {getCoordSourceLabel(coordSource)}
             </span>
           </div>
-        </div>
-      </section>
+
+          <div className="p-4 sm:p-5 space-y-3.5">
+            {/* Structured Spatial Readout */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                <div className="text-[11px] text-[#6B7280]">Điểm tọa độ GPS (WGS84)</div>
+                <div className="mt-0.5 font-mono font-semibold text-[#1F2429]">
+                  {latitude.toFixed(6)}, {longitude.toFixed(6)}
+                </div>
+              </div>
+
+              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                <div className="text-[11px] text-[#6B7280]">Tên đường theo hình học OSM</div>
+                <div className="mt-0.5 font-semibold text-[#1F2429]">
+                  {loadingOsm ? (
+                    <span className="inline-flex items-center gap-1 text-[#4B5563] font-normal">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Đang đối chiếu OSM...
+                    </span>
+                  ) : nearestRoad?.roadName ? (
+                    nearestRoad.roadName
+                  ) : (
+                    'Chưa có tuyến đường đặt tên gần điểm này'
+                  )}
+                </div>
+                {ocrStreetName &&
+                  nearestRoad?.roadName &&
+                  ocrStreetName.trim().toLowerCase() !== nearestRoad.roadName.trim().toLowerCase() && (
+                    <div className="mt-0.5 text-[10px] text-[#B45309]">
+                      OCR đọc: "{ocrStreetName}" (khác tên đường OSM gần nhất)
+                    </div>
+                  )}
+              </div>
+
+              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                <div className="text-[11px] text-[#6B7280]">Khoảng cách tới tuyến đường gần nhất</div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono font-semibold text-[#1F2429]">
+                    {loadingOsm
+                      ? '...'
+                      : nearestRoad
+                      ? formatDistanceVi(nearestRoad.projection.perpendicularDistanceMeters)
+                      : 'Không xác định'}
+                  </span>
+                  {!loadingOsm && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        proximityClass === 'on_road'
+                          ? 'bg-[#E8F5EE] text-[#0B5D3F]'
+                          : proximityClass === 'near_road'
+                          ? 'bg-[#FEF3C7] text-[#92400E]'
+                          : 'bg-[#DCFCE7] text-[#09a463]'
+                      }`}
+                    >
+                      {proximityLabel}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                <div className="text-[11px] text-[#6B7280]">Địa chỉ</div>
+                <div className="mt-0.5 font-semibold text-[#1F2429]">
+                  {adminAreaLabel || 'Chưa xác định đầy đủ địa chỉ'}
+                </div>
+                {currentUnitName?.trim() && legacyAdminLabel && (
+                  <div className="mt-0.5 text-[10px] text-[#6B7280]">
+                    Trước 01/07/2025: {legacyAdminLabel}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {osmResult && !osmResult.available && osmResult.note && (
+              <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2 text-xs text-[#784A0A] flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
+                <span>{osmResult.note}</span>
+              </div>
+            )}
+
+            {/* Interactive OpenStreetMap View + Google Maps Link */}
+            <OsmInteractiveMap
+              centerLat={latitude}
+              centerLng={longitude}
+              initialZoom={17}
+              polylines={mapPolylines}
+              markers={mapMarkers}
+              googleMapsLat={latitude}
+              googleMapsLng={longitude}
+            />
+
+            <div className="text-[11px] text-[#4B5563] bg-[#F8F9FA] border border-[#E2E5E9] rounded px-3 py-2 flex items-start gap-2">
+              <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#6B7280]" />
+              <span>
+                <strong>Lưu ý pháp lý &amp; độ tin cậy:</strong> Tọa độ GPS từ ảnh (EXIF/OCR) hoặc nhập tay chỉ phục vụ định vị tham khảo trên bản đồ, <strong>không phải bằng chứng pháp lý về ranh giới thửa đất</strong>. Tên đường trên ảnh OCR chỉ là gợi ý ban đầu, không dùng để tự kết luận vị trí giá đất.
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* SECTION B: ĐỐI CHIẾU DỮ LIỆU */}
       <section className="banking-card overflow-hidden">
@@ -529,15 +680,15 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
         </div>
 
         <div className="p-4 sm:p-5 space-y-3.5">
-          {loadingOsm && !segmentMatch ? (
+          {loadingOsm && !segmentMatch && hasValidCoordinates ? (
             <div className="flex items-center gap-2 text-xs text-[#4B5563]">
               <Loader2 className="h-4 w-4 animate-spin text-[#0B5D3F]" />
               <span>Đang chiếu tọa độ lô đất lên hình học tuyến đường và đối chiếu bảng giá...</span>
             </div>
-          ) : !segmentMatch ? null : (
+          ) : (
             <>
               {/* Case 1: Ambiguous multiple verified candidates — require explicit user selection */}
-              {segmentMatch.status === 'ambiguous_multiple_segments' && (
+              {segmentMatch?.status === 'ambiguous_multiple_segments' && (
                 <div className="space-y-2.5">
                   <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2.5 text-xs text-[#784A0A] flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
@@ -573,7 +724,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                             </span>
                           </div>
                           <div className="mt-1 text-[11px] text-[#4B5563]">
-                            Vị trí tương đối: cách điểm đầu {Math.round(cand.distanceFromStartMeters)} m / {Math.round(cand.segmentLengthMeters)} m ({cand.relativePercent}%) · {cand.segment.stateRecords.length} dòng Nhà nước · {cand.segment.ecovisRecords.length} dòng ECOVIS
+                            Vị trí tương đối: cách điểm đầu {Math.round(cand.distanceFromStartMeters)} m / {Math.round(cand.segmentLengthMeters)} m ({cand.relativePercent}%)
                           </div>
                         </button>
                       );
@@ -586,18 +737,21 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               {activeDisplayCandidate && (
                 <VerifiedSegmentDetails
                   candidate={activeDisplayCandidate}
-                  showingAllLandTypes={segmentMatch.showingAllLandTypes}
+                  showingAllLandTypes={Boolean(segmentMatch?.showingAllLandTypes)}
                   userConfirmedFromAmbiguous={
-                    segmentMatch.status === 'ambiguous_multiple_segments'
+                    segmentMatch?.status === 'ambiguous_multiple_segments'
                   }
+                  selectedLandPosition={effectiveSelectedPosition}
+                  onSelectLandPosition={handleChooseLandPosition}
+                  marketSearchResult={marketSearchResult}
                 />
               )}
 
-              {/* Case 3: Coordinate-based suggested segments or insufficient basis */}
+              {/* Case 3: Coordinate-based suggested segments or manual address / insufficient basis */}
               {!activeDisplayCandidate &&
-                segmentMatch.status !== 'ambiguous_multiple_segments' && (
-                  <div className="space-y-3">
-                    {!activeSuggestedSegment && (
+                segmentMatch?.status !== 'ambiguous_multiple_segments' && (
+                  <div className="space-y-3.5">
+                    {segmentMatch && !activeSuggestedSegment && (
                       <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#05633B] flex items-start gap-2.5">
                         <Info className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
                         <div className="space-y-1">
@@ -613,8 +767,21 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                       </div>
                     )}
 
+                    {/* Manual address summary when looking up without GPS coordinates */}
+                    {!segmentMatch && (streetName.trim() || adminAreaLabel) && (
+                      <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3 text-xs">
+                        <div className="text-[11px] text-[#6B7280]">Thông tin vị trí / tuyến đường đang tra cứu</div>
+                        <div className="mt-0.5 font-semibold text-[#1F2429]">
+                          {streetName.trim() || 'Tất cả tuyến đường thuộc địa bàn'}
+                        </div>
+                        {adminAreaLabel && (
+                          <div className="text-[11px] text-[#4B5563] mt-0.5">{adminAreaLabel}</div>
+                        )}
+                      </div>
+                    )}
+
                     {/* User-selectable list of suggested road segments matching the current coordinate/street */}
-                    {segmentMatch.unverifiedStreetSegments.length > 0 && (
+                    {segmentMatch && segmentMatch.unverifiedStreetSegments.length > 0 && (
                       <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3 space-y-2">
                         <div className="text-xs font-semibold text-[#374151]">
                           Đoạn đường gợi ý theo vị trí ({segmentMatch.unverifiedStreetSegments.length} đoạn) — bấm chọn đoạn đường phù hợp để tra cứu:
@@ -639,9 +806,6 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                                   </div>
                                   <div className="text-[11px] text-[#6B7280]">
                                     Điểm đầu: {seg.startPoint || '—'} · Điểm cuối: {seg.endPoint || '—'} · Loại đất: {seg.landTypes.join(', ') || '—'}
-                                  </div>
-                                  <div className="text-[11px] text-[#4B5563]">
-                                    {seg.stateRecords.length} dòng Nhà nước · {seg.ecovisRecords.length} dòng ECOVIS
                                   </div>
                                 </div>
                                 <span
@@ -668,16 +832,44 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                     )}
 
                     {/* Detailed price breakdown once user selects a suggested segment */}
-                    {activeSuggestedSegment && (
+                    {activeSuggestedSegment ? (
                       <SuggestedSegmentDetails
                         segment={activeSuggestedSegment}
                         matchedStateRecords={selectionState.matchedStateRecords}
                         matchedEcovisRecords={selectionState.matchedEcovisRecords}
                         matchedLandTypes={selectionState.matchedLandTypes}
-                        showingAllLandTypes={segmentMatch.showingAllLandTypes}
+                        showingAllLandTypes={Boolean(segmentMatch?.showingAllLandTypes)}
+                        selectedLandPosition={effectiveSelectedPosition}
+                        onSelectLandPosition={handleChooseLandPosition}
+                        marketSearchResult={marketSearchResult}
+                      />
+                    ) : (
+                      /* Unified 3-group result layout even before a specific segment is clicked or during manual lookup */
+                      <SegmentPriceTables
+                        matchedStateRecords={fallbackStateRecords}
+                        matchedEcovisRecords={fallbackEcovisRecords}
+                        matchedLandTypes={fallbackMatchedLandTypes}
+                        showingAllLandTypes={!selectedLandType.trim()}
+                        selectedLandPosition={effectiveSelectedPosition}
+                        onSelectLandPosition={handleChooseLandPosition}
+                        marketSearchResult={marketSearchResult}
                       />
                     )}
                   </div>
+                )}
+
+              {/* When ambiguous verified candidates exist and none is picked yet, still render unified 3 price sections */}
+              {!activeDisplayCandidate &&
+                segmentMatch?.status === 'ambiguous_multiple_segments' && (
+                  <SegmentPriceTables
+                    matchedStateRecords={fallbackStateRecords}
+                    matchedEcovisRecords={fallbackEcovisRecords}
+                    matchedLandTypes={fallbackMatchedLandTypes}
+                    showingAllLandTypes={!selectedLandType.trim()}
+                    selectedLandPosition={effectiveSelectedPosition}
+                    onSelectLandPosition={handleChooseLandPosition}
+                    marketSearchResult={marketSearchResult}
+                  />
                 )}
             </>
           )}
@@ -691,11 +883,21 @@ const VerifiedSegmentDetails: React.FC<{
   candidate: MatchedSegmentCandidate;
   showingAllLandTypes: boolean;
   userConfirmedFromAmbiguous: boolean;
-}> = ({ candidate, showingAllLandTypes, userConfirmedFromAmbiguous }) => {
+  selectedLandPosition: LandPositionOption | null;
+  onSelectLandPosition: (pos: LandPositionOption | null) => void;
+  marketSearchResult: MarketSurveySearchResult | null;
+}> = ({
+  candidate,
+  showingAllLandTypes,
+  userConfirmedFromAmbiguous,
+  selectedLandPosition,
+  onSelectLandPosition,
+  marketSearchResult,
+}) => {
   const { segment } = candidate;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-3.5 py-2.5 text-xs text-[#174632] flex items-start gap-2">
         <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
         <div>
@@ -710,7 +912,7 @@ const VerifiedSegmentDetails: React.FC<{
         </div>
       </div>
 
-      {/* Segment geometry & position metrics */}
+      {/* 1. Thông tin vị trí / đoạn đường đang chọn */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
         <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
           <div className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</div>
@@ -749,6 +951,9 @@ const VerifiedSegmentDetails: React.FC<{
         matchedEcovisRecords={candidate.matchedEcovisRecords}
         matchedLandTypes={candidate.matchedLandTypes}
         showingAllLandTypes={showingAllLandTypes}
+        selectedLandPosition={selectedLandPosition}
+        onSelectLandPosition={onSelectLandPosition}
+        marketSearchResult={marketSearchResult}
       />
     </div>
   );
@@ -760,15 +965,21 @@ const SuggestedSegmentDetails: React.FC<{
   matchedEcovisRecords: EcovisRecord[];
   matchedLandTypes: string[];
   showingAllLandTypes: boolean;
+  selectedLandPosition: LandPositionOption | null;
+  onSelectLandPosition: (pos: LandPositionOption | null) => void;
+  marketSearchResult: MarketSurveySearchResult | null;
 }> = ({
   segment,
   matchedStateRecords,
   matchedEcovisRecords,
   matchedLandTypes,
   showingAllLandTypes,
+  selectedLandPosition,
+  onSelectLandPosition,
+  marketSearchResult,
 }) => {
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-3.5 py-2.5 text-xs text-[#174632] flex items-start gap-2">
         <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
         <div>
@@ -779,6 +990,7 @@ const SuggestedSegmentDetails: React.FC<{
         </div>
       </div>
 
+      {/* 1. Thông tin vị trí / đoạn đường đang chọn */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
         <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
           <div className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</div>
@@ -806,6 +1018,9 @@ const SuggestedSegmentDetails: React.FC<{
         matchedEcovisRecords={matchedEcovisRecords}
         matchedLandTypes={matchedLandTypes}
         showingAllLandTypes={showingAllLandTypes}
+        selectedLandPosition={selectedLandPosition}
+        onSelectLandPosition={onSelectLandPosition}
+        marketSearchResult={marketSearchResult}
       />
     </div>
   );
@@ -816,39 +1031,169 @@ const SegmentPriceTables: React.FC<{
   matchedEcovisRecords: EcovisRecord[];
   matchedLandTypes: string[];
   showingAllLandTypes: boolean;
+  selectedLandPosition: LandPositionOption | null;
+  onSelectLandPosition: (pos: LandPositionOption | null) => void;
+  marketSearchResult: MarketSurveySearchResult | null;
 }> = ({
   matchedStateRecords,
   matchedEcovisRecords,
   matchedLandTypes,
   showingAllLandTypes,
+  selectedLandPosition,
+  onSelectLandPosition,
+  marketSearchResult,
 }) => {
+  const [showPositionExplanation, setShowPositionExplanation] = useState(false);
+
+  const filteredStateRecords = useMemo(
+    () => filterRecordsByLandPosition(matchedStateRecords, selectedLandPosition),
+    [matchedStateRecords, selectedLandPosition]
+  );
+
+  const filteredEcovisRecords = useMemo(
+    () => filterRecordsByLandPosition(matchedEcovisRecords, selectedLandPosition),
+    [matchedEcovisRecords, selectedLandPosition]
+  );
+
   return (
-    <>
+    <div className="space-y-3.5">
+      {/* 2. LỰA CHỌN VỊ TRÍ ĐẤT (Vị trí 1, Vị trí 2, Vị trí 3) + THUYẾT MINH NGUYÊN TẮC XÁC ĐỊNH */}
+      <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-[#1F2429]">Vị trí đất:</span>
+            <span className="inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium bg-white border border-[#E2E5E9] text-[#0B5D3F]">
+              {selectedLandPosition
+                ? `Đang chọn: ${selectedLandPosition}`
+                : 'Hiển thị tất cả vị trí (chưa chọn vị trí cụ thể)'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowPositionExplanation((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#0B5D3F] hover:underline cursor-pointer"
+          >
+            <Info className="h-3.5 w-3.5" />
+            <span>{LAND_POSITION_EXPLANATION.title}</span>
+            {showPositionExplanation ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {LAND_POSITION_OPTIONS.map((pos) => {
+            const isSelected = selectedLandPosition === pos;
+            return (
+              <button
+                key={pos}
+                type="button"
+                onClick={() => onSelectLandPosition(isSelected ? null : pos)}
+                aria-pressed={isSelected}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'border-[#0B5D3F] bg-[#0B5D3F] text-white'
+                    : 'border-[#CBD2D9] bg-white text-[#1F2429] hover:bg-[#F2F8F5] hover:border-[#0B5D3F]'
+                }`}
+              >
+                {isSelected && <CheckCircle2 className="h-3.5 w-3.5" />}
+                <span>{pos}</span>
+              </button>
+            );
+          })}
+
+          {selectedLandPosition && (
+            <button
+              type="button"
+              onClick={() => onSelectLandPosition(null)}
+              className="inline-flex items-center rounded-md border border-[#E2E5E9] bg-white px-2.5 py-1.5 text-xs font-medium text-[#4B5563] hover:text-[#1F2429] hover:bg-[#F3F4F6] cursor-pointer"
+            >
+              Xem tất cả vị trí
+            </button>
+          )}
+        </div>
+
+        {showPositionExplanation && (
+          <div className="rounded border border-[#D4E4DC] bg-white p-3 text-xs text-[#374151] space-y-2">
+            <div className="font-semibold text-[#1F2429]">
+              {LAND_POSITION_EXPLANATION.title}
+            </div>
+            <p className="text-[11px] text-[#4B5563] leading-relaxed">
+              {LAND_POSITION_EXPLANATION.generalPrinciple}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              {LAND_POSITION_EXPLANATION.positions.map((item) => (
+                <div
+                  key={item.position}
+                  className={`rounded border p-2.5 space-y-1 ${
+                    selectedLandPosition === item.position
+                      ? 'border-[#0B5D3F] bg-[#F2F8F5]'
+                      : 'border-[#E2E5E9] bg-[#F8F9FA]'
+                  }`}
+                >
+                  <div className="font-semibold text-[#0B5D3F]">{item.position}</div>
+                  <div className="text-[11px] text-[#4B5563] leading-relaxed">
+                    {item.description}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="text-[11px] text-[#6B7280] pt-1 border-t border-[#E2E5E9]">
+              {LAND_POSITION_EXPLANATION.legalVerificationNote}
+            </div>
+          </div>
+        )}
+      </div>
+
       {showingAllLandTypes && matchedLandTypes.length > 0 && (
         <div className="text-[11px] text-[#4B5563] bg-[#F8F9FA] border border-[#E2E5E9] rounded px-3 py-1.5">
           Đang chọn <strong>"Tất cả loại đất"</strong> — hiển thị đầy đủ các loại đất khớp trên đoạn đường này ({matchedLandTypes.join('; ')}), không tự động chọn một loại đất duy nhất.
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        {/* State Price rows on this segment */}
-        <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
-          <div className="px-3 py-2 bg-[#ECFDF5] border-b border-[#A7F3D0] text-xs font-semibold text-[#09a463] flex items-center justify-between">
-            <span>Bảng giá Nhà nước ({matchedStateRecords.length} dòng)</span>
-            <span className="text-[10px] font-normal">Độc lập theo vị trí</span>
+      {/* 3. BẢNG GIÁ ĐẤT NHÀ NƯỚC */}
+      <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
+        <div className="px-3.5 py-2.5 bg-[#ECFDF5] border-b border-[#A7F3D0] text-xs font-semibold text-[#09a463] flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <Landmark className="h-3.5 w-3.5 shrink-0" />
+            <span>BẢNG GIÁ ĐẤT NHÀ NƯỚC</span>
+          </span>
+          <span className="text-[10px] font-normal">
+            {selectedLandPosition ? `Đang lọc: ${selectedLandPosition}` : 'Độc lập theo vị trí'}
+          </span>
+        </div>
+        {filteredStateRecords.length === 0 ? (
+          <div className="p-3.5 text-xs text-[#6B7280]">
+            {selectedLandPosition
+              ? `Không có bản ghi Bảng giá đất Nhà nước cho ${selectedLandPosition} trên phạm vi đang chọn.`
+              : 'Không có dòng giá Nhà nước khớp bộ lọc loại đất trên đoạn này.'}
           </div>
-          {matchedStateRecords.length === 0 ? (
-            <div className="p-3 text-xs text-[#6B7280]">
-              Không có dòng giá Nhà nước khớp bộ lọc loại đất trên đoạn này.
-            </div>
-          ) : (
-            <div className="divide-y divide-[#E2E5E9]">
-              {matchedStateRecords.map((r) => (
-                <div key={r.id} className="p-2.5 flex items-start justify-between gap-2 text-xs">
-                  <div className="min-w-0">
+        ) : (
+          <div className="divide-y divide-[#E2E5E9]">
+            {filteredStateRecords.map((r) => {
+              const isHighlighted =
+                Boolean(selectedLandPosition) &&
+                matchesSelectedLandPosition(r.position, selectedLandPosition);
+              return (
+                <div
+                  key={r.id}
+                  className={`p-3 flex items-start justify-between gap-2 text-xs ${
+                    isHighlighted ? 'bg-[#F2F8F5]' : 'bg-white'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
                     <div className="font-semibold text-[#1F2429]">
                       {r.landType} · <span className="text-[#09a463]">{r.position}</span>
                     </div>
+                    {r.roadSegment && (
+                      <div className="text-[11px] text-[#6B7280]">
+                        {r.streetName !== '-' ? `${r.streetName} · ` : ''}
+                        {r.roadSegment}
+                      </div>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <div className="font-mono font-bold text-[#09a463]">
@@ -857,29 +1202,52 @@ const SegmentPriceTables: React.FC<{
                     <div className="text-[10px] text-[#6B7280]">{r.unit || 'đ/m²'}</div>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* ECOVIS rows on this segment */}
-        <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
-          <div className="px-3 py-2 bg-[#F2F8F5] border-b border-[#D4E4DC] text-xs font-semibold text-[#0B5D3F] flex items-center justify-between">
-            <span>Khảo sát ECOVIS ({matchedEcovisRecords.length} dòng)</span>
-            <span className="text-[10px] font-normal">Độc lập theo vị trí</span>
+              );
+            })}
           </div>
-          {matchedEcovisRecords.length === 0 ? (
-            <div className="p-3 text-xs text-[#6B7280]">
-              Không có dòng khảo sát ECOVIS khớp bộ lọc loại đất trên đoạn này.
-            </div>
-          ) : (
-            <div className="divide-y divide-[#E2E5E9]">
-              {matchedEcovisRecords.map((r) => (
-                <div key={r.id} className="p-2.5 flex items-start justify-between gap-2 text-xs">
-                  <div className="min-w-0">
+        )}
+      </div>
+
+      {/* 4. KHẢO SÁT ECOVIS */}
+      <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
+        <div className="px-3.5 py-2.5 bg-[#F2F8F5] border-b border-[#D4E4DC] text-xs font-semibold text-[#0B5D3F] flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <Building2 className="h-3.5 w-3.5 shrink-0" />
+            <span>KHẢO SÁT ECOVIS</span>
+          </span>
+          <span className="text-[10px] font-normal">
+            {selectedLandPosition ? `Đang lọc: ${selectedLandPosition}` : 'Độc lập theo vị trí'}
+          </span>
+        </div>
+        {filteredEcovisRecords.length === 0 ? (
+          <div className="p-3.5 text-xs text-[#6B7280]">
+            {selectedLandPosition
+              ? `Không có bản ghi Khảo sát ECOVIS cho ${selectedLandPosition} trên phạm vi đang chọn.`
+              : 'Không có dòng khảo sát ECOVIS khớp bộ lọc loại đất trên đoạn này.'}
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E2E5E9]">
+            {filteredEcovisRecords.map((r) => {
+              const isHighlighted =
+                Boolean(selectedLandPosition) &&
+                matchesSelectedLandPosition(r.position, selectedLandPosition);
+              return (
+                <div
+                  key={r.id}
+                  className={`p-3 flex items-start justify-between gap-2 text-xs ${
+                    isHighlighted ? 'bg-[#F2F8F5]' : 'bg-white'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
                     <div className="font-semibold text-[#1F2429]">
                       {r.landType} · <span className="text-[#0B5D3F]">{r.position}</span>
                     </div>
+                    {r.roadSegment && (
+                      <div className="text-[11px] text-[#6B7280]">
+                        {r.streetName !== '-' ? `${r.streetName} · ` : ''}
+                        {r.roadSegment}
+                      </div>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <div className="font-mono font-bold text-[#0B5D3F]">
@@ -888,11 +1256,144 @@ const SegmentPriceTables: React.FC<{
                     <div className="text-[10px] text-[#6B7280]">{r.unit || 'đ/m²'}</div>
                   </div>
                 </div>
-              ))}
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 5. GIÁ THỊ TRƯỜNG (THAM KHẢO) — Ngay phía dưới KHẢO SÁT ECOVIS */}
+      <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
+        <div className="px-3.5 py-2.5 bg-[#F8F9FA] border-b border-[#E2E5E9] text-xs font-semibold text-[#374151] flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <Store className="h-3.5 w-3.5 shrink-0" />
+            <span>GIÁ THỊ TRƯỜNG (THAM KHẢO)</span>
+          </span>
+          {marketSearchResult?.disclaimer && (
+            <span className="text-[10px] font-normal text-[#6B7280]">
+              {marketSearchResult.disclaimer}
+            </span>
+          )}
+        </div>
+
+        <div className="p-3.5 space-y-3">
+          {marketSearchResult &&
+          marketSearchResult.hasMatches &&
+          marketSearchResult.summary ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                  <div className="text-[11px] text-[#6B7280]">Khoảng đơn giá rao bán</div>
+                  <div className="mt-0.5 font-mono font-bold text-sm text-[#1F2429]">
+                    {marketSearchResult.summary.minUnitPrice !== null &&
+                    marketSearchResult.summary.maxUnitPrice !== null
+                      ? `${formatPriceRange(
+                          marketSearchResult.summary.minUnitPrice,
+                          marketSearchResult.summary.maxUnitPrice
+                        )} /m²`
+                      : formatPriceRange(
+                          marketSearchResult.summary.minAskingPrice,
+                          marketSearchResult.summary.maxAskingPrice
+                        )}
+                  </div>
+                </div>
+
+                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                  <div className="text-[11px] text-[#6B7280]">
+                    Trung vị đơn giá ({marketSearchResult.summary.unitPriceSampleCount} mẫu đủ dữ liệu)
+                  </div>
+                  <div className="mt-0.5 font-mono font-bold text-sm text-[#0B5D3F]">
+                    {marketSearchResult.summary.medianUnitPrice !== null
+                      ? `${formatCurrencyVnd(marketSearchResult.summary.medianUnitPrice)} /m²`
+                      : 'Chưa đủ dữ liệu quy đổi m²'}
+                  </div>
+                </div>
+
+                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
+                  <div className="text-[11px] text-[#6B7280]">Số lượng mẫu &amp; phạm vi so sánh</div>
+                  <div className="mt-0.5 font-semibold text-[#1F2429]">
+                    {marketSearchResult.summary.sampleCount} tin rao hợp lệ
+                  </div>
+                  <div className="text-[11px] text-[#4B5563]">
+                    {marketSearchResult.summary.comparisonScopeLabel}
+                  </div>
+                </div>
+              </div>
+
+              <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
+                {marketSearchResult.items.slice(0, 15).map((item) => (
+                  <MarketComparableRow key={item.record.id} item={item} />
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="text-xs font-medium text-[#4B5563]">
+              {EMPTY_MARKET_REFERENCE_TEXT}
             </div>
           )}
         </div>
       </div>
-    </>
+    </div>
   );
 };
+
+const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ item }) => {
+  const safeUrl = sanitizeExternalUrl(item.sourceUrl);
+  return (
+    <div className="p-3 bg-white flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 text-xs">
+      <div className="min-w-0 space-y-1">
+        <div className="font-semibold text-[#1F2429] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span>{item.locationLabel}</span>
+          {safeUrl && (
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 text-xs font-medium text-[#09a463] hover:underline whitespace-nowrap"
+            >
+              (Nguồn)
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+        </div>
+        <div className="text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
+          {item.askingPriceVnd !== null && (
+            <span>
+              Giá rao bán: <strong className="text-[#1F2429]">{formatCurrencyVnd(item.askingPriceVnd)}</strong>
+            </span>
+          )}
+          {item.areaSqm !== null && (
+            <span>Diện tích: {item.areaSqm.toLocaleString('vi-VN')} m²</span>
+          )}
+          {item.distanceMeters !== null && (
+            <span className="text-[#0B5D3F] font-medium">
+              Khoảng cách: {formatDistanceVi(item.distanceMeters)}
+            </span>
+          )}
+        </div>
+        <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
+          {item.postedDate && <span>Ngày đăng tin: {item.postedDate}</span>}
+          {item.discoveredDate && (
+            <span>Cập nhật hệ thống: {formatDateTimeVi(item.discoveredDate)}</span>
+          )}
+          {item.matchedSameStreet && (
+            <span className="text-[#0B5D3F]">Cùng tuyến đường</span>
+          )}
+        </div>
+      </div>
+      <div className="sm:text-right shrink-0">
+        <div className="font-mono font-bold text-[#1F2429]">
+          {item.unitPricePerSqm !== null
+            ? formatCurrencyVnd(item.unitPricePerSqm)
+            : item.askingPriceVnd !== null
+            ? formatCurrencyVnd(item.askingPriceVnd)
+            : '—'}
+        </div>
+        <div className="text-[10px] text-[#6B7280]">
+          {item.unitPricePerSqm !== null ? 'đồng/m² (Giá rao bán)' : 'Tổng giá rao bán'}
+        </div>
+      </div>
+    </div>
+  );
+};
+
