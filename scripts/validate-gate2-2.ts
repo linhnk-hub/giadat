@@ -39,7 +39,19 @@ import {
   matchesSelectedLandPosition,
   resolveRoadSegmentSelectionState,
 } from '../src/components/modules/ParcelMapAndSegmentCard';
-import { searchMarketSurveyListings } from '../src/utils/marketSurveySearch';
+import readXlsxFile from 'read-excel-file/node';
+import {
+  doesListingMatchSingleConfiguredUrl,
+  EMPTY_MARKET_SURVEY_MESSAGE,
+  findMatchingConfiguredSourceUrl,
+  parseStructuredVietnamesePriceAndArea,
+  searchMarketSurveyListings,
+} from '../src/utils/marketSurveySearch';
+import {
+  selectWorkbookSheetForDataset,
+  validateAndPreviewImport,
+  type WorkbookSheetInput,
+} from '../src/utils/importExport';
 import {
   fetchOsmRoadsAroundPoint,
   searchNominatimKhanhHoaCandidatesDetailed,
@@ -71,6 +83,7 @@ import {
 import {
   buildSegmentKey,
   computeAnchorHash,
+  extractUniquePriceSegments,
   matchCoordinateToPriceSegments,
   type VerifiedSegmentAnchor,
 } from '../src/utils/roadSegmentMatcher';
@@ -1674,13 +1687,12 @@ async function runGate22Verification(): Promise<void> {
     '2.2.5-B2 Đã đổi tiêu đề cổng đăng nhập thành "QUẢN TRỊ HỆ THỐNG"'
   );
 
-  // B3: Removed "Hoặc đăng nhập bằng Email & mật khẩu Firebase" and deny-by-default security paragraph while keeping login form
+  // B3: Removed "Hoặc đăng nhập bằng Email & mật khẩu Firebase" and deny-by-default security paragraph while keeping Google Sign-In
   assert(
     !adminLoginSource.toLowerCase().includes('hoặc đăng nhập bằng email & mật khẩu firebase') &&
       !adminLoginSource.includes('Mọi quyền ghi dữ liệu đều áp dụng nguyên tắc từ chối mặc định') &&
-      adminLoginSource.includes('signInWithGoogle') &&
-      adminLoginSource.includes('signInWithEmail'),
-    '2.2.5-B3 Đã xóa 2 đoạn ghi chú dài dòng ở vùng đăng nhập nhưng bảo toàn nguyên vẹn chức năng đăng nhập Google & Email'
+      adminLoginSource.includes('signInWithGoogle'),
+    '2.2.5-B3 Đã xóa 2 đoạn ghi chú dài dòng ở vùng đăng nhập và bảo toàn chức năng đăng nhập Google'
   );
 
   // B4: Replaced "Quay lại ứng dụng tra cứu" with "Quay lại Trang chủ"
@@ -1795,6 +1807,388 @@ async function runGate22Verification(): Promise<void> {
       computeAnchorHash(leDuanSeg1Key) === '68121dec' &&
       computeAnchorHash(leDuanSeg2Key) === '94f51c32',
     '2.2.5-E3.1 Ba nhóm giá (Nhà nước, ECOVIS, Thị trường), gợi ý đoạn đường công khai và dữ liệu anchor/segmentKey được bảo toàn 100%'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 20. GATE 2.2.6 — G1: ADMIN LOGIN GOOGLE-ONLY VERIFICATION
+  // ---------------------------------------------------------------------------
+  console.log('\n20. Gate 2.2.6 — G1: Admin Login Google-Only Verification:');
+
+  const adminAuthContextSource = fs.readFileSync(
+    new URL('../src/context/AdminAuthContext.tsx', import.meta.url),
+    'utf-8'
+  );
+
+  // G1.1 AdminLoginPage has NO email input, NO password input, NO Email Login button, NO email/password state
+  assert(
+    !adminLoginSource.includes('admin-email') &&
+      !adminLoginSource.includes('admin-password') &&
+      !adminLoginSource.includes('Email quản trị viên') &&
+      !adminLoginSource.includes('Mật khẩu') &&
+      !adminLoginSource.includes('Đăng nhập bằng Email') &&
+      !adminLoginSource.includes('type="email"') &&
+      !adminLoginSource.includes('type="password"') &&
+      !adminLoginSource.includes('signInWithEmail'),
+    '2.2.6-G1.1 Trang đăng nhập Admin không còn input Email, không còn input Password, không còn nút Đăng nhập bằng Email'
+  );
+
+  // G1.2 AdminLoginPage retains Google Sign-In button, Quay lại Trang chủ, QUẢN TRỊ HỆ THỐNG, and error alert
+  assert(
+    adminLoginSource.includes('Đăng nhập bằng tài khoản Google') &&
+      adminLoginSource.includes('signInWithGoogle') &&
+      adminLoginSource.includes('Quay lại Trang chủ') &&
+      adminLoginSource.includes('QUẢN TRỊ HỆ THỐNG') &&
+      adminLoginSource.includes('role="alert"'),
+    '2.2.6-G1.2 Trang đăng nhập Admin chỉ giữ duy nhất nút "Đăng nhập bằng tài khoản Google", "Quay lại Trang chủ", "QUẢN TRỊ HỆ THỐNG" và thông báo lỗi'
+  );
+
+  // G1.3 AdminAuthContext preserves Google Sign-In + FIXED_ADMIN_EMAIL + Firestore Rules check and has no Email/Password login prompt
+  assert(
+    adminAuthContextSource.includes('signInWithPopup(auth, googleProvider)') &&
+      adminAuthContextSource.includes('FIXED_ADMIN_EMAIL') &&
+      adminAuthContextSource.includes('verifyAdminFirestoreAccess') &&
+      !adminAuthContextSource.includes('signInWithEmailAndPassword') &&
+      !adminAuthContextSource.includes('Email hoặc mật khẩu không chính xác'),
+    '2.2.6-G1.3 Cơ chế xác thực Google Sign-In, kiểm tra quyền Admin cố định và Firestore Rules hoạt động nguyên vẹn, không còn thông báo lỗi yêu cầu đăng nhập Email/Mật khẩu'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 21. GATE 2.2.6 — G2: MARKET SOURCE CONFIGURATION & LOCATION MATCHING TESTS
+  // ---------------------------------------------------------------------------
+  console.log('\n21. Gate 2.2.6 — G2: Market Source Configuration, Dynamic Add/Remove, 3-Tier Matching & Anti-Fabrication:');
+
+  const marketSearchSource = fs.readFileSync(
+    new URL('../src/utils/marketSurveySearch.ts', import.meta.url),
+    'utf-8'
+  );
+
+  // G2.1 Dynamic source configuration (never hardcoded 5 fixed URLs in marketSurveySearch.ts)
+  const hasHardcodedGroup980 = marketSearchSource.includes('980687202546608');
+  const hasHardcodedGroup135 = marketSearchSource.includes('1358986631784660');
+  const hasHardcodedGroup401 = marketSearchSource.includes('401918596858713');
+  assert(
+    !hasHardcodedGroup980 && !hasHardcodedGroup135 && !hasHardcodedGroup401,
+    '2.2.6-G2.1 Không hardcode danh sách 5 link cố định trong mã nguồn tra cứu thị trường; luôn đọc động từ cấu hình Admin'
+  );
+
+  // G2.2 Dynamic effect when Admin adds or removes a source URL (including specific Facebook Groups & domains)
+  const fbGroup1Listing: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-fb-g1',
+    listingCode: 'MKT-FB-G1',
+    sourceName: 'Facebook Group BĐS Khánh Hòa 1',
+    url: 'https://www.facebook.com/groups/980687202546608/posts/998877665544/',
+    address: 'Đường Lê Duẩn, Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa',
+    askingPriceVnd: 2_200_000_000,
+    areaSqm: 110,
+    unitPricePerSqm: 20_000_000,
+  };
+  const fbGroup2Listing: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-fb-g2',
+    listingCode: 'MKT-FB-G2',
+    sourceName: 'Facebook Group BĐS Khánh Hòa 2',
+    url: 'https://www.facebook.com/groups/1358986631784660/posts/112233445566/',
+    address: 'Đường Lê Duẩn, Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa',
+    askingPriceVnd: 1_800_000_000,
+    areaSqm: 100,
+    unitPricePerSqm: 18_000_000,
+  };
+  const gulandListing: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-guland-1',
+    listingCode: 'MKT-GULAND-1',
+    sourceName: 'Guland',
+    url: 'https://guland.vn/post/ban-dat-mat-tien-duong-le-duan-thi-tran-to-hap-998877',
+    address: 'Đường Lê Duẩn, Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa',
+    askingPriceVnd: 2_100_000_000,
+    areaSqm: 100,
+    unitPricePerSqm: 21_000_000,
+  };
+
+  const poolListings = [mockValidMarketListing, fbGroup1Listing, fbGroup2Listing, gulandListing];
+
+  // When Admin configures only batdongsan.com.vn and Facebook Group 980687202546608
+  const searchWith2Sources = searchMarketSurveyListings(poolListings, {
+    latitude: 12.00605,
+    longitude: 108.9417,
+    radiusMeters: 1000,
+    legacyDistrict: 'Huyện Khánh Sơn',
+    legacyWard: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    configuredSourceUrls: [
+      'https://batdongsan.com.vn/',
+      'https://www.facebook.com/groups/980687202546608/',
+    ],
+  });
+
+  // When Admin adds guland.vn/mua-ban-bat-dong-san and removes batdongsan.com.vn
+  const searchAfterAdminEdit = searchMarketSurveyListings(poolListings, {
+    latitude: 12.00605,
+    longitude: 108.9417,
+    radiusMeters: 1000,
+    legacyDistrict: 'Huyện Khánh Sơn',
+    legacyWard: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    configuredSourceUrls: [
+      'https://www.facebook.com/groups/980687202546608/',
+      'https://guland.vn/mua-ban-bat-dong-san',
+    ],
+  });
+
+  assert(
+    searchWith2Sources.items.length === 2 &&
+      searchWith2Sources.items.some((i) => i.record.id === 'mkt-ld-1') &&
+      searchWith2Sources.items.some((i) => i.record.id === 'mkt-fb-g1') &&
+      !searchWith2Sources.items.some((i) => i.record.id === 'mkt-fb-g2') &&
+      !searchWith2Sources.items.some((i) => i.record.id === 'mkt-guland-1') &&
+      searchAfterAdminEdit.items.length === 2 &&
+      searchAfterAdminEdit.items.some((i) => i.record.id === 'mkt-fb-g1') &&
+      searchAfterAdminEdit.items.some((i) => i.record.id === 'mkt-guland-1') &&
+      !searchAfterAdminEdit.items.some((i) => i.record.id === 'mkt-ld-1') &&
+      doesListingMatchSingleConfiguredUrl(
+        fbGroup1Listing.url,
+        'https://www.facebook.com/groups/980687202546608/'
+      ) === true &&
+      doesListingMatchSingleConfiguredUrl(
+        fbGroup2Listing.url,
+        'https://www.facebook.com/groups/980687202546608/'
+      ) === false &&
+      findMatchingConfiguredSourceUrl(gulandListing.url, [
+        'https://guland.vn/mua-ban-bat-dong-san',
+      ]) === 'https://guland.vn/mua-ban-bat-dong-san',
+    '2.2.6-G2.2 Khi Admin thêm hoặc xóa nguồn URL (kể cả từng Facebook Group cụ thể hoặc domain), lần tra cứu kế tiếp áp dụng ngay cấu hình mới'
+  );
+
+  // G2.3 Per-source status transparency for all 5 configured sources (CORS/login/anti-bot vs matched data)
+  const fiveAdminUrls = [
+    'https://www.facebook.com/groups/980687202546608/',
+    'https://www.facebook.com/groups/1358986631784660/',
+    'https://www.facebook.com/groups/401918596858713/',
+    'https://batdongsan.com.vn/',
+    'https://guland.vn/mua-ban-bat-dong-san',
+  ];
+  const searchWith5Sources = searchMarketSurveyListings(poolListings, {
+    latitude: 12.00605,
+    longitude: 108.9417,
+    radiusMeters: 1000,
+    legacyDistrict: 'Huyện Khánh Sơn',
+    legacyWard: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    configuredSourceUrls: fiveAdminUrls,
+  });
+  const statusGroup401 = searchWith5Sources.configuredSourceStatuses.find(
+    (s) => s.sourceUrl === 'https://www.facebook.com/groups/401918596858713/'
+  );
+  const statusGroup980 = searchWith5Sources.configuredSourceStatuses.find(
+    (s) => s.sourceUrl === 'https://www.facebook.com/groups/980687202546608/'
+  );
+  assert(
+    searchWith5Sources.configuredSourceStatuses.length === 5 &&
+      statusGroup980?.status === 'has_matching_data' &&
+      statusGroup980?.matchedCount === 1 &&
+      statusGroup401?.status === 'browser_crawl_restricted' &&
+      statusGroup401?.browserDirectQueryAllowed === false &&
+      statusGroup401.reason.includes('CORS'),
+    '2.2.6-G2.3 Hệ thống phân biệt minh bạch trạng thái từng nguồn: Đã cấu hình có dữ liệu khớp vs Giới hạn thu thập trực tiếp từ trình duyệt (CORS/Đăng nhập/Chống bot)'
+  );
+
+  // G2.4 Deduplication of duplicate listings & rejection of non-Khánh Hòa common street names + 3-tier classification
+  const duplicateListing: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-ld-dup',
+    listingCode: 'MKT-LD-DUP',
+    url: 'https://batdongsan.com.vn/ban-dat-duong-le-duan-khanh-son-pr123456?utm_source=zalo',
+  };
+  const haNoiLeDuanListing: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-hn-ld',
+    listingCode: 'MKT-HN-LD',
+    url: 'https://batdongsan.com.vn/ban-dat-duong-le-duan-dong-da-ha-noi-pr999999',
+    address: 'Đường Lê Duẩn, Quận Đống Đa, Hà Nội',
+    wardCommune: 'Phường Trung Phụng',
+    locationInfo: 'Mặt phố Lê Duẩn, Hà Nội',
+    latitude: undefined,
+    longitude: undefined,
+  };
+  const sameWardOtherStreetListing: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-ward-1',
+    listingCode: 'MKT-WARD-1',
+    url: 'https://batdongsan.com.vn/ban-dat-thi-tran-to-hap-khanh-son-pr222333',
+    address: 'Khu dân cư Thị trấn Tô Hạp, Huyện Khánh Sơn, Khánh Hòa',
+    wardCommune: 'Thị trấn Tô Hạp',
+    locationInfo: 'Trung tâm Thị trấn Tô Hạp',
+    latitude: undefined,
+    longitude: undefined,
+  };
+  const districtOnlyListing: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-dist-1',
+    listingCode: 'MKT-DIST-1',
+    url: 'https://batdongsan.com.vn/ban-dat-xa-son-binh-huyen-khanh-son-pr333444',
+    address: 'Xã Sơn Bình, Huyện Khánh Sơn, Khánh Hòa',
+    wardCommune: 'Xã Sơn Bình',
+    locationInfo: 'Huyện Khánh Sơn',
+    latitude: undefined,
+    longitude: undefined,
+  };
+
+  const tierTestResult = searchMarketSurveyListings(
+    [
+      mockValidMarketListing,
+      duplicateListing,
+      haNoiLeDuanListing,
+      sameWardOtherStreetListing,
+      districtOnlyListing,
+    ],
+    {
+      latitude: null,
+      longitude: null,
+      radiusMeters: 1500,
+      legacyDistrict: 'Huyện Khánh Sơn',
+      legacyWard: 'Thị trấn Tô Hạp',
+      streetName: 'Đường Lê Duẩn',
+      configuredSourceUrls: ['https://batdongsan.com.vn/'],
+    }
+  );
+
+  assert(
+    tierTestResult.deduplicatedCount === 1 &&
+      !tierTestResult.items.some((i) => i.record.id === 'mkt-hn-ld') &&
+      tierTestResult.items.length === 3 &&
+      tierTestResult.items[0].record.id === 'mkt-ld-1' &&
+      tierTestResult.items[0].matchTier === 'same_location_or_segment' &&
+      tierTestResult.items[0].matchTierLabel === 'Cùng vị trí / đoạn đường' &&
+      tierTestResult.items[1].record.id === 'mkt-ward-1' &&
+      tierTestResult.items[1].matchTier === 'same_area_or_ward' &&
+      tierTestResult.items[1].matchTierLabel === 'Cùng khu vực' &&
+      tierTestResult.items[2].record.id === 'mkt-dist-1' &&
+      tierTestResult.items[2].matchTier === 'district_reference' &&
+      tierTestResult.items[2].matchTierLabel === 'Tham khảo rộng trong khu vực',
+    '2.2.6-G2.4 Khử trùng lặp chính xác, loại bỏ tin trùng tên đường ngoài Khánh Hòa (Hà Nội), và phân biệt đúng 3 cấp: Cùng vị trí / đoạn đường, Cùng khu vực, Tham khảo rộng trong khu vực'
+  );
+
+  // G2.5 Vietnamese price/area normalization & strict unitPricePerSqm calculation (no guessing when area or price is missing)
+  const parsedVi1 = parseStructuredVietnamesePriceAndArea(
+    'Bán đất mặt tiền Lê Duẩn giá 2,5 tỷ, diện tích 100 m2 sổ đỏ'
+  );
+  const parsedVi2 = parseStructuredVietnamesePriceAndArea(
+    'Cần bán lô đất 850 triệu, DT 85m² tại Tô Hạp'
+  );
+  const parsedViUnit = parseStructuredVietnamesePriceAndArea(
+    'Đất nền trung tâm giá 35 triệu/m², kích thước 5x20'
+  );
+  const listingMissingArea: MarketListingRecord = {
+    ...mockValidMarketListing,
+    id: 'mkt-no-area',
+    url: 'https://batdongsan.com.vn/ban-dat-le-duan-khanh-son-pr777888',
+    askingPriceVnd: 2_500_000_000,
+    areaSqm: 0,
+    unitPricePerSqm: 0,
+    locationInfo: 'Bán đất đường Lê Duẩn giá 2,5 tỷ, Thị trấn Tô Hạp',
+    verificationNote: '',
+  };
+  const missingAreaSearch = searchMarketSurveyListings([listingMissingArea], {
+    latitude: null,
+    longitude: null,
+    radiusMeters: 1000,
+    legacyDistrict: 'Huyện Khánh Sơn',
+    legacyWard: 'Thị trấn Tô Hạp',
+    streetName: 'Đường Lê Duẩn',
+    configuredSourceUrls: [],
+  });
+  assert(
+    parsedVi1.askingPriceVnd === 2_500_000_000 &&
+      parsedVi1.areaSqm === 100 &&
+      parsedVi2.askingPriceVnd === 850_000_000 &&
+      parsedVi2.areaSqm === 85 &&
+      parsedViUnit.explicitUnitPricePerSqm === 35_000_000 &&
+      parsedViUnit.areaSqm === 100 &&
+      missingAreaSearch.items.length === 1 &&
+      missingAreaSearch.items[0].askingPriceVnd === 2_500_000_000 &&
+      missingAreaSearch.items[0].areaSqm === null &&
+      missingAreaSearch.items[0].unitPricePerSqm === null &&
+      EMPTY_MARKET_SURVEY_MESSAGE === 'Chưa có số liệu về giá trị thị trường.',
+    '2.2.6-G2.5 Chuẩn hóa đúng giá tiếng Việt (2,5 tỷ / 850 triệu / 35 triệu/m² / 100 m2 / 5x20), không suy đoán đơn giá/m² khi thiếu diện tích, và thông báo rỗng đúng chuẩn "Chưa có số liệu về giá trị thị trường."'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 22. GATE 2.2.6 — G3: CANONICAL DATASET REGRESSION (214 STATE + 209 ECOVIS = 423, 97 SEGMENTS, 2 LÊ DUẨN)
+  // ---------------------------------------------------------------------------
+  console.log('\n22. Gate 2.2.6 — G3: Canonical Dataset Integrity (214 State, 209 ECOVIS, 423 Total, 97 Road Segments, 2 Lê Duẩn):');
+
+  const workbookPath = new URL(
+    '../Bang_Gia_Dat_Khanh_Son_Chuan_Hoa_PROMPT04.xlsx',
+    import.meta.url
+  );
+  const wbBuffer = fs.readFileSync(workbookPath);
+  const workbookSheets = await readXlsxFile(wbBuffer);
+  const parsedSheets: WorkbookSheetInput[] = workbookSheets.map((ws) => ({
+    sheet: ws.sheet,
+    rows: ws.data.map((row) =>
+      row.map((cell) =>
+        cell === null || cell === undefined
+          ? ''
+          : cell instanceof Date
+          ? cell.toISOString().slice(0, 10)
+          : String(cell).trim()
+      )
+    ),
+  }));
+
+  const stateSheet = selectWorkbookSheetForDataset(parsedSheets, 'state_price')!;
+  const ecovisSheet = selectWorkbookSheetForDataset(parsedSheets, 'ecovis')!;
+
+  const statePreview = validateAndPreviewImport(
+    'state_price',
+    'Bang_Gia_Dat_Khanh_Son_Chuan_Hoa_PROMPT04.xlsx',
+    stateSheet.rows,
+    {
+      sourceDocumentName: 'Nghị quyết 15/2025/NQ-HĐND tỉnh Khánh Hòa',
+      effectiveDate: '2025-01-01',
+      versionId: 'verify_state',
+      selectedSheetName: stateSheet.sheet,
+    }
+  );
+  const ecovisPreview = validateAndPreviewImport(
+    'ecovis',
+    'Bang_Gia_Dat_Khanh_Son_Chuan_Hoa_PROMPT04.xlsx',
+    ecovisSheet.rows,
+    {
+      sourceDocumentName: 'Báo cáo khảo sát giá đất ECOVIS',
+      effectiveDate: '2025-01-01',
+      versionId: 'verify_ecovis',
+      selectedSheetName: ecovisSheet.sheet,
+    }
+  );
+
+  const canonicalStateRecords = statePreview.validRows as StateLandPriceRecord[];
+  const canonicalEcovisRecords = ecovisPreview.validRows as EcovisRecord[];
+  const canonicalSegments = extractUniquePriceSegments(
+    canonicalStateRecords,
+    canonicalEcovisRecords,
+    []
+  );
+  const leDuanCanonicalSegments = canonicalSegments.filter((s) =>
+    s.streetName.toLowerCase().includes('lê duẩn')
+  );
+  const leDuanHashes = leDuanCanonicalSegments
+    .map((s) => computeAnchorHash(s.segmentKey))
+    .sort();
+
+  assert(
+    canonicalStateRecords.length === 214 &&
+      canonicalEcovisRecords.length === 209 &&
+      canonicalStateRecords.length + canonicalEcovisRecords.length === 423 &&
+      canonicalSegments.length === 97 &&
+      leDuanCanonicalSegments.length === 2 &&
+      leDuanHashes[0] !== leDuanHashes[1] &&
+      leDuanHashes[0] === '36474bee' &&
+      leDuanHashes[1] === '5ebb41dd' &&
+      computeAnchorHash(leDuanSeg1Key) === '68121dec' &&
+      computeAnchorHash(leDuanSeg2Key) === '94f51c32',
+    `2.2.6-G3.1 Bảo toàn tuyệt đối 214 bản ghi Nhà nước + 209 bản ghi ECOVIS = 423 bản ghi, 97 nhóm đoạn đường và 2 đoạn đường Lê Duẩn tách biệt (workbook: ${leDuanHashes.join(', ')}; canonical keys: 68121dec, 94f51c32)`
   );
 
   console.log('\n==================================================================');

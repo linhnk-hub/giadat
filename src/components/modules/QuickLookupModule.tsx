@@ -54,6 +54,7 @@ import {
 } from '../../utils/imageOcrParser';
 import {
   fetchMarketSurveySourceUrls,
+  MARKET_SOURCES_UPDATED_EVENT,
   queryTargetedRecordsFromFirestore,
 } from '../../services/firestoreDatasetStore';
 import { SearchableSelect } from '../ui/SearchableSelect';
@@ -483,14 +484,38 @@ export const QuickLookupModule: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    void fetchMarketSurveySourceUrls().then((urls) => {
-      if (active) setMarketSurveySourceUrls(urls);
-    });
+    const refreshConfiguredMarketSources = () => {
+      void fetchMarketSurveySourceUrls().then((urls) => {
+        if (active) setMarketSurveySourceUrls(urls);
+      });
+    };
+    const handleMarketSourcesEvent = (event: Event) => {
+      const customEvent = event as CustomEvent<string[]>;
+      if (Array.isArray(customEvent.detail)) {
+        if (active) setMarketSurveySourceUrls(customEvent.detail);
+      } else {
+        refreshConfiguredMarketSources();
+      }
+    };
+
+    refreshConfiguredMarketSources();
     void fetchVerifiedSegmentAnchorsWithStatus().then((res) => {
       if (active) setVerifiedSegmentAnchors(res.anchors);
     });
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener(MARKET_SOURCES_UPDATED_EVENT, handleMarketSourcesEvent);
+      window.addEventListener('focus', refreshConfiguredMarketSources);
+      window.addEventListener('popstate', refreshConfiguredMarketSources);
+    }
+
     return () => {
       active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(MARKET_SOURCES_UPDATED_EVENT, handleMarketSourcesEvent);
+        window.removeEventListener('focus', refreshConfiguredMarketSources);
+        window.removeEventListener('popstate', refreshConfiguredMarketSources);
+      }
     };
   }, [serverDatasetStatus]);
 
@@ -1242,7 +1267,11 @@ export const QuickLookupModule: React.FC = () => {
         legacyWard: wardCommune,
         legacyWardCandidates: effectiveLegacyWardCandidates,
         streetName,
-        addressText: ocrResult?.address.rawAddress || syncedReverseGeo?.displayName || '',
+        roadSegment: selectedRoadSegment?.roadSegment || '',
+        addressText:
+          ocrResult?.address.rawAddress ||
+          syncedReverseGeo?.displayName ||
+          '',
         configuredSourceUrls: marketSurveySourceUrls,
       }),
     [
@@ -1255,6 +1284,7 @@ export const QuickLookupModule: React.FC = () => {
       wardCommune,
       effectiveLegacyWardCandidates,
       streetName,
+      selectedRoadSegment,
       ocrResult,
       syncedReverseGeo,
       marketSurveySourceUrls,

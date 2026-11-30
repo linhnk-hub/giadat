@@ -1331,6 +1331,48 @@ const SegmentPriceTables: React.FC<{
               {EMPTY_MARKET_REFERENCE_TEXT}
             </div>
           )}
+
+          {marketSearchResult &&
+            marketSearchResult.configuredSourceStatuses.length > 0 && (
+              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5 space-y-1.5 text-[11px]">
+                <div className="font-semibold text-[#374151]">
+                  Nguồn dữ liệu thị trường Admin đã cấu hình (
+                  {marketSearchResult.configuredSourceStatuses.length})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {marketSearchResult.configuredSourceStatuses.map((src) => {
+                    const safeSourceUrl = sanitizeExternalUrl(src.sourceUrl);
+                    return (
+                      <div
+                        key={src.sourceUrl}
+                        className="flex items-center justify-between gap-2 rounded border border-[#E2E5E9] bg-white px-2.5 py-1.5"
+                        title={src.reason}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-[#1F2429] truncate">
+                            {src.sourceLabel}
+                          </div>
+                          <div className="text-[10px] text-[#6B7280] truncate">
+                            {src.statusLabel}
+                          </div>
+                        </div>
+                        {safeSourceUrl && (
+                          <a
+                            href={safeSourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shrink-0 inline-flex items-center gap-0.5 text-[11px] font-medium text-[#09a463] hover:underline"
+                          >
+                            Mở nguồn
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
         </div>
       </div>
     </div>
@@ -1339,11 +1381,23 @@ const SegmentPriceTables: React.FC<{
 
 const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ item }) => {
   const safeUrl = sanitizeExternalUrl(item.sourceUrl);
+  const tierBadgeClass =
+    item.matchTier === 'same_location_or_segment'
+      ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#05633B]'
+      : item.matchTier === 'same_area_or_ward'
+      ? 'border-[#D1FAE5] bg-[#F0FDF4] text-[#0B5D3F]'
+      : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#4B5563]';
+
   return (
     <div className="p-3 bg-white flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 text-xs">
       <div className="min-w-0 space-y-1">
-        <div className="font-semibold text-[#1F2429] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <div className="font-semibold text-[#1F2429] flex flex-wrap items-center gap-x-2 gap-y-1">
           <span>{item.locationLabel}</span>
+          <span
+            className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${tierBadgeClass}`}
+          >
+            {item.matchTierLabel}
+          </span>
           {safeUrl && (
             <a
               href={safeUrl}
@@ -1351,7 +1405,7 @@ const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ i
               rel="noopener noreferrer"
               className="inline-flex items-center gap-0.5 text-xs font-medium text-[#09a463] hover:underline whitespace-nowrap"
             >
-              (Nguồn)
+              ({item.sourceDomain || 'Nguồn'})
               <ExternalLink className="h-3 w-3" />
             </a>
           )}
@@ -1376,9 +1430,11 @@ const MarketComparableRow: React.FC<{ item: MarketSurveyComparableItem }> = ({ i
           {item.discoveredDate && (
             <span>Cập nhật hệ thống: {formatDateTimeVi(item.discoveredDate)}</span>
           )}
-          {item.matchedSameStreet && (
+          {item.matchedSameSegment ? (
+            <span className="text-[#0B5D3F]">Khớp đoạn đường</span>
+          ) : item.matchedSameStreet ? (
             <span className="text-[#0B5D3F]">Cùng tuyến đường</span>
-          )}
+          ) : null}
         </div>
       </div>
       <div className="sm:text-right shrink-0">

@@ -3,10 +3,15 @@ import { normalizeVietnameseText } from './formatters';
 import { calculateHaversineMeters } from './geoLookup';
 
 export const EMPTY_MARKET_SURVEY_MESSAGE =
-  'Chưa có số liệu về giá trị thị trường vị trí đất.';
+  'Chưa có số liệu về giá trị thị trường.';
 
 export const MARKET_ASKING_PRICE_DISCLAIMER =
   'Đây là giá rao bán tham khảo, không phải giá giao dịch thành công.';
+
+export type MarketMatchTier =
+  | 'same_location_or_segment'
+  | 'same_area_or_ward'
+  | 'district_reference';
 
 export interface MarketSurveyQuery {
   latitude?: number | null;
@@ -17,6 +22,7 @@ export interface MarketSurveyQuery {
   legacyWard?: string;
   legacyWardCandidates?: string[];
   streetName?: string;
+  roadSegment?: string;
   addressText?: string;
   configuredSourceUrls: string[];
 }
@@ -25,6 +31,7 @@ export interface MarketSurveyComparableItem {
   record: MarketListingRecord;
   sourceUrl: string;
   sourceDomain: string;
+  matchedConfiguredSourceUrl: string | null;
   askingPriceVnd: number | null;
   areaSqm: number | null;
   unitPricePerSqm: number | null;
@@ -35,13 +42,22 @@ export interface MarketSurveyComparableItem {
   /** Ngày hệ thống ghi nhận / cập nhật tin */
   discoveredDate: string | null;
   matchedSameStreet: boolean;
+  matchedSameSegment: boolean;
   matchedSameArea: boolean;
+  matchTier: MarketMatchTier;
+  matchTierLabel: string;
   relevanceScore: number;
 }
 
 export interface ConfiguredMarketSourceStatus {
+  sourceUrl: string;
+  sourceLabel: string;
   domain: string;
   configuredCount: number;
+  totalDatasetRecordsForSource: number;
+  matchedCount: number;
+  status: 'has_matching_data' | 'no_matching_data_in_dataset' | 'browser_crawl_restricted';
+  statusLabel: string;
   browserDirectQueryAllowed: boolean;
   reason: string;
 }
@@ -65,6 +81,7 @@ export interface MarketSurveySearchResult {
   disclaimer: string;
   deduplicatedCount: number;
   rejectedUnverifiableCount: number;
+  excludedByConfiguredSourcesCount: number;
   configuredSourceStatuses: ConfiguredMarketSourceStatus[];
 }
 
@@ -95,6 +112,147 @@ function hasValidGps(lat?: number | null, lng?: number | null): lat is number {
     lng >= -180 &&
     lng <= 180
   );
+}
+
+/**
+ * Các tỉnh/thành ngoài Khánh Hòa dùng để loại bỏ tin rao trùng tên đường phổ biến
+ * (ví dụ: đường Lê Duẩn, Trần Phú, Nguyễn Trãi ở Hà Nội, TP.HCM, Đà Nẵng...).
+ */
+const NON_KHANH_HOA_PROVINCE_TOKENS = [
+  'ha noi',
+  'ho chi minh',
+  'tp hcm',
+  'tphcm',
+  'sai gon',
+  'da nang',
+  'hai phong',
+  'can tho',
+  'binh duong',
+  'dong nai',
+  'ba ria vung tau',
+  'lam dong',
+  'da lat',
+  'dak lak',
+  'buon ma thuot',
+  'gia lai',
+  'kon tum',
+  'phu yen',
+  'tuy hoa',
+  'binh dinh',
+  'quy nhon',
+  'quang nam',
+  'quang ngai',
+  'thua thien hue',
+  'nghe an',
+  'thanh hoa',
+  'quang ninh',
+  'bac ninh',
+  'long an',
+  'tien giang',
+  'binh thuan',
+  'phan thiet',
+];
+
+function isExplicitlyOutsideKhanhHoa(recordLocationNorm: string): boolean {
+  if (!recordLocationNorm) return false;
+  if (
+    recordLocationNorm.includes('khanh hoa') ||
+    recordLocationNorm.includes('nha trang') ||
+    recordLocationNorm.includes('cam ranh') ||
+    recordLocationNorm.includes('ninh hoa') ||
+    recordLocationNorm.includes('van ninh') ||
+    recordLocationNorm.includes('dien khanh') ||
+    recordLocationNorm.includes('cam lam') ||
+    recordLocationNorm.includes('khanh vinh') ||
+    recordLocationNorm.includes('khanh son')
+  ) {
+    return false;
+  }
+  return NON_KHANH_HOA_PROVINCE_TOKENS.some((token) =>
+    new RegExp(`\\b${token}\\b`, 'i').test(recordLocationNorm)
+  );
+}
+
+/**
+ * Chuẩn hóa giá rao bán và diện tích từ văn bản tiếng Việt khi dữ liệu văn bản có thông tin rõ ràng:
+ * - "2,5 tỷ", "2.5 tỷ", "2 tỷ 500 triệu", "850 triệu"
+ * - "35 tr/m2", "35 triệu/m²"
+ * - Diện tích: "100 m2", "100m²", "5x20"
+ * Chỉ trích xuất khi mẫu rõ ràng; không đoán giá từ con số mơ hồ.
+ */
+export function parseStructuredVietnamesePriceAndArea(text: string): {
+  askingPriceVnd: number | null;
+  areaSqm: number | null;
+  explicitUnitPricePerSqm: number | null;
+} {
+  const raw = (text || '').trim();
+  if (!raw) {
+    return { askingPriceVnd: null, areaSqm: null, explicitUnitPricePerSqm: null };
+  }
+
+  let askingPriceVnd: number | null = null;
+  let areaSqm: number | null = null;
+  let explicitUnitPricePerSqm: number | null;
+  explicitUnitPricePerSqm = null;
+
+  // 1. Đơn giá tường minh theo m²: "35 tr/m2", "35,5 triệu/m²"
+  const unitPriceMatch = raw.match(
+    /(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)\s*(?:\/|trên\s*)(?:m2\b|m²(?=$|[\s,.;:)!?]))/i
+  );
+  if (unitPriceMatch) {
+    const val = Number(unitPriceMatch[1].replace(',', '.'));
+    if (Number.isFinite(val) && val > 0.5 && val < 2000) {
+      explicitUnitPricePerSqm = Math.round(val * 1_000_000);
+    }
+  }
+
+  // 2. Giá tổng theo "tỷ" (ví dụ: "2,5 tỷ", "2.5 tỷ", "2 tỷ 450 triệu")
+  const tyMatch = raw.match(
+    /(\d+(?:[.,]\d+)?)\s*tỷ(?:\s*(\d{1,3})\s*(?:triệu|tr)\b)?(?!\s*(?:\/|trên\s*)(?:m2\b|m²))/i
+  );
+  if (tyMatch) {
+    const tyVal = Number(tyMatch[1].replace(',', '.'));
+    const trieuAddon = tyMatch[2] ? Number(tyMatch[2]) : 0;
+    if (Number.isFinite(tyVal) && tyVal > 0 && tyVal < 1000) {
+      askingPriceVnd = Math.round(
+        tyVal * 1_000_000_000 + (Number.isFinite(trieuAddon) ? trieuAddon * 1_000_000 : 0)
+      );
+    }
+  } else {
+    // 3. Giá tổng theo "triệu" (không đi kèm /m2, ví dụ: "850 triệu")
+    const trieuTotalMatch = raw.match(
+      /(\d{2,4}(?:[.,]\d+)?)\s*(?:triệu|tr)\b(?!\s*(?:\/|trên\s*)?(?:m2\b|m²))/i
+    );
+    if (trieuTotalMatch) {
+      const trieuVal = Number(trieuTotalMatch[1].replace(',', '.'));
+      if (Number.isFinite(trieuVal) && trieuVal >= 50 && trieuVal < 50000) {
+        askingPriceVnd = Math.round(trieuVal * 1_000_000);
+      }
+    }
+  }
+
+  // 4. Diện tích m² tường minh (ví dụ: "100 m2", "100m²", "85.5 m2") hoặc kích thước "5x20"
+  const areaMatch =
+    raw.match(/(?:diện tích|dt|[:\s(])(\d+(?:[.,]\d+)?)\s*(?:m2\b|m²(?=$|[\s,.;:)!?]))/i) ||
+    raw.match(/\b(\d+(?:[.,]\d+)?)\s*(?:m2\b|m²(?=$|[\s,.;:)!?]))/i);
+  if (areaMatch) {
+    const parsedArea = Number(areaMatch[1].replace(',', '.'));
+    if (Number.isFinite(parsedArea) && parsedArea >= 10 && parsedArea <= 100000) {
+      areaSqm = parsedArea;
+    }
+  } else {
+    const dimMatch = raw.match(/\b(\d+(?:[.,]\d+)?)\s*[xX×]\s*(\d+(?:[.,]\d+)?)(?:\s*m)?\b/);
+    if (dimMatch) {
+      const w = Number(dimMatch[1].replace(',', '.'));
+      const l = Number(dimMatch[2].replace(',', '.'));
+      const product = Math.round(w * l * 100) / 100;
+      if (Number.isFinite(w) && Number.isFinite(l) && w >= 2 && w <= 200 && l >= 4 && l <= 500 && product >= 10) {
+        areaSqm = product;
+      }
+    }
+  }
+
+  return { askingPriceVnd, areaSqm, explicitUnitPricePerSqm };
 }
 
 /**
@@ -140,7 +298,6 @@ export function isVerifiableSpecificListingUrl(rawUrl: string | undefined | null
 
   // Trang danh mục chung chung của batdongsan.com.vn hoặc guland.vn
   if (host.endsWith('batdongsan.com.vn')) {
-    // Tin đăng cụ thể thường có mã tin (ví dụ -pr12345678) hoặc đường dẫn chi tiết
     if (/^\/(nha-dat-ban|nha-dat-cho-thue|ban-dat|ban-nha)[^/]*$/i.test(path) && !/-pr\d+/i.test(path)) {
       return false;
     }
@@ -159,18 +316,106 @@ export function isVerifiableSpecificListingUrl(rawUrl: string | undefined | null
 
 export function extractDomainLabel(rawUrl: string): string {
   try {
-    return new URL(rawUrl.trim()).hostname.toLowerCase().replace(/^www\./, '');
+    return new URL(rawUrl.trim()).hostname.toLowerCase().replace(/^(www|m)\./, '');
   } catch {
     return rawUrl.trim();
   }
 }
 
+export function formatConfiguredSourceLabel(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^(www|m)\./, '');
+    const path = parsed.pathname.replace(/\/+$/, '');
+    if (host.endsWith('facebook.com') || host === 'fb.com') {
+      const groupMatch = path.match(/^\/groups\/([^/]+)/i);
+      if (groupMatch) {
+        return `Facebook Group (${groupMatch[1]})`;
+      }
+      return 'facebook.com';
+    }
+    if (path && path !== '/') {
+      return `${host}${path}`;
+    }
+    return host;
+  } catch {
+    return rawUrl.trim();
+  }
+}
+
+/**
+ * Kiểm tra một URL tin đăng cụ thể có thuộc về một nguồn URL đã được Admin cấu hình hay không.
+ * - Nếu nguồn Admin là một Facebook Group cụ thể (`/groups/<groupId>`), chỉ khớp tin thuộc đúng group đó
+ *   (hoặc tin Facebook chung nếu nguồn cấu hình là trang gốc facebook.com).
+ * - Nếu nguồn Admin là một website/chuyên mục (ví dụ `batdongsan.com.vn`, `guland.vn/mua-ban-bat-dong-san`),
+ *   khớp theo tên miền chuẩn hóa của nguồn đó.
+ */
+export function doesListingMatchSingleConfiguredUrl(
+  listingUrl: string,
+  configuredUrl: string
+): boolean {
+  let parsedListing: URL;
+  let parsedConfigured: URL;
+  try {
+    parsedListing = new URL(listingUrl.trim());
+    parsedConfigured = new URL(configuredUrl.trim());
+  } catch {
+    return false;
+  }
+
+  const listingHost = parsedListing.hostname.toLowerCase().replace(/^(www|m)\./, '');
+  const configuredHost = parsedConfigured.hostname.toLowerCase().replace(/^(www|m)\./, '');
+
+  const isListingFb = listingHost.endsWith('facebook.com') || listingHost === 'fb.com';
+  const isConfiguredFb = configuredHost.endsWith('facebook.com') || configuredHost === 'fb.com';
+
+  if (isListingFb && isConfiguredFb) {
+    const configPath = parsedConfigured.pathname.replace(/\/+$/, '').toLowerCase();
+    const listingPath = parsedListing.pathname.replace(/\/+$/, '').toLowerCase();
+    const configGroupMatch = configPath.match(/^\/groups\/([^/]+)/i);
+    const listingGroupMatch = listingPath.match(/^\/groups\/([^/]+)/i);
+
+    if (configGroupMatch) {
+      const configGroupId = configGroupMatch[1].toLowerCase();
+      if (listingGroupMatch) {
+        return listingGroupMatch[1].toLowerCase() === configGroupId;
+      }
+      // Tin Facebook không ghi group ID trong path chỉ khớp nếu URL chứa groupId trong query/path
+      return listingUrl.toLowerCase().includes(configGroupId);
+    }
+    return true;
+  }
+
+  return (
+    listingHost === configuredHost ||
+    listingHost.endsWith(`.${configuredHost}`) ||
+    configuredHost.endsWith(`.${listingHost}`)
+  );
+}
+
+/**
+ * Tìm URL nguồn cấu hình của Admin khớp với URL tin đăng.
+ * Trả về `null` nếu không khớp nguồn nào trong danh sách Admin đã cấu hình.
+ */
+export function findMatchingConfiguredSourceUrl(
+  listingUrl: string,
+  configuredSourceUrls: string[]
+): string | null {
+  for (const rawConfigUrl of configuredSourceUrls) {
+    const trimmed = (rawConfigUrl || '').trim();
+    if (!trimmed) continue;
+    if (doesListingMatchSingleConfiguredUrl(listingUrl, trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
 function normalizeUrlForDedup(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl.trim());
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const host = parsed.hostname.toLowerCase().replace(/^(www|m)\./, '');
     const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
-    // Giữ lại các tham số nhận diện bài đăng, loại bỏ utm/fbclid
     const keepParams = new URLSearchParams();
     parsed.searchParams.forEach((value, key) => {
       const k = key.toLowerCase();
@@ -188,7 +433,6 @@ function normalizeUrlForDedup(rawUrl: string): string {
 function sanitizeOptionalDate(value?: string | null): string | null {
   const trimmed = (value || '').trim();
   if (!trimmed) return null;
-  // Loại bỏ giá trị giữ chỗ không phải ngày thật
   const norm = normalizeToken(trimmed);
   if (
     !norm ||
@@ -213,60 +457,108 @@ function computeMedian(values: number[]): number | null {
   return Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
+export function getMatchTierLabel(tier: MarketMatchTier): string {
+  switch (tier) {
+    case 'same_location_or_segment':
+      return 'Cùng vị trí / đoạn đường';
+    case 'same_area_or_ward':
+      return 'Cùng khu vực';
+    case 'district_reference':
+      return 'Tham khảo rộng trong khu vực';
+  }
+}
+
 /**
- * Báo cáo minh bạch khả năng truy vấn trực tiếp từ trình duyệt đối với các nguồn Admin cấu hình.
- * Không giả lập kết quả và không vượt rào cản robots.txt / đăng nhập / Cloudflare / CORS.
+ * Báo cáo minh bạch trạng thái từng nguồn Admin đã cấu hình:
+ * - Phân biệt rõ: Đã lưu cấu hình vs Có dữ liệu khớp vị trí trong kho dữ liệu vs Bị giới hạn thu thập tự động từ trình duyệt (CORS / Đăng nhập / Cloudflare).
+ * - Không giả lập kết quả và không vượt rào cản robots.txt / đăng nhập / Cloudflare / CORS.
  */
 export function buildConfiguredSourceStatuses(
-  configuredSourceUrls: string[]
+  configuredSourceUrls: string[],
+  allListings: MarketListingRecord[] = [],
+  matchedItems: MarketSurveyComparableItem[] = []
 ): ConfiguredMarketSourceStatus[] {
-  const domainCounts = new Map<string, number>();
+  const uniqueUrls: string[] = [];
+  const seen = new Set<string>();
 
   for (const raw of configuredSourceUrls) {
     const trimmed = (raw || '').trim();
-    if (!trimmed) continue;
-    const domain = extractDomainLabel(trimmed);
-    if (!domain) continue;
-    domainCounts.set(domain, (domainCounts.get(domain) || 0) + 1);
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    uniqueUrls.push(trimmed);
   }
 
-  return Array.from(domainCounts.entries()).map(([domain, configuredCount]) => {
+  return uniqueUrls.map((sourceUrl) => {
+    const domain = extractDomainLabel(sourceUrl);
+    const sourceLabel = formatConfiguredSourceLabel(sourceUrl);
+
+    const totalDatasetRecordsForSource = allListings.filter(
+      (r) =>
+        !r.isDemo &&
+        r.verificationStatus !== 'loai_tru' &&
+        !r.isDuplicate &&
+        Boolean(r.url) &&
+        doesListingMatchSingleConfiguredUrl(r.url, sourceUrl)
+    ).length;
+
+    const matchedCount = matchedItems.filter((item) =>
+      doesListingMatchSingleConfiguredUrl(item.sourceUrl, sourceUrl)
+    ).length;
+
+    let reason =
+      'Nguồn bên ngoài không hỗ trợ truy vấn trực tiếp từ trình duyệt (chặn CORS / bảo vệ nguồn); chỉ đối chiếu các tin đã nạp hợp lệ có URL gốc.';
     if (domain.endsWith('facebook.com') || domain === 'fb.com') {
+      reason =
+        'Facebook Group yêu cầu đăng nhập tài khoản, quyền thành viên nhóm, chặn CORS trình duyệt và robots.txt cấm tự động thu thập trực tiếp từ frontend.';
+    } else if (domain.endsWith('batdongsan.com.vn')) {
+      reason =
+        'batdongsan.com.vn bật lớp chống bot Cloudflare (HTTP 403) và không cấp header CORS cho trình duyệt tự động thu thập trực tiếp.';
+    } else if (domain.endsWith('guland.vn')) {
+      reason =
+        'guland.vn bật lớp chống bot Cloudflare (HTTP 403) và không cấp header CORS cho trình duyệt tự động thu thập trực tiếp.';
+    }
+
+    if (matchedCount > 0) {
       return {
+        sourceUrl,
+        sourceLabel,
         domain,
-        configuredCount,
+        configuredCount: 1,
+        totalDatasetRecordsForSource,
+        matchedCount,
+        status: 'has_matching_data',
+        statusLabel: `Đã cấu hình · ${matchedCount} tin khớp vị trí`,
         browserDirectQueryAllowed: false,
-        reason:
-          'Facebook yêu cầu đăng nhập, chặn CORS từ trình duyệt và robots.txt nghiêm cấm thu thập dữ liệu tự động.',
+        reason,
       };
     }
 
-    if (domain.endsWith('batdongsan.com.vn')) {
+    if (totalDatasetRecordsForSource > 0) {
       return {
+        sourceUrl,
+        sourceLabel,
         domain,
-        configuredCount,
+        configuredCount: 1,
+        totalDatasetRecordsForSource,
+        matchedCount: 0,
+        status: 'no_matching_data_in_dataset',
+        statusLabel: `Đã cấu hình · Chưa có tin khớp vị trí (${totalDatasetRecordsForSource} tin trong kho)`,
         browserDirectQueryAllowed: false,
-        reason:
-          'batdongsan.com.vn bật lớp bảo vệ chống bot (Cloudflare HTTP 403) và không cấp quyền CORS cho trình duyệt truy vấn tự động.',
-      };
-    }
-
-    if (domain.endsWith('guland.vn')) {
-      return {
-        domain,
-        configuredCount,
-        browserDirectQueryAllowed: false,
-        reason:
-          'guland.vn bật lớp bảo vệ chống bot (Cloudflare HTTP 403) và không cấp quyền CORS cho trình duyệt truy vấn tự động.',
+        reason,
       };
     }
 
     return {
+      sourceUrl,
+      sourceLabel,
       domain,
-      configuredCount,
+      configuredCount: 1,
+      totalDatasetRecordsForSource: 0,
+      matchedCount: 0,
+      status: 'browser_crawl_restricted',
+      statusLabel: 'Đã cấu hình · Giới hạn thu thập trực tiếp từ trình duyệt (CORS/Chống bot)',
       browserDirectQueryAllowed: false,
-      reason:
-        'Nguồn bên ngoài không hỗ trợ truy vấn trực tiếp từ trình duyệt (CORS/bảo vệ nguồn); chỉ đối chiếu tin đã nạp hợp lệ có URL gốc.',
+      reason,
     };
   });
 }
@@ -275,7 +567,6 @@ function buildLocationLabel(record: MarketListingRecord): string {
   const parts = [record.address, record.locationInfo, record.wardCommune]
     .map((p) => (p || '').trim())
     .filter(Boolean);
-  // Tránh lặp chuỗi gần giống nhau
   const unique: string[] = [];
   for (const p of parts) {
     const pNorm = normalizeToken(p);
@@ -288,24 +579,74 @@ function buildLocationLabel(record: MarketListingRecord): string {
   return unique.join(' · ');
 }
 
+function extractSignificantSegmentTokens(roadSegment?: string, addressText?: string): string[] {
+  const combined = `${roadSegment || ''} ${addressText || ''}`;
+  const norm = stripAdminPrefix(combined);
+  if (!norm) return [];
+  const stopWords = new Set([
+    'tu',
+    'den',
+    'doan',
+    'het',
+    'giap',
+    'ranh',
+    'nga',
+    'ba',
+    'tu',
+    'vong',
+    'xoay',
+    'cau',
+    'hem',
+    'ngo',
+    'nha',
+    'trang',
+    'khanh',
+    'hoa',
+    'cam',
+    'ranh',
+    'ninh',
+    'van',
+    'dien',
+    'lam',
+  ]);
+  return Array.from(
+    new Set(
+      norm
+        .split(' ')
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 4 && !stopWords.has(w))
+    )
+  );
+}
+
 /**
- * Tra cứu và tổng hợp giá thị trường tham khảo theo vị trí địa lý, tuyến đường và khu vực.
- * - Chỉ sử dụng tin thật có vị trí địa lý xác định và URL gốc kiểm chứng được.
- * - Loại bỏ tin trùng lặp, tin ở khu vực xa hoặc không khớp vị trí.
- * - Không suy đoán tọa độ từ tên xã/huyện và không tạo dữ liệu giả.
+ * Tra cứu và tổng hợp giá thị trường tham khảo theo vị trí địa lý, tuyến đường, đoạn đường và khu vực.
+ * - Tuân thủ danh sách nguồn `configuredSourceUrls` do Admin cấu hình (thêm/xóa nguồn có hiệu lực ngay).
+ * - Chỉ sử dụng tin thật có vị trí địa lý xác định tại Khánh Hòa và URL gốc kiểm chứng được.
+ * - Phân loại rõ 3 mức độ khớp vị trí:
+ *   1. Cùng vị trí / đoạn đường (`same_location_or_segment`)
+ *   2. Cùng khu vực (`same_area_or_ward`)
+ *   3. Tham khảo rộng trong khu vực (`district_reference`)
+ * - Chỉ tính Đơn giá/m² = Giá rao bán / Diện tích khi cả hai thông số hợp lệ và rõ ràng.
  */
 export function searchMarketSurveyListings(
   listings: MarketListingRecord[],
   query: MarketSurveyQuery
 ): MarketSurveySearchResult {
-  const configuredSourceStatuses = buildConfiguredSourceStatuses(
-    query.configuredSourceUrls
+  const normalizedConfiguredUrls = Array.from(
+    new Set(
+      (query.configuredSourceUrls || [])
+        .map((u) => (u || '').trim())
+        .filter(Boolean)
+    )
   );
+  const enforceConfiguredSources = normalizedConfiguredUrls.length > 0;
 
   const hasQueryGps = hasValidGps(query.latitude, query.longitude);
   const effectiveRadiusMeters = Math.max(200, Math.min(query.radiusMeters || 1500, 5000));
 
   const streetCore = stripAdminPrefix(query.streetName || '');
+  const segmentTokens = extractSignificantSegmentTokens(query.roadSegment, query.addressText);
   const areaCandidateCores = Array.from(
     new Set(
       [
@@ -321,7 +662,7 @@ export function searchMarketSurveyListings(
   const districtCore = stripAdminPrefix(query.legacyDistrict || '');
 
   const hasAnyLocationCriteria = Boolean(
-    hasQueryGps || streetCore || areaCandidateCores.length > 0 || districtCore
+    hasQueryGps || streetCore || areaCandidateCores.length > 0 || districtCore || segmentTokens.length > 0
   );
 
   if (!hasAnyLocationCriteria) {
@@ -333,12 +674,18 @@ export function searchMarketSurveyListings(
       disclaimer: MARKET_ASKING_PRICE_DISCLAIMER,
       deduplicatedCount: 0,
       rejectedUnverifiableCount: 0,
-      configuredSourceStatuses,
+      excludedByConfiguredSourcesCount: 0,
+      configuredSourceStatuses: buildConfiguredSourceStatuses(
+        normalizedConfiguredUrls,
+        listings,
+        []
+      ),
     };
   }
 
   let rejectedUnverifiableCount = 0;
   let deduplicatedCount = 0;
+  let excludedByConfiguredSourcesCount = 0;
 
   const seenUrls = new Set<string>();
   const seenContentFingerprints = new Set<string>();
@@ -355,28 +702,53 @@ export function searchMarketSurveyListings(
       continue;
     }
 
-    // 2. Bắt buộc có mức giá thật (giá rao bán hoặc đơn giá quy đổi > 0)
+    // 2. Nếu Admin đã cấu hình danh sách nguồn: chỉ lấy tin thuộc các nguồn đang được cấu hình.
+    // Khi Admin xóa nguồn -> tin từ nguồn đó bị loại ngay ở lần tra cứu kế tiếp.
+    let matchedConfiguredSourceUrl: string | null = null;
+    if (enforceConfiguredSources) {
+      matchedConfiguredSourceUrl = findMatchingConfiguredSourceUrl(
+        record.url,
+        normalizedConfiguredUrls
+      );
+      if (!matchedConfiguredSourceUrl) {
+        excludedByConfiguredSourcesCount += 1;
+        continue;
+      }
+    }
+
+    // 3. Trích xuất và kiểm tra nghiêm ngặt Giá rao bán, Diện tích và Đơn giá/m²
+    const parsedFromText = parseStructuredVietnamesePriceAndArea(
+      `${record.locationInfo || ''} ${record.verificationNote || ''} ${record.address || ''}`
+    );
+
     const askingPriceVnd =
       typeof record.askingPriceVnd === 'number' &&
       Number.isFinite(record.askingPriceVnd) &&
       record.askingPriceVnd > 0
         ? record.askingPriceVnd
-        : null;
+        : parsedFromText.askingPriceVnd;
+
     const areaSqm =
       typeof record.areaSqm === 'number' &&
       Number.isFinite(record.areaSqm) &&
       record.areaSqm > 0
         ? record.areaSqm
-        : null;
-    let unitPricePerSqm =
+        : parsedFromText.areaSqm;
+
+    // Chỉ tính Đơn giá/m² = Giá rao bán / Diện tích khi cả Giá rao bán và Diện tích đều hợp lệ, rõ ràng
+    let unitPricePerSqm: number | null = null;
+    if (askingPriceVnd !== null && askingPriceVnd > 0 && areaSqm !== null && areaSqm > 0) {
+      unitPricePerSqm = Math.round(askingPriceVnd / areaSqm);
+    } else if (
       typeof record.unitPricePerSqm === 'number' &&
       Number.isFinite(record.unitPricePerSqm) &&
-      record.unitPricePerSqm > 0
-        ? record.unitPricePerSqm
-        : null;
-
-    if (unitPricePerSqm === null && askingPriceVnd !== null && areaSqm !== null) {
-      unitPricePerSqm = Math.round(askingPriceVnd / areaSqm);
+      record.unitPricePerSqm > 0 &&
+      askingPriceVnd === null &&
+      parsedFromText.explicitUnitPricePerSqm !== null
+    ) {
+      unitPricePerSqm = record.unitPricePerSqm;
+    } else if (askingPriceVnd === null && parsedFromText.explicitUnitPricePerSqm !== null) {
+      unitPricePerSqm = parsedFromText.explicitUnitPricePerSqm;
     }
 
     if (askingPriceVnd === null && unitPricePerSqm === null) {
@@ -384,18 +756,34 @@ export function searchMarketSurveyListings(
       continue;
     }
 
-    // 3. Bắt buộc tin đăng có vị trí địa lý xác định (tọa độ thật hoặc địa chỉ/xã rõ ràng)
+    // 4. Kiểm tra vị trí địa lý xác định và loại bỏ các tin thuộc tỉnh/thành ngoài Khánh Hòa
     const recordHasGps = hasValidGps(record.latitude, record.longitude);
     const locationLabel = buildLocationLabel(record);
     const recordLocationNorm = normalizeToken(
-      `${record.address} ${record.locationInfo} ${record.wardCommune}`
+      `${record.address || ''} ${record.locationInfo || ''} ${record.wardCommune || ''} ${record.verificationNote || ''}`
     );
+
     if (!recordHasGps && recordLocationNorm.length < 4) {
       rejectedUnverifiableCount += 1;
       continue;
     }
 
-    // 4. Tính khoảng cách thật nếu CẢ hai phía đều có tọa độ thật (không suy đoán GPS từ tên xã/huyện)
+    if (isExplicitlyOutsideKhanhHoa(recordLocationNorm)) {
+      rejectedUnverifiableCount += 1;
+      continue;
+    }
+
+    // Nếu bản ghi có GPS thật nhưng nằm ngoài khung tọa độ tỉnh Khánh Hòa (11.4..13.0, 108.5..109.6) -> loại bỏ
+    if (recordHasGps) {
+      const rLat = record.latitude as number;
+      const rLon = record.longitude as number;
+      if (rLat < 11.4 || rLat > 13.0 || rLon < 108.5 || rLon > 109.6) {
+        rejectedUnverifiableCount += 1;
+        continue;
+      }
+    }
+
+    // 5. Tính khoảng cách thật nếu CẢ hai phía đều có tọa độ thật
     let distanceMeters: number | null = null;
     if (hasQueryGps && recordHasGps) {
       distanceMeters = Math.round(
@@ -406,15 +794,19 @@ export function searchMarketSurveyListings(
           record.longitude as number
         )
       );
-      // Không lấy tin rao ở khu vực xa làm so sánh trực tiếp
       if (distanceMeters > effectiveRadiusMeters) {
         continue;
       }
     }
 
-    // 5. Đối chiếu cùng tuyến đường / cùng khu vực
+    // 6. Đối chiếu cùng tuyến đường / đoạn đường / khu vực / huyện
     const matchedSameStreet =
       streetCore.length >= 3 && recordLocationNorm.includes(streetCore);
+
+    const matchedSameSegment =
+      matchedSameStreet &&
+      segmentTokens.length > 0 &&
+      segmentTokens.some((tok) => recordLocationNorm.includes(tok));
 
     const matchedSameWard =
       areaCandidateCores.length > 0 &&
@@ -425,28 +817,44 @@ export function searchMarketSurveyListings(
 
     const matchedSameArea = matchedSameWard || matchedSameDistrict;
 
-    // Nếu không có khoảng cách GPS xác định, bắt buộc khớp địa bàn (ưu tiên cùng đường hoặc cùng xã/phường)
-    if (distanceMeters === null) {
-      if (streetCore.length >= 3) {
-        // Khi người dùng đã chọn tuyến đường: yêu cầu khớp tuyến đường hoặc khớp trực tiếp xã/phường
-        if (!matchedSameStreet && !matchedSameWard) {
-          continue;
-        }
-        // Nếu địa bàn đã chọn rõ mà tin không nhắc xã/phường lẫn huyện -> loại để tránh trùng tên đường khác địa bàn
-        if (
-          (areaCandidateCores.length > 0 || districtCore.length >= 3) &&
-          !matchedSameArea
-        ) {
-          continue;
-        }
-      } else {
-        if (!matchedSameWard && !matchedSameDistrict) {
-          continue;
-        }
-      }
+    // Nếu trùng tên đường phổ biến nhưng người dùng đã xác định địa bàn (xã/huyện) mà tin rao lại không khớp địa bàn xã/huyện của Khánh Hòa và cũng không có GPS gần -> loại bỏ để tránh nhầm đường trùng tên ở huyện/tỉnh khác
+    if (
+      distanceMeters === null &&
+      matchedSameStreet &&
+      (areaCandidateCores.length > 0 || districtCore.length >= 3) &&
+      !matchedSameArea
+    ) {
+      continue;
     }
 
-    // 6. Khử trùng lặp tin đăng (cùng URL hoặc trùng địa chỉ + giá + diện tích)
+    // Phân loại 3 mức độ khớp vị trí theo yêu cầu Gate 2.2.6 Phần C4:
+    // - same_location_or_segment: Cùng tuyến đường/đoạn đường hoặc khoảng cách GPS <= 350m
+    // - same_area_or_ward: Cùng phường/xã/đơn vị hành chính hoặc khoảng cách GPS <= 1200m
+    // - district_reference: Chỉ khớp cùng quận/huyện/thị xã/thành phố (không hiển thị như giao dịch cùng vị trí)
+    let matchTier: MarketMatchTier | null = null;
+    if (
+      matchedSameStreet ||
+      (distanceMeters !== null && distanceMeters <= 350 && (matchedSameWard || areaCandidateCores.length === 0))
+    ) {
+      matchTier = 'same_location_or_segment';
+    } else if (
+      matchedSameWard ||
+      (distanceMeters !== null && distanceMeters <= 1200)
+    ) {
+      matchTier = 'same_area_or_ward';
+    } else if (
+      matchedSameDistrict ||
+      (distanceMeters !== null && distanceMeters <= effectiveRadiusMeters)
+    ) {
+      matchTier = 'district_reference';
+    }
+
+    // Nếu không thuộc bất kỳ mức khớp nào (ví dụ chỉ có chữ "Khánh Hòa" chung chung) -> loại bỏ
+    if (matchTier === null) {
+      continue;
+    }
+
+    // 7. Khử trùng lặp tin đăng (cùng URL hoặc trùng địa chỉ + giá + diện tích)
     const canonicalUrl = normalizeUrlForDedup(record.url);
     if (seenUrls.has(canonicalUrl)) {
       deduplicatedCount += 1;
@@ -471,20 +879,26 @@ export function searchMarketSurveyListings(
     seenUrls.add(canonicalUrl);
     seenContentFingerprints.add(contentFingerprint);
 
-    // 7. Tính điểm ưu tiên: cùng tuyến đường -> khoảng cách gần nhất -> cùng xã/phường
+    // 8. Tính điểm ưu tiên: Cùng vị trí/đoạn đường -> Cùng khu vực -> Tham khảo rộng trong khu vực
     let relevanceScore = 0;
-    if (matchedSameStreet) relevanceScore += 60;
-    if (matchedSameWard) relevanceScore += 30;
-    else if (matchedSameDistrict) relevanceScore += 12;
+    if (matchTier === 'same_location_or_segment') relevanceScore += 100;
+    else if (matchTier === 'same_area_or_ward') relevanceScore += 55;
+    else relevanceScore += 15;
+
+    if (matchedSameSegment) relevanceScore += 25;
+    if (matchedSameStreet) relevanceScore += 30;
+    if (matchedSameWard) relevanceScore += 20;
+    else if (matchedSameDistrict) relevanceScore += 8;
 
     if (distanceMeters !== null) {
-      relevanceScore += Math.max(0, 50 - Math.round((distanceMeters / effectiveRadiusMeters) * 50));
+      relevanceScore += Math.max(0, 40 - Math.round((distanceMeters / effectiveRadiusMeters) * 40));
     }
 
     matched.push({
       record,
       sourceUrl: record.url.trim(),
       sourceDomain: extractDomainLabel(record.url),
+      matchedConfiguredSourceUrl,
       askingPriceVnd,
       areaSqm,
       unitPricePerSqm,
@@ -493,13 +907,27 @@ export function searchMarketSurveyListings(
       postedDate: sanitizeOptionalDate(record.postedDate),
       discoveredDate: sanitizeOptionalDate(record.createdAt),
       matchedSameStreet,
+      matchedSameSegment,
       matchedSameArea,
+      matchTier,
+      matchTierLabel: getMatchTierLabel(matchTier),
       relevanceScore,
     });
   }
 
-  // Sắp xếp ưu tiên cùng đường -> khoảng cách gần nhất -> điểm liên quan -> đơn giá gần nhất
+  const tierRank: Record<MarketMatchTier, number> = {
+    same_location_or_segment: 1,
+    same_area_or_ward: 2,
+    district_reference: 3,
+  };
+
   matched.sort((a, b) => {
+    if (tierRank[a.matchTier] !== tierRank[b.matchTier]) {
+      return tierRank[a.matchTier] - tierRank[b.matchTier];
+    }
+    if (a.matchedSameSegment !== b.matchedSameSegment) {
+      return a.matchedSameSegment ? -1 : 1;
+    }
     if (a.matchedSameStreet !== b.matchedSameStreet) {
       return a.matchedSameStreet ? -1 : 1;
     }
@@ -511,6 +939,12 @@ export function searchMarketSurveyListings(
     return b.relevanceScore - a.relevanceScore;
   });
 
+  const configuredSourceStatuses = buildConfiguredSourceStatuses(
+    normalizedConfiguredUrls,
+    listings,
+    matched
+  );
+
   if (matched.length === 0) {
     return {
       hasMatches: false,
@@ -520,24 +954,35 @@ export function searchMarketSurveyListings(
       disclaimer: MARKET_ASKING_PRICE_DISCLAIMER,
       deduplicatedCount,
       rejectedUnverifiableCount,
+      excludedByConfiguredSourcesCount,
       configuredSourceStatuses,
     };
   }
 
-  const unitPrices = matched
+  // Khi có kết quả khớp trực tiếp vị trí/đoạn đường hoặc cùng khu vực, chỉ tính thống kê đơn giá trên nhóm đó
+  // để tin "Tham khảo rộng trong khu vực" (chỉ cùng huyện) không làm sai lệch đơn giá vị trí đất.
+  const localMatches = matched.filter(
+    (m) => m.matchTier === 'same_location_or_segment' || m.matchTier === 'same_area_or_ward'
+  );
+  const statsPool = localMatches.length > 0 ? localMatches : matched;
+
+  const unitPrices = statsPool
     .map((m) => m.unitPricePerSqm)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
-  const askingPrices = matched
+  const askingPrices = statsPool
     .map((m) => m.askingPriceVnd)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
 
   const scopeParts: string[] = [];
+  if (localMatches.length === 0) {
+    scopeParts.push('Tham khảo rộng trong khu vực');
+  }
   if (query.streetName?.trim()) scopeParts.push(`tuyến ${query.streetName.trim()}`);
   if (query.currentUnitName?.trim()) scopeParts.push(query.currentUnitName.trim());
   else if (query.legacyWard?.trim()) scopeParts.push(query.legacyWard.trim());
   else if (query.legacyDistrict?.trim()) scopeParts.push(query.legacyDistrict.trim());
 
-  const distances = matched
+  const distances = statsPool
     .map((m) => m.distanceMeters)
     .filter((d): d is number => d !== null);
   if (distances.length > 0) {
@@ -569,6 +1014,7 @@ export function searchMarketSurveyListings(
     disclaimer: MARKET_ASKING_PRICE_DISCLAIMER,
     deduplicatedCount,
     rejectedUnverifiableCount,
+    excludedByConfiguredSourcesCount,
     configuredSourceStatuses,
   };
 }

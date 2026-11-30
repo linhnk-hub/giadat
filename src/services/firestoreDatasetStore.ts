@@ -1594,6 +1594,8 @@ async function readMarketSurveyCategoryDoc() {
   }
 }
 
+export const MARKET_SOURCES_UPDATED_EVENT = 'giadat:market-sources-updated';
+
 /**
  * Public read-only fetch of all Admin-configured Market Survey source website URLs
  * stored in the existing `/dataset_categories/market_survey` document (no schema/rules change).
@@ -1666,6 +1668,11 @@ export async function saveMarketSurveySourceUrls(rawUrls: string[]): Promise<str
         description: nextDescription,
         updatedAt: serverTimestamp(),
       });
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent<string[]>(MARKET_SOURCES_UPDATED_EVENT, { detail: normalizedUrls })
+      );
     }
     return normalizedUrls;
   } catch (error) {

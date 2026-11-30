@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   type User,
@@ -34,7 +33,6 @@ interface AdminAuthContextValue {
   errorMessage: string | null;
   isBusy: boolean;
   signInWithGoogle: () => Promise<void>;
-  signInWithEmail: (email: string, password: string) => Promise<void>;
   signOutAdmin: () => Promise<void>;
   reverifySession: (forceRefreshToken?: boolean) => Promise<boolean>;
   getAdminAuthHeaders: (forceRefreshToken?: boolean) => Promise<Record<string, string>>;
@@ -57,28 +55,22 @@ function mapFirebaseAuthError(error: unknown): string {
       : '';
 
   switch (code) {
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Email hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại thông tin tài khoản quản trị.';
-    case 'auth/invalid-email':
-      return 'Địa chỉ email không đúng định dạng.';
     case 'auth/user-disabled':
       return 'Tài khoản này đã bị vô hiệu hóa trên hệ thống xác thực.';
     case 'auth/too-many-requests':
-      return 'Tài khoản tạm thời bị giới hạn do đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ít phút.';
+      return 'Tài khoản tạm thời bị giới hạn do yêu cầu quá nhiều lần. Vui lòng thử lại sau ít phút.';
     case 'auth/popup-closed-by-user':
       return 'Cửa sổ đăng nhập Google đã được đóng trước khi hoàn tất.';
     case 'auth/popup-blocked':
       return 'Trình duyệt đã chặn cửa sổ đăng nhập Google. Vui lòng cho phép popup cho trang này và thử lại.';
     case 'auth/operation-not-allowed':
-      return 'Phương thức đăng nhập Email/Mật khẩu chưa được bật trên Firebase Console. Vui lòng dùng Đăng nhập bằng Google.';
+      return 'Phương thức Đăng nhập bằng Google chưa được bật trên Firebase Authentication.';
     case 'auth/unauthorized-domain':
       return 'Tên miền hiện tại chưa được thêm vào Authorized Domains trên Firebase Authentication.';
     case 'auth/network-request-failed':
       return 'Không thể kết nối tới dịch vụ xác thực Firebase. Vui lòng kiểm tra kết nối mạng.';
     default:
-      return 'Đăng nhập không thành công. Vui lòng kiểm tra lại tài khoản hoặc thử lại sau.';
+      return 'Đăng nhập bằng tài khoản Google không thành công. Vui lòng kiểm tra lại tài khoản hoặc thử lại sau.';
   }
 }
 
@@ -239,34 +231,6 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [verifyWithFirebaseAndRules]);
 
-  const signInWithEmail = useCallback(
-    async (email: string, password: string) => {
-      const trimmedEmail = email.trim();
-      if (!trimmedEmail || !password) {
-        setErrorMessage('Vui lòng nhập đầy đủ email và mật khẩu quản trị.');
-        return;
-      }
-
-      setIsBusy(true);
-      setErrorMessage(null);
-      interactiveSignInRef.current = true;
-      try {
-        const credential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
-        setFirebaseUser(credential.user);
-        await verifyWithFirebaseAndRules(credential.user, true);
-      } catch (error) {
-        setErrorMessage(mapFirebaseAuthError(error));
-        if (!auth.currentUser) {
-          setStatus('unauthenticated');
-        }
-      } finally {
-        interactiveSignInRef.current = false;
-        setIsBusy(false);
-      }
-    },
-    [verifyWithFirebaseAndRules]
-  );
-
   const signOutAdmin = useCallback(async () => {
     setIsBusy(true);
     setErrorMessage(null);
@@ -323,7 +287,6 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         errorMessage,
         isBusy,
         signInWithGoogle,
-        signInWithEmail,
         signOutAdmin,
         reverifySession,
         getAdminAuthHeaders,

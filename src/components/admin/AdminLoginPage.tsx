@@ -1,18 +1,10 @@
-import React, { useState } from 'react';
-import { AlertCircle, ArrowLeft, Loader2, Lock, Mail, ShieldCheck } from 'lucide-react';
+import React from 'react';
+import { AlertCircle, ArrowLeft, Loader2, ShieldCheck } from 'lucide-react';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { navigateToPath } from '../../utils/navigation';
 
 export const AdminLoginPage: React.FC = () => {
-  const { signInWithGoogle, signInWithEmail, errorMessage, isBusy, clearError } = useAdminAuth();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-
-  const handleEmailSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await signInWithEmail(email, password);
-    setPassword('');
-  };
+  const { signInWithGoogle, errorMessage, isBusy } = useAdminAuth();
 
   return (
     <div className="min-h-screen bg-[#F6F7F8] flex flex-col">
@@ -54,7 +46,7 @@ export const AdminLoginPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Primary Google Sign-In & Email/Password Sign-In */}
+              {/* Google Sign-In Only */}
               <div className="space-y-4">
                 <button
                   type="button"
@@ -74,65 +66,6 @@ export const AdminLoginPage: React.FC = () => {
                   )}
                   <span>{isBusy ? 'Đang xác thực...' : 'Đăng nhập bằng tài khoản Google'}</span>
                 </button>
-
-                <div className="border-t border-[#E2E5E9]" aria-hidden="true" />
-
-                <form onSubmit={handleEmailSubmit} className="space-y-4" autoComplete="off">
-                  <div>
-                    <label htmlFor="admin-email" className="banking-label">
-                      Email quản trị viên
-                    </label>
-                    <div className="relative">
-                      <Mail className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#6B7280]" />
-                      <input
-                        id="admin-email"
-                        type="email"
-                        required
-                        disabled={isBusy}
-                        value={email}
-                        onChange={(e) => {
-                          clearError();
-                          setEmail(e.target.value);
-                        }}
-                        placeholder="admin@donvi.vn"
-                        autoComplete="username"
-                        className="banking-input pl-9"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="admin-password" className="banking-label">
-                      Mật khẩu
-                    </label>
-                    <div className="relative">
-                      <Lock className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#6B7280]" />
-                      <input
-                        id="admin-password"
-                        type="password"
-                        required
-                        disabled={isBusy}
-                        value={password}
-                        onChange={(e) => {
-                          clearError();
-                          setPassword(e.target.value);
-                        }}
-                        placeholder="Nhập mật khẩu Firebase Auth"
-                        autoComplete="current-password"
-                        className="banking-input pl-9"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isBusy}
-                    className="banking-btn-secondary w-full"
-                  >
-                    {isBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                    <span>Đăng nhập bằng Email</span>
-                  </button>
-                </form>
               </div>
             </div>
           </div>
