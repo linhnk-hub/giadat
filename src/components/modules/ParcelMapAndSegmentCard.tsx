@@ -546,7 +546,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               </div>
 
               <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                <div className="text-[11px] text-[#6B7280]">Tên đường theo hình học OSM</div>
+                <div className="text-[11px] text-[#6B7280]">Tên đường</div>
                 <div className="mt-0.5 font-semibold text-[#1F2429]">
                   {loadingOsm ? (
                     <span className="inline-flex items-center gap-1 text-[#4B5563] font-normal">
@@ -563,7 +563,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   nearestRoad?.roadName &&
                   ocrStreetName.trim().toLowerCase() !== nearestRoad.roadName.trim().toLowerCase() && (
                     <div className="mt-0.5 text-[10px] text-[#B45309]">
-                      OCR đọc: "{ocrStreetName}" (khác tên đường OSM gần nhất)
+                      OCR đọc: "{ocrStreetName}" (khác tên đường gần nhất)
                     </div>
                   )}
               </div>

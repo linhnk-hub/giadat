@@ -1436,7 +1436,7 @@ export const QuickLookupModule: React.FC = () => {
                                   {ocrResult.coordinateConsensus === 'conflicting_passes'
                                     ? 'Các lượt quét OCR đọc ra tọa độ xung đột nhau — hệ thống không tự động áp dụng.'
                                     : ocrResult.coordinateConsensus === 'single_pass_only'
-                                    ? 'Tọa độ OCR chỉ mới khớp trên 1 lượt quét (chưa có đồng thuận nhiều pass) — cần kiểm tra và xác nhận thủ công.'
+                                    ? 'Tọa độ OCR chỉ mới khớp trên 1 lượt quét — cần kiểm tra và xác nhận thủ công.'
                                     : 'Tọa độ OCR có dấu hiệu cần kiểm tra lại — vui lòng đối chiếu với ảnh trước khi xác nhận.'}
                                 </div>
                                 {ocrResult.coordinateReviewReasons &&
