@@ -47,6 +47,9 @@ import {
   resolveLegacyAutoFillFromCurrentUnit,
 } from '../src/constants/khanhHoaAdminUnitsCurrent';
 import {
+  buildGoogleMapsLocationCheckUrl,
+} from '../src/utils/formatters';
+import {
   EMPTY_MARKET_REFERENCE_TEXT,
   filterRecordsByLandPosition,
   LAND_POSITION_EXPLANATION,
@@ -114,7 +117,9 @@ import {
 import {
   detectExifOcrConflict,
   runUnifiedLandPriceLookup,
+  validateCoordinateForKhanhHoa,
 } from '../src/utils/geoLookup';
+
 import {
   removeVerifiedSegmentAnchor,
   resolveSegmentAnchorsWithCache,
@@ -3878,6 +3883,7 @@ async function runGate22Verification(): Promise<void> {
   );
 
   const geocodeQueriesBuilt = buildManualAddressGeocodeQueries({
+    currentAdminUnit: 'Xã Khánh Sơn',
     streetName: 'Lê Duẩn',
     wardCommune: 'Thị trấn Tô Hạp',
     districtCity: 'Huyện Khánh Sơn',
@@ -3914,8 +3920,8 @@ async function runGate22Verification(): Promise<void> {
     '2.2.8-2 Nhập địa chỉ thủ công -> Geocoding & Bản đồ: trả về tọa độ hợp lệ (Anchor / Dataset / OSM Nominatim), không tự tạo tọa độ giả khi không tìm thấy, và hủy request cũ bằng AbortController khi nhập liên tiếp'
   );
 
-  // 2.2.8-T3: Auto-fill Legacy Address from Current Administrative Unit (Grounded & Non-Overwriting)
-  // 3A. Choosing "Xã Khánh Sơn" with street "Lê Duẩn" uniquely disambiguates legacy ward "Thị trấn Tô Hạp"
+
+  // 2.2.8-T3 (Updated by Gate 2.2.9 — Task 2): Legacy Address Auto-Fill Strictly Disabled
   const autoFillKhanhSonWithStreet = resolveLegacyAutoFillFromCurrentUnit({
     currentAdminUnit: 'Xã Khánh Sơn',
     existingLegacyDistrict: '',
@@ -3932,16 +3938,6 @@ async function runGate22Verification(): Promise<void> {
     ],
   });
 
-  // 3B. Choosing "Phường Nha Trang" without street or hint fills district "Thành phố Nha Trang" but does NOT guess among 5 merged wards
-  const autoFillNhaTrangAmbiguousWard = resolveLegacyAutoFillFromCurrentUnit({
-    currentAdminUnit: 'Phường Nha Trang',
-    existingLegacyDistrict: '',
-    existingLegacyWard: '',
-    userConfirmedLegacyDistrict: false,
-    userConfirmedLegacyWard: false,
-  });
-
-  // 3C. Choosing "Phường Nha Trang" with reverseGeo/OCR hint "Phường Lộc Thọ" fills both district and grounded ward
   const autoFillNhaTrangWithHint = resolveLegacyAutoFillFromCurrentUnit({
     currentAdminUnit: 'Phường Nha Trang',
     existingLegacyDistrict: '',
@@ -3951,7 +3947,6 @@ async function runGate22Verification(): Promise<void> {
     hintLegacyWard: 'Phường Lộc Thọ',
   });
 
-  // 3D. Never overwrite user-confirmed legacy district or legacy ward
   const autoFillRespectsUserConfirmed = resolveLegacyAutoFillFromCurrentUnit({
     currentAdminUnit: 'Xã Khánh Sơn',
     existingLegacyDistrict: 'Thành phố Cam Ranh',
@@ -3961,33 +3956,20 @@ async function runGate22Verification(): Promise<void> {
     hintLegacyWard: 'Thị trấn Tô Hạp',
   });
 
-  // 3E. Ninh Thuận (cũ) unit has no Khánh Hòa legacy mapping -> keeps empty without guessing
-  const autoFillNinhThuanNoGuess = resolveLegacyAutoFillFromCurrentUnit({
-    currentAdminUnit: 'Phường Phan Rang',
-    existingLegacyDistrict: '',
-    existingLegacyWard: '',
-    userConfirmedLegacyDistrict: false,
-    userConfirmedLegacyWard: false,
-  });
-
   assert(
-    autoFillKhanhSonWithStreet.nextDistrictCity === 'Huyện Khánh Sơn' &&
-      autoFillKhanhSonWithStreet.nextWardCommune === 'Thị trấn Tô Hạp' &&
-      autoFillKhanhSonWithStreet.autoFilledWard &&
-      autoFillNhaTrangAmbiguousWard.nextDistrictCity === 'Thành phố Nha Trang' &&
-      autoFillNhaTrangAmbiguousWard.nextWardCommune === '' &&
-      !autoFillNhaTrangAmbiguousWard.autoFilledWard &&
-      autoFillNhaTrangWithHint.nextDistrictCity === 'Thành phố Nha Trang' &&
-      autoFillNhaTrangWithHint.nextWardCommune === 'Phường Lộc Thọ' &&
+    autoFillKhanhSonWithStreet.nextDistrictCity === '' &&
+      autoFillKhanhSonWithStreet.nextWardCommune === '' &&
+      !autoFillKhanhSonWithStreet.autoFilledDistrict &&
+      !autoFillKhanhSonWithStreet.autoFilledWard &&
+      autoFillNhaTrangWithHint.nextDistrictCity === '' &&
+      autoFillNhaTrangWithHint.nextWardCommune === '' &&
+      !autoFillNhaTrangWithHint.autoFilledDistrict &&
+      !autoFillNhaTrangWithHint.autoFilledWard &&
       autoFillRespectsUserConfirmed.nextDistrictCity === 'Thành phố Cam Ranh' &&
       autoFillRespectsUserConfirmed.nextWardCommune === 'Phường Cam Nghĩa' &&
       !autoFillRespectsUserConfirmed.autoFilledDistrict &&
-      !autoFillRespectsUserConfirmed.autoFilledWard &&
-      autoFillRespectsUserConfirmed.preservedUserDistrict &&
-      autoFillRespectsUserConfirmed.preservedUserWard &&
-      autoFillNinhThuanNoGuess.nextDistrictCity === '' &&
-      autoFillNinhThuanNoGuess.nextWardCommune === '',
-    '2.2.8-3 Tự động điền địa chỉ cũ từ địa chỉ hiện hành: tự điền khi có căn cứ xác thực, không suy đoán khi 1 xã/phường mới gộp nhiều xã/phường cũ hoặc thuộc Ninh Thuận cũ, và không ghi đè dữ liệu người dùng đã xác nhận'
+      !autoFillRespectsUserConfirmed.autoFilledWard,
+    '2.2.9-T2 Không tự động điền địa chỉ cũ từ địa chỉ hiện hành, tên đường, OCR hoặc reverse geocoding; giữ nguyên giá trị nếu người dùng tự nhập'
   );
 
   // 2.2.8-T5, T6, T7: Admin UI Simplification, Version Scroll Container, & Short Locality Names
@@ -4054,6 +4036,415 @@ async function runGate22Verification(): Promise<void> {
     '2.2.8-7 Rút gọn tên địa danh hiển thị trong "Phiên bản" và "Nhật ký cập nhật" (bỏ tiền tố Xã/Huyện/Thành phố/Thị xã trên UI mà không sửa dữ liệu gốc Firestore hay khóa ActiveMap)'
   );
 
+  // ===========================================================================
+  // 22. GATE 2.2.9 — CURRENT ADDRESS PRIORITY, REMOVE LEGACY AUTO-FILL & GOOGLE MAPS REFERENCE LINK
+  // ===========================================================================
+  console.log(
+    '\n22. Gate 2.2.9 — Current Address Priority, Remove Legacy Auto-Fill & Google Maps Reference Link (Tests 1–11):'
+  );
+
+  const quickLookupSrc229 = fs.readFileSync(
+    new URL('../src/components/modules/QuickLookupModule.tsx', import.meta.url),
+    'utf8'
+  );
+  const parcelCardSrc229 = fs.readFileSync(
+    new URL('../src/components/modules/ParcelMapAndSegmentCard.tsx', import.meta.url),
+    'utf8'
+  );
+  const osmMapSrc229 = fs.readFileSync(
+    new URL('../src/components/ui/OsmInteractiveMap.tsx', import.meta.url),
+    'utf8'
+  );
+
+  // TEST 1: Current Address Only (Post-01/07/2025 unit + street name, legacy fields left empty)
+  const test1Queries = buildManualAddressGeocodeQueries({
+    currentAdminUnit: 'Phường Nha Trang',
+    streetName: 'Trần Phú',
+    districtCity: '',
+    wardCommune: '',
+  });
+  const test1Geocode = await geocodeManualAddressInKhanhHoa(
+    {
+      currentAdminUnit: 'Phường Nha Trang',
+      streetName: 'Trần Phú',
+      districtCity: '',
+      wardCommune: '',
+    },
+    {
+      verifiedAnchors: [],
+      datasetRecords: [],
+      nominatimSearchFn: async (q) => ({
+        ok: true,
+        errorMessage: null,
+        fromCache: false,
+        candidates: [
+          {
+            id: 'nom_test1',
+            lat: 12.2388,
+            lng: 109.1967,
+            label: q,
+            detail: 'Phường Nha Trang, Tỉnh Khánh Hòa',
+            source: 'nominatim_poi',
+            confidence: 'high',
+          },
+        ],
+      }),
+    }
+  );
+  const test1Lookup = runUnifiedLandPriceLookup({
+    query: {
+      latitude: test1Geocode.latitude,
+      longitude: test1Geocode.longitude,
+      currentAdminUnit: 'Phường Nha Trang',
+      districtCity: '',
+      wardCommune: '',
+      streetName: 'Trần Phú',
+      radiusMeters: 1000,
+    },
+    stateRecords: [
+      {
+        id: 'st-nt-tp-1',
+        recordCode: 'ST-NT-TP-1',
+        legalDocumentName: 'NQ 15/2025/NQ-HĐND',
+        districtCity: 'Thành phố Nha Trang',
+        wardCommune: 'Phường Lộc Thọ',
+        streetName: 'Trần Phú',
+        roadSegment: 'Từ Cầu Trần Phú đến Hoàng Diệu',
+        startPoint: 'Cầu Trần Phú',
+        endPoint: 'Hoàng Diệu',
+        landType: 'Đất ở tại đô thị (ODT)',
+        position: 'Vị trí 1',
+        unitPrice: 75_600_000,
+        unit: 'đ/m²',
+        sourcePageOrAppendix: 'Phụ lục',
+        effectiveDate: '2025-01-01',
+        importedAt: '2025-01-01',
+        versionId: 'v1',
+      },
+    ],
+    ecovisRecords: [],
+    marketListings: [],
+  });
+  assert(
+    test1Queries[0] === 'Trần Phú, Phường Nha Trang, Tỉnh Khánh Hòa' &&
+      !test1Queries.some((q) => q.includes('Thành phố Nha Trang') || q.includes('Phường Lộc Thọ')) &&
+      test1Geocode.status === 'resolved' &&
+      test1Geocode.latitude === 12.2388 &&
+      test1Lookup.statePrice.exactMatches.length === 1 &&
+      test1Lookup.statePrice.exactMatches[0].record.id === 'st-nt-tp-1',
+    '2.2.9-Test 1 Current Address Only: geocodes directly by current unit + street without converting to legacy district/ward, updates OSM coordinates, and looks up matching price records while legacy fields remain empty'
+  );
+
+  // TEST 2: Clear Legacy Address (User clears legacy fields -> stay empty, never auto-restore)
+  const handleDistrictBlock =
+    quickLookupSrc229.split('const handleDistrictChange')[1]?.split('const handleWardChange')[0] || '';
+  const handleWardBlock =
+    quickLookupSrc229.split('const handleWardChange')[1]?.split('const handleStreetChange')[0] || '';
+  const handleCurrentBlock =
+    quickLookupSrc229.split('const handleCurrentUnitChange')[1]?.split('const handleDistrictChange')[0] || '';
+  const handleStreetBlock =
+    quickLookupSrc229.split('const handleStreetChange')[1]?.split('const parsedLat')[0] || '';
+  const applyReconciledBlock =
+    quickLookupSrc229.split('const applyReconciledLocationToForm')[1]?.split('const runReverseGeocode')[0] || '';
+  const handleSelectSegBlock =
+    quickLookupSrc229.split('const handleSelectRoadSegment')[1]?.split('const lookupResult')[0] || '';
+
+  assert(
+    !handleCurrentBlock.includes('setDistrictCity') &&
+      !handleCurrentBlock.includes('setWardCommune') &&
+      !handleStreetBlock.includes('setDistrictCity') &&
+      !handleStreetBlock.includes('setWardCommune') &&
+      !handleWardBlock.includes('setDistrictCity') &&
+      !applyReconciledBlock.includes('setDistrictCity') &&
+      !applyReconciledBlock.includes('setWardCommune') &&
+      !handleSelectSegBlock.includes('setDistrictCity') &&
+      !handleSelectSegBlock.includes('setWardCommune') &&
+      handleDistrictBlock.includes('setDistrictCity(nextDistrict)'),
+    '2.2.9-Test 2 Clear Legacy Address: clearing legacy address fields keeps them empty and no handler (currentUnit, street, OCR, reverseGeocode, segment selection) ever auto-restores legacy fields'
+  );
+
+  // TEST 3: Change Current Address Repeatedly (Address A -> Address B -> legacy fields remain empty, marker updates to B)
+  const geocodeAddrA = await geocodeManualAddressInKhanhHoa(
+    {
+      currentAdminUnit: 'Xã Khánh Sơn',
+      streetName: 'Lê Duẩn',
+      districtCity: '',
+      wardCommune: '',
+    },
+    {
+      verifiedAnchors: sampleGeocoderAnchors,
+      datasetRecords: [],
+    }
+  );
+  const geocodeAddrB = await geocodeManualAddressInKhanhHoa(
+    {
+      currentAdminUnit: 'Phường Nha Trang',
+      streetName: 'Trần Phú',
+      districtCity: '',
+      wardCommune: '',
+    },
+    {
+      verifiedAnchors: sampleGeocoderAnchors,
+      datasetRecords: sampleGeocoderDatasetRecords,
+    }
+  );
+  const keyA = buildManualAddressKey({
+    currentAdminUnit: 'Xã Khánh Sơn',
+    streetName: 'Lê Duẩn',
+  });
+  const keyB = buildManualAddressKey({
+    currentAdminUnit: 'Phường Nha Trang',
+    streetName: 'Trần Phú',
+  });
+  assert(
+    keyA !== keyB &&
+      geocodeAddrA.status === 'resolved' &&
+      geocodeAddrB.status === 'resolved' &&
+      geocodeAddrA.latitude !== geocodeAddrB.latitude &&
+      geocodeAddrB.latitude === 12.2388 &&
+      geocodeAddrB.longitude === 109.1967,
+    '2.2.9-Test 3 Change Current Address Repeatedly: changing from Current Address A to Current Address B invalidates Address A key and updates coordinates to Address B with zero legacy field auto-fill'
+  );
+
+  // TEST 4: Street Name Exists in Multiple Areas (Must NOT match wrong locality or auto-fill legacy locality)
+  const multiAreaStateRecords: StateLandPriceRecord[] = [
+    {
+      id: 'st-ks-ld',
+      recordCode: 'ST-KS-LD',
+      legalDocumentName: 'NQ 15/2025/NQ-HĐND',
+      districtCity: 'Huyện Khánh Sơn',
+      wardCommune: 'Thị trấn Tô Hạp',
+      streetName: 'Lê Duẩn',
+      roadSegment: 'Từ Cầu Tô Hạp đến Ngô Quyền',
+      startPoint: 'Cầu Tô Hạp',
+      endPoint: 'Ngô Quyền',
+      landType: 'Đất ở tại đô thị (ODT)',
+      position: 'Vị trí 1',
+      unitPrice: 7_200_000,
+      unit: 'đ/m²',
+      sourcePageOrAppendix: 'PL',
+      effectiveDate: '2025-01-01',
+      importedAt: '2025-01-01',
+      versionId: 'v1',
+    },
+    {
+      id: 'st-cr-ld',
+      recordCode: 'ST-CR-LD',
+      legalDocumentName: 'NQ 15/2025/NQ-HĐND',
+      districtCity: 'Thành phố Cam Ranh',
+      wardCommune: 'Phường Cam Phú',
+      streetName: 'Lê Duẩn',
+      roadSegment: 'Đoạn qua Phường Cam Phú',
+      startPoint: 'Đầu tuyến',
+      endPoint: 'Cuối tuyến',
+      landType: 'Đất ở tại đô thị (ODT)',
+      position: 'Vị trí 1',
+      unitPrice: 16_500_000,
+      unit: 'đ/m²',
+      sourcePageOrAppendix: 'PL',
+      effectiveDate: '2025-01-01',
+      importedAt: '2025-01-01',
+      versionId: 'v1',
+    },
+  ];
+
+  const lookupCamRanhLeDuan = runUnifiedLandPriceLookup({
+    query: {
+      latitude: null,
+      longitude: null,
+      currentAdminUnit: 'Phường Cam Ranh',
+      districtCity: '',
+      wardCommune: '',
+      streetName: 'Lê Duẩn',
+      radiusMeters: 1000,
+    },
+    stateRecords: multiAreaStateRecords,
+    ecovisRecords: [],
+    marketListings: [],
+  });
+  const geocodeCamRanhDoesNotPickKhanhSonAnchor = await geocodeManualAddressInKhanhHoa(
+    {
+      currentAdminUnit: 'Phường Cam Ranh',
+      streetName: 'Lê Duẩn',
+      districtCity: '',
+      wardCommune: '',
+    },
+    {
+      verifiedAnchors: sampleGeocoderAnchors, // Anchor belongs to Khánh Sơn!
+      datasetRecords: [],
+      nominatimSearchFn: async () => ({
+        ok: true,
+        errorMessage: null,
+        fromCache: false,
+        candidates: [
+          {
+            id: 'nom_cr_ld',
+            lat: 11.9214,
+            lng: 109.1592,
+            label: 'Đường Lê Duẩn, Phường Cam Ranh, Tỉnh Khánh Hòa',
+            detail: 'Phường Cam Ranh, Tỉnh Khánh Hòa',
+            source: 'nominatim_poi',
+            confidence: 'high',
+          },
+        ],
+      }),
+    }
+  );
+  assert(
+    lookupCamRanhLeDuan.statePrice.exactMatches.length === 1 &&
+      lookupCamRanhLeDuan.statePrice.exactMatches[0].record.id === 'st-cr-ld' &&
+      geocodeCamRanhDoesNotPickKhanhSonAnchor.provider === 'nominatim_osm' &&
+      geocodeCamRanhDoesNotPickKhanhSonAnchor.latitude === 11.9214,
+    '2.2.9-Test 4 Street Name Exists in Multiple Areas: selecting Phường Cam Ranh + Lê Duẩn strictly rejects Khánh Sơn anchor/records and only matches Phường Cam Ranh'
+  );
+
+  // TEST 5: Current Address Not Found in OSM (No fake marker, no Google Maps link, no legacy fallback)
+  const test5NotFound = await geocodeManualAddressInKhanhHoa(
+    {
+      currentAdminUnit: 'Xã Cam Lâm',
+      streetName: 'Đường Chưa Có Trên Bản Đồ 2026',
+      districtCity: '',
+      wardCommune: '',
+    },
+    {
+      verifiedAnchors: sampleGeocoderAnchors,
+      datasetRecords: sampleGeocoderDatasetRecords,
+      nominatimSearchFn: async () => ({
+        ok: true,
+        errorMessage: null,
+        fromCache: false,
+        candidates: [],
+      }),
+    }
+  );
+  const test5GoogleMapsUrl = buildGoogleMapsLocationCheckUrl(
+    test5NotFound.latitude,
+    test5NotFound.longitude
+  );
+  assert(
+    test5NotFound.status === 'not_found' &&
+      test5NotFound.latitude === null &&
+      test5NotFound.longitude === null &&
+      test5GoogleMapsUrl === null,
+    '2.2.9-Test 5 Current Address Not Found in OSM: returns null coordinates, hides Google Maps link, and never falls back to legacy address'
+  );
+
+  // TEST 6: Current Address Not Matched to Price Dataset (No wrong-area price returned)
+  const lookupUnmatchedCurrentArea = runUnifiedLandPriceLookup({
+    query: {
+      latitude: null,
+      longitude: null,
+      currentAdminUnit: 'Phường Phan Rang',
+      districtCity: '',
+      wardCommune: '',
+      streetName: 'Lê Duẩn',
+      radiusMeters: 1000,
+    },
+    stateRecords: multiAreaStateRecords,
+    ecovisRecords: [],
+    marketListings: [],
+  });
+  const lookupBareStreetWithoutScope = runUnifiedLandPriceLookup({
+    query: {
+      latitude: null,
+      longitude: null,
+      currentAdminUnit: '',
+      districtCity: '',
+      wardCommune: '',
+      streetName: 'Lê Duẩn',
+      radiusMeters: 1000,
+    },
+    stateRecords: multiAreaStateRecords,
+    ecovisRecords: [],
+    marketListings: [],
+  });
+  assert(
+    lookupUnmatchedCurrentArea.statePrice.exactMatches.length === 0 &&
+      lookupUnmatchedCurrentArea.statePrice.nearbyMatches.length === 0 &&
+      lookupBareStreetWithoutScope.statePrice.exactMatches.length === 0,
+    '2.2.9-Test 6 Current Address Not Matched to Price Dataset: returns 0 matches and never pulls prices from another locality with the same street name'
+  );
+
+  // TEST 7: Google Maps Check Link with Valid Coordinates
+  const test7Url = buildGoogleMapsLocationCheckUrl(12.2388, 109.1967);
+  assert(
+    test7Url === 'https://www.google.com/maps/search/?api=1&query=12.2388,109.1967' &&
+      parcelCardSrc229.includes('Kiểm tra vị trí trên Google Maps') &&
+      parcelCardSrc229.includes('target="_blank"') &&
+      parcelCardSrc229.includes('rel="noopener noreferrer"') &&
+      osmMapSrc229.includes('buildGoogleMapsLocationCheckUrl'),
+    '2.2.9-Test 7 Google Maps Check Link with Valid Coordinates: renders external link https://www.google.com/maps/search/?api=1&query={lat},{lng} with target="_blank" rel="noopener noreferrer"'
+  );
+
+  // TEST 8: Google Maps Check Link Without Coordinates
+  assert(
+    buildGoogleMapsLocationCheckUrl(null, null) === null &&
+      buildGoogleMapsLocationCheckUrl(undefined, undefined) === null &&
+      buildGoogleMapsLocationCheckUrl(0, 0) === null &&
+      buildGoogleMapsLocationCheckUrl(Number.NaN, 109.19) === null &&
+      buildGoogleMapsLocationCheckUrl(95, 109.19) === null,
+    '2.2.9-Test 8 Google Maps Check Link Without Coordinates: returns null so link is not rendered when coordinates are missing or invalid'
+  );
+
+  // TEST 9: Photo EXIF / OCR Regression (Photo upload & OCR never auto-fill legacy address fields)
+  assert(
+    !applyReconciledBlock.includes('setDistrictCity') &&
+      !applyReconciledBlock.includes('setWardCommune') &&
+      applyReconciledBlock.includes('setCurrentAdminUnit') &&
+      quickLookupSrc229.includes('extractValidatedExifGps'),
+    '2.2.9-Test 9 Photo EXIF / OCR Regression: photo EXIF GPS and OCR populate coordinates / current unit / street without auto-filling legacy address fields'
+  );
+
+  // TEST 10: Manual Coordinates Regression (Manual lat/lng works with OSM map and Google Maps check link without auto-filling legacy address)
+  const handleManualCoordBlock =
+    quickLookupSrc229.split('const handleManualCoordEdit')[1]?.split('const handleSelectRoadSegment')[0] || '';
+  const manualCoordCheck = validateCoordinateForKhanhHoa(11.56789, 108.98765);
+  const manualCoordGmapsUrl = buildGoogleMapsLocationCheckUrl(11.56789, 108.98765);
+  assert(
+    !handleManualCoordBlock.includes('setDistrictCity') &&
+      !handleManualCoordBlock.includes('setWardCommune') &&
+      manualCoordCheck.inKhanhHoa === true &&
+      manualCoordGmapsUrl === 'https://www.google.com/maps/search/?api=1&query=11.56789,108.98765',
+    '2.2.9-Test 10 Manual Coordinates Regression: manual LAT/LON updates OSM map and Google Maps check link across full current Khánh Hòa bounds without auto-filling legacy address fields'
+  );
+
+  // TEST 11: Rapid Input / Stale Request Protection
+  const abortCtrl11 = new AbortController();
+  const stalePromise = geocodeManualAddressInKhanhHoa(
+    {
+      currentAdminUnit: 'Xã Khánh Sơn',
+      streetName: 'Lê Duẩn',
+    },
+    {
+      signal: abortCtrl11.signal,
+      nominatimSearchFn: async (_q, opts) =>
+        new Promise((resolve) => {
+          opts?.signal?.addEventListener('abort', () => {
+            resolve({
+              ok: false,
+              errorType: 'timeout',
+              errorMessage: 'Yêu cầu đã bị hủy.',
+              fromCache: false,
+              candidates: [],
+            });
+          });
+
+        }),
+    }
+  );
+  abortCtrl11.abort();
+  const staleResult = await stalePromise;
+
+  assert(
+    staleResult.status === 'error' &&
+      staleResult.latitude === null &&
+      staleResult.longitude === null &&
+      quickLookupSrc229.includes('manualGeocodeAbortRef.current?.abort()') &&
+      quickLookupSrc229.includes('manualGeocodeReqIdRef.current') &&
+      quickLookupSrc229.includes('manualGeocodeState.addressKey === currentManualAddressKey'),
+    '2.2.9-Test 11 Rapid Input / Stale Request Protection: aborts in-flight geocode request on input change and guards state against stale addressKey'
+  );
+
   console.log('\n==================================================================');
   console.log(`TOTAL PASSED: ${passedCount} | TOTAL FAILED: ${failedCount}`);
   console.log('==================================================================');
@@ -4064,3 +4455,4 @@ async function runGate22Verification(): Promise<void> {
 }
 
 void runGate22Verification();
+

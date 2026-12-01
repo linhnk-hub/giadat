@@ -75,8 +75,8 @@ import {
   KHANH_HOA_CURRENT_UNIT_SEARCH_KEYWORDS,
   mapLegacyKhanhHoaToCurrentUnits,
   resolveCurrentUnitToLegacyBridge,
-  resolveLegacyAutoFillFromCurrentUnit,
 } from '../../constants/khanhHoaAdminUnitsCurrent';
+
 import { buildGroupedLandTypeOptions } from '../../constants/vietnamLandTypes';
 import {
   fetchOsmRoadsAroundPoint,
@@ -690,31 +690,18 @@ export const QuickLookupModule: React.FC = () => {
 
   const handleCurrentUnitChange = (nextUnit: string) => {
     setCurrentAdminUnit(nextUnit);
+    setSelectedRoadSegment(null);
     const trimmed = nextUnit.trim();
     if (!trimmed) {
       return;
     }
 
-    const autoFill = resolveLegacyAutoFillFromCurrentUnit({
-      currentAdminUnit: trimmed,
-      existingLegacyDistrict: districtCity,
-      existingLegacyWard: wardCommune,
-      userConfirmedLegacyDistrict: userConfirmedLegacyDistrictRef.current,
-      userConfirmedLegacyWard: userConfirmedLegacyWardRef.current,
-      streetName,
-      hintLegacyWard:
-        latestReverseGeoRef.current?.wardCommune ||
-        latestOcrRef.current?.address.wardCommune ||
-        undefined,
-      datasetRecords: allLocationRecords,
-    });
-
-    setDistrictCity(autoFill.nextDistrictCity);
-    setWardCommune(autoFill.nextWardCommune);
-
+    // Gate 2.2.9 — Task 2 & Mandatory Principle 3.2:
+    // NEVER auto-fill or overwrite legacy address fields (`districtCity`, `wardCommune`)
+    // when the user selects or changes `currentAdminUnit`.
     const bridge = resolveCurrentUnitToLegacyBridge(trimmed);
     if (!bridge || !bridge.hasKhanhHoaLegacyMapping || !bridge.legacyDistrict) {
-      if (!autoFill.preservedUserDistrict && !autoFill.preservedUserWard) {
+      if (!districtCity.trim() && !wardCommune.trim()) {
         setStreetName('');
       }
       return;
@@ -736,15 +723,12 @@ export const QuickLookupModule: React.FC = () => {
     const trimmedNext = nextDistrict.trim();
     userConfirmedLegacyDistrictRef.current = Boolean(trimmedNext);
     setDistrictCity(nextDistrict);
-    if (trimmedNext && nextDistrict !== districtCity) {
+    if (!trimmedNext) {
+      return;
+    }
+    if (nextDistrict !== districtCity) {
       const canonicalDistrict = findKhanhHoaDistrictPre2025(trimmedNext);
       if (canonicalDistrict) {
-        if (currentAdminUnit.trim()) {
-          const curBridge = resolveCurrentUnitToLegacyBridge(currentAdminUnit);
-          if (curBridge && curBridge.legacyDistrict !== canonicalDistrict.name) {
-            setCurrentAdminUnit('');
-          }
-        }
         if (
           wardCommune.trim() &&
           !isWardInKhanhHoaDistrictPre2025(wardCommune, canonicalDistrict.name)
@@ -752,7 +736,7 @@ export const QuickLookupModule: React.FC = () => {
           userConfirmedLegacyWardRef.current = false;
           setWardCommune('');
           setStreetName('');
-        } else if (streetName.trim()) {
+        } else if (streetName.trim() && !currentAdminUnit.trim()) {
           const districtRecs = allLocationRecords.filter((r) =>
             doesRecordMatchKhanhHoaDistrictPre2025(r, canonicalDistrict.name)
           );
@@ -770,31 +754,13 @@ export const QuickLookupModule: React.FC = () => {
     setWardCommune(nextWard);
     if (!trimmedWard) return;
 
-    const resolved = resolveCanonicalWardPre2025(trimmedWard, districtCity);
-    let effectiveDistrict = districtCity;
-    if (resolved && !districtCity.trim()) {
-      setDistrictCity(resolved.district);
-      effectiveDistrict = resolved.district;
-    }
-
-    // Tự động đồng bộ sang đơn vị hành chính mới nếu ánh xạ 1-1 rõ ràng
-    const mappedCurrentUnits = mapLegacyKhanhHoaToCurrentUnits(
-      resolved?.district || effectiveDistrict,
-      resolved?.ward || trimmedWard
-    );
-    if (mappedCurrentUnits.length === 1) {
-      setCurrentAdminUnit(mappedCurrentUnits[0].name);
-    } else if (
-      mappedCurrentUnits.length > 1 &&
-      !mappedCurrentUnits.some((u) => u.name === currentAdminUnit)
-    ) {
-      setCurrentAdminUnit('');
-    }
-
-    if (nextWard !== wardCommune && streetName.trim()) {
-      const districtPool = effectiveDistrict.trim()
+    // Gate 2.2.9 — Task 2:
+    // Only set the selected legacy ward (`wardCommune`); do NOT auto-fill `districtCity`
+    // or overwrite `currentAdminUnit`.
+    if (nextWard !== wardCommune && streetName.trim() && !currentAdminUnit.trim()) {
+      const districtPool = districtCity.trim()
         ? allLocationRecords.filter((r) =>
-            doesRecordMatchKhanhHoaDistrictPre2025(r, effectiveDistrict)
+            doesRecordMatchKhanhHoaDistrictPre2025(r, districtCity)
           )
         : allLocationRecords;
       const scoped = districtPool.filter((r) =>
@@ -814,26 +780,8 @@ export const QuickLookupModule: React.FC = () => {
     ) {
       setSelectedRoadSegment(null);
     }
-
-    // If current admin unit is selected and legacy ward is not yet user-confirmed,
-    // check whether the chosen street uniquely disambiguates a single legacy ward.
-    if (currentAdminUnit.trim() && nextStreet.trim() && !userConfirmedLegacyWardRef.current) {
-      const autoFill = resolveLegacyAutoFillFromCurrentUnit({
-        currentAdminUnit,
-        existingLegacyDistrict: districtCity,
-        existingLegacyWard: wardCommune,
-        userConfirmedLegacyDistrict: userConfirmedLegacyDistrictRef.current,
-        userConfirmedLegacyWard: userConfirmedLegacyWardRef.current,
-        streetName: nextStreet,
-        datasetRecords: allLocationRecords,
-      });
-      if (autoFill.autoFilledDistrict && autoFill.nextDistrictCity) {
-        setDistrictCity(autoFill.nextDistrictCity);
-      }
-      if (autoFill.autoFilledWard && autoFill.nextWardCommune) {
-        setWardCommune(autoFill.nextWardCommune);
-      }
-    }
+    // Gate 2.2.9 — Task 2:
+    // NEVER auto-fill `districtCity` or `wardCommune` from street selection.
   };
 
   const parsedLat = parseNumericCoord(latInput);
@@ -860,7 +808,10 @@ export const QuickLookupModule: React.FC = () => {
         datasetRecords: allLocationRecordsRef.current,
       });
 
-      // Tự động nhận diện đơn vị hành chính mới từ địa chỉ cũ hoặc trực tiếp từ chuỗi OCR/OSM
+      // Gate 2.2.9 — Task 2 & Mandatory Principle 3.2:
+      // Determine current post-01/07/2025 administrative unit if recognizable,
+      // and NEVER auto-fill legacy address fields (`districtCity`, `wardCommune`)
+      // from OCR or reverse geocoding.
       const directCurrentUnit =
         findCurrentKhanhHoaUnit(ocrParsed?.address.wardCommune || '') ||
         findCurrentKhanhHoaUnit(geo?.wardCommune || '');
@@ -872,45 +823,14 @@ export const QuickLookupModule: React.FC = () => {
         directCurrentUnit?.name ||
         (mappedFromLegacy.length === 1 ? mappedFromLegacy[0].name : '');
 
-      // Also bridge from resolvedCurrentUnitName -> legacy district/ward when grounded
-      const bridgedFromCurrent = resolvedCurrentUnitName
-        ? resolveLegacyAutoFillFromCurrentUnit({
-            currentAdminUnit: resolvedCurrentUnitName,
-            existingLegacyDistrict: reconciled.districtCity || '',
-            existingLegacyWard: reconciled.wardCommune || '',
-            userConfirmedLegacyDistrict: false,
-            userConfirmedLegacyWard: false,
-            streetName: reconciled.streetName || '',
-            hintLegacyWard:
-              reconciled.wardCommune ||
-              geo?.wardCommune ||
-              ocrParsed?.address.wardCommune ||
-              undefined,
-            datasetRecords: allLocationRecordsRef.current,
-          })
-        : null;
-
-      const finalLegacyDistrict =
-        reconciled.districtCity || bridgedFromCurrent?.nextDistrictCity || '';
-      const finalLegacyWard =
-        reconciled.wardCommune || bridgedFromCurrent?.nextWardCommune || '';
-
       if (overwriteExisting) {
-        userConfirmedLegacyDistrictRef.current = false;
-        userConfirmedLegacyWardRef.current = false;
-        setCurrentAdminUnit(resolvedCurrentUnitName || '');
-        setDistrictCity(finalLegacyDistrict);
-        setWardCommune(finalLegacyWard);
+        if (resolvedCurrentUnitName) {
+          setCurrentAdminUnit(resolvedCurrentUnitName);
+        }
         setStreetName(reconciled.streetName || '');
       } else {
         if (resolvedCurrentUnitName) {
           setCurrentAdminUnit((prev) => prev || resolvedCurrentUnitName);
-        }
-        if (finalLegacyDistrict && !userConfirmedLegacyDistrictRef.current) {
-          setDistrictCity((prev) => prev || finalLegacyDistrict);
-        }
-        if (finalLegacyWard && !userConfirmedLegacyWardRef.current) {
-          setWardCommune((prev) => prev || finalLegacyWard);
         }
         if (reconciled.streetName) {
           // Upgrade unaccented OCR street to canonical accented dataset/OSM street when applicable
@@ -933,6 +853,7 @@ export const QuickLookupModule: React.FC = () => {
     },
     []
   );
+
 
   const runReverseGeocode = useCallback(
     async (
@@ -1484,6 +1405,7 @@ export const QuickLookupModule: React.FC = () => {
       stateRecords: effectiveStateRecords,
       ecovisRecords: effectiveEcovisRecords,
       verifiedAnchors: verifiedSegmentAnchors,
+      selectedCurrentUnit: currentAdminUnit,
       selectedDistrict: districtCity,
       selectedWard: wardCommune,
       selectedLegacyWardCandidates: effectiveLegacyWardCandidates,
@@ -1497,6 +1419,7 @@ export const QuickLookupModule: React.FC = () => {
     effectiveStateRecords,
     effectiveEcovisRecords,
     verifiedSegmentAnchors,
+    currentAdminUnit,
     districtCity,
     wardCommune,
     effectiveLegacyWardCandidates,
@@ -1548,14 +1471,10 @@ export const QuickLookupModule: React.FC = () => {
       if (segment.streetName && segment.streetName !== '-') {
         setStreetName(segment.streetName);
       }
-      if (!districtCity.trim() && (segment.canonicalDistrict || segment.districtCity)) {
-        setDistrictCity(segment.canonicalDistrict || segment.districtCity);
-      }
-      if (!wardCommune.trim() && (segment.canonicalWard || segment.wardCommune)) {
-        setWardCommune(segment.canonicalWard || segment.wardCommune);
-      }
+      // Gate 2.2.9 — Task 2:
+      // NEVER auto-fill `districtCity` or `wardCommune` when selecting a road segment.
     },
-    [districtCity, wardCommune]
+    []
   );
 
   const lookupResult = useMemo(
@@ -1564,6 +1483,7 @@ export const QuickLookupModule: React.FC = () => {
         query: {
           latitude: effectiveMapLat,
           longitude: effectiveMapLng,
+          currentAdminUnit,
           districtCity,
           wardCommune,
           legacyWardCandidates: effectiveLegacyWardCandidates,
@@ -1579,6 +1499,7 @@ export const QuickLookupModule: React.FC = () => {
     [
       effectiveMapLat,
       effectiveMapLng,
+      currentAdminUnit,
       districtCity,
       wardCommune,
       effectiveLegacyWardCandidates,
@@ -1591,6 +1512,7 @@ export const QuickLookupModule: React.FC = () => {
       effectiveMarketListings,
     ]
   );
+
 
   // Location-aware Market Survey search (verifiable URL + real location + deduplication + median/range)
   const marketSearchResult = useMemo(

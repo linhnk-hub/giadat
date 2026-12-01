@@ -5,8 +5,9 @@ import {
   Minus,
   Plus,
 } from 'lucide-react';
-import { buildGoogleMapsUrl } from '../../utils/formatters';
+import { buildGoogleMapsLocationCheckUrl } from '../../utils/formatters';
 import type { LatLngPoint } from '../../utils/osmRoadGeometry';
+
 
 export interface OsmMapPolylineOverlay {
   id: string;
@@ -228,10 +229,11 @@ export const OsmInteractiveMap: React.FC<OsmInteractiveMapProps> = ({
     }
   };
 
-  const gMapsUrl = buildGoogleMapsUrl(
+  const gMapsUrl = buildGoogleMapsLocationCheckUrl(
     googleMapsLat ?? centerLat,
     googleMapsLng ?? centerLng
   );
+
 
   return (
     <div className="space-y-1.5">

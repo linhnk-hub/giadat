@@ -1,4 +1,7 @@
 import {
+  resolveCurrentUnitToLegacyBridge,
+} from '../constants/khanhHoaAdminUnitsCurrent';
+import {
   EcovisRecord,
   FieldPhotoItem,
   LookupMatchTier,
@@ -8,7 +11,7 @@ import {
 import { isValidCoordinatePair, normalizeVietnameseText } from './formatters';
 
 export const KHANH_HOA_GEO_BOUNDS = {
-  minLat: 11.7,
+  minLat: 11.3,
   maxLat: 13.1,
   minLng: 108.5,
   maxLng: 109.7,
@@ -52,15 +55,18 @@ export interface ParsedVietnameseAddress {
 export interface LookupQueryInput {
   latitude: number | null;
   longitude: number | null;
+  /** Post-01/07/2025 current administrative unit (Xã / Phường / Đặc khu hiện hành) */
+  currentAdminUnit?: string;
   streetName: string;
   wardCommune: string;
-  /** Optional list of legacy pre-01/07/2025 wards mapped from a current post-01/07/2025 unit */
+  /** Optional list of legacy pre-01/07/2025 wards mapped internally from a current post-01/07/2025 unit */
   legacyWardCandidates?: string[];
   districtCity: string;
   roadSegment?: string;
   landType?: string;
   radiusMeters: number;
 }
+
 
 export interface MatchedLookupItem<T> {
   record: T;
@@ -559,29 +565,69 @@ function evaluateRecordMatch(params: {
       : 'none';
   const effectiveStreetMatch = streetMatch !== 'none' ? streetMatch : fullAddrStreetMatch;
 
+  const currentUnit = (query.currentAdminUnit || '').trim();
+  const currentUnitBridge = currentUnit
+    ? resolveCurrentUnitToLegacyBridge(currentUnit)
+    : null;
+  const currentUnitHasIncompatibleScope = Boolean(
+    currentUnit &&
+      currentUnitBridge &&
+      (!currentUnitBridge.hasKhanhHoaLegacyMapping || !currentUnitBridge.legacyDistrict)
+  );
+
+  // Direct match against current unit label if record uses post-01/07/2025 unit name
+  const directCurrentUnitMatch =
+    currentUnit.length > 0
+      ? matchNormalizedAdmin(currentUnit, `${recWard} ${recFullAddress}`)
+      : 'none';
+
+  const internalBridgeWards =
+    !query.wardCommune.trim() &&
+    currentUnitBridge?.hasKhanhHoaLegacyMapping &&
+    currentUnitBridge.legacyWards.length > 0
+      ? currentUnitBridge.legacyWards
+      : [];
+
   const wardCandidates = Array.from(
     new Set(
-      [query.wardCommune, ...(query.legacyWardCandidates || [])]
+      [query.wardCommune, ...(query.legacyWardCandidates || []), ...internalBridgeWards]
         .map((v) => (v || '').trim())
         .filter((v) => stripAdminPrefix(v).length >= 2)
     )
   );
-  let wardMatch: 'exact' | 'partial' | 'none' = 'none';
-  for (const candidateWard of wardCandidates) {
-    const m = matchNormalizedAdmin(candidateWard, `${recWard} ${recFullAddress}`);
-    if (m === 'exact') {
-      wardMatch = 'exact';
-      break;
-    }
-    if (m === 'partial') {
-      wardMatch = 'partial';
+  let wardMatch: 'exact' | 'partial' | 'none' =
+    directCurrentUnitMatch !== 'none' ? directCurrentUnitMatch : 'none';
+  if (wardMatch !== 'exact') {
+    for (const candidateWard of wardCandidates) {
+      const m = matchNormalizedAdmin(candidateWard, `${recWard} ${recFullAddress}`);
+      if (m === 'exact') {
+        wardMatch = 'exact';
+        break;
+      }
+      if (m === 'partial') {
+        wardMatch = 'partial';
+      }
     }
   }
-  const hasExplicitWardQuery = wardCandidates.some(
-    (w) => stripAdminPrefix(w).length >= 3
-  );
+
+  // If user selected a current unit that has no records/mapping in the dataset (e.g. Ninh Thuận cũ)
+  // and the record does not directly carry that current unit label, strictly reject text match
+  if (currentUnitHasIncompatibleScope && directCurrentUnitMatch === 'none') {
+    return null;
+  }
+
+  const hasExplicitWardQuery =
+    stripAdminPrefix(currentUnit).length >= 2 ||
+    wardCandidates.some((w) => stripAdminPrefix(w).length >= 3);
+
+  const effectiveDistrictForScope =
+    query.districtCity.trim() ||
+    (currentUnitBridge?.hasKhanhHoaLegacyMapping && currentUnitBridge.legacyDistrict
+      ? currentUnitBridge.legacyDistrict
+      : '');
+
   const districtMatch = matchNormalizedAdmin(
-    query.districtCity,
+    effectiveDistrictForScope,
     `${recDistrict} ${recFullAddress}`
   );
   const normalizeSegmentForCompare = (s: string): string =>
@@ -621,7 +667,7 @@ function evaluateRecordMatch(params: {
   const recIsDistrictWide =
     isDistrictWideWardLabel(recWard) && stripAdminPrefix(recStreet).length === 0;
 
-  // If user explicitly provided a ward/commune (or mapped new unit -> legacy wards)
+  // If user explicitly provided a ward/commune (or currentAdminUnit)
   // AND record has a ward/commune AND they clearly conflict
   // (district-wide agricultural tariffs like "Toàn huyện" do not conflict with wards in that district)
   const hasWardConflict =
@@ -639,9 +685,16 @@ function evaluateRecordMatch(params: {
 
   const hasDistrictConflict =
     !districtIsSubAreaForMatchedWard &&
-    stripAdminPrefix(query.districtCity).length >= 3 &&
+    stripAdminPrefix(effectiveDistrictForScope).length >= 3 &&
     stripAdminPrefix(recDistrict).length >= 3 &&
     districtMatch === 'none';
+
+  // Gate 2.2.9 — Task 5: Require administrative or spatial grounding for exact street conclusion
+  // so a bare street name without administrative unit or GPS coordinates never returns arbitrary locality prices
+  const hasAdminOrSpatialScope =
+    hasQueryCoords ||
+    hasExplicitWardQuery ||
+    stripAdminPrefix(effectiveDistrictForScope).length >= 3;
 
   const reasons: string[] = [];
   let tier: LookupMatchTier | null = null;
@@ -660,8 +713,9 @@ function evaluateRecordMatch(params: {
     }
   }
 
-  // 2. Structured text location match (street + ward/commune + district)
+  // 2. Structured text location match (street + current unit / ward/commune + district)
   const textExactStreet =
+    hasAdminOrSpatialScope &&
     effectiveStreetMatch !== 'none' &&
     !hasSegmentConflict &&
     !hasWardConflict &&
@@ -771,11 +825,13 @@ export function runUnifiedLandPriceLookup(params: {
   const coordinateValidation = validateCoordinateForKhanhHoa(query.latitude, query.longitude);
   const hasQueryCoords = coordinateValidation.isValidWgs84;
   const hasQueryLocationText = Boolean(
-    stripAdminPrefix(query.streetName) ||
+    stripAdminPrefix(query.currentAdminUnit || '') ||
+      stripAdminPrefix(query.streetName) ||
       stripAdminPrefix(query.wardCommune) ||
       (query.legacyWardCandidates || []).some((w) => stripAdminPrefix(w).length >= 2) ||
       stripAdminPrefix(query.districtCity)
   );
+
 
   const missingDataNotices: string[] = [];
 

@@ -101,7 +101,7 @@ const EARTH_RADIUS_M = 6_371_000;
 const DEG_TO_RAD = Math.PI / 180;
 
 // Khánh Hòa province geographic bounds (for Nominatim viewbox scoping)
-const KHANH_HOA_VIEWBOX = '108.60,12.95,109.55,11.72';
+const KHANH_HOA_VIEWBOX = '108.50,13.05,109.70,11.30';
 
 // Free public Overpass endpoints ordered by observed reliability & latency
 const OVERPASS_ENDPOINTS = [

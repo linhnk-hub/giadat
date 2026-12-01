@@ -51,6 +51,22 @@ export function buildGoogleMapsUrl(lat: number | null, lng: number | null): stri
   return `https://www.google.com/maps?q=${encodeURIComponent(`${lat!.toFixed(6)},${lng!.toFixed(6)}`)}`;
 }
 
+/**
+ * Gate 2.2.9 — Task 4:
+ * Generates a pure external Google Maps location check URL strictly from verified coordinates.
+ * Never embeds Google Maps SDK, never requires an API key, and returns null when coordinates are invalid.
+ */
+export function buildGoogleMapsLocationCheckUrl(
+  lat: number | null | undefined,
+  lng: number | null | undefined
+): string | null {
+  if (!isValidCoordinatePair(lat ?? null, lng ?? null)) return null;
+  const latStr = Number(lat!.toFixed(6));
+  const lngStr = Number(lng!.toFixed(6));
+  return `https://www.google.com/maps/search/?api=1&query=${latStr},${lngStr}`;
+}
+
+
 export function sanitizeExternalUrl(rawUrl: string | null | undefined): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   try {

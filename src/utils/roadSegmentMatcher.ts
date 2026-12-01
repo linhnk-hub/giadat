@@ -13,12 +13,16 @@
  * - When basis is insufficient, explicitly returns `"Chưa xác định được đoạn đường trong bảng giá"`
  */
 
+import {
+  resolveCurrentUnitToLegacyBridge,
+} from '../constants/khanhHoaAdminUnitsCurrent';
 import type { EcovisRecord, StateLandPriceRecord } from '../types/valuation';
 import {
   doesRecordMatchKhanhHoaDistrictPre2025,
   findKhanhHoaDistrictPre2025,
   resolveCanonicalWardPre2025,
 } from '../constants/khanhHoaAdminUnitsPre2025';
+
 import { normalizeVietnameseText } from './formatters';
 import { stripAdminPrefix } from './geoLookup';
 import {
@@ -482,24 +486,64 @@ function matchesAdminAreaFilter(
   segment: PriceTableSegmentSummary,
   selectedDistrict: string,
   selectedWard: string,
-  selectedLegacyWardCandidates: string[] = []
+  selectedLegacyWardCandidates: string[] = [],
+  selectedCurrentUnit = ''
 ): boolean {
-  if (selectedDistrict.trim()) {
+  const currentUnit = selectedCurrentUnit.trim();
+  const currentBridge = currentUnit
+    ? resolveCurrentUnitToLegacyBridge(currentUnit)
+    : null;
+
+  const segWard = stripAdminPrefix(segment.canonicalWard || segment.wardCommune);
+  if (currentUnit && segWard) {
+    const normCurrent = stripAdminPrefix(currentUnit);
+    if (
+      normCurrent &&
+      (normCurrent === segWard ||
+        segWard.includes(normCurrent) ||
+        normCurrent.includes(segWard))
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    currentUnit &&
+    currentBridge &&
+    (!currentBridge.hasKhanhHoaLegacyMapping || !currentBridge.legacyDistrict)
+  ) {
+    return false;
+  }
+
+  const effectiveDistrict =
+    selectedDistrict.trim() ||
+    (currentBridge?.hasKhanhHoaLegacyMapping && currentBridge.legacyDistrict
+      ? currentBridge.legacyDistrict
+      : '');
+
+  if (effectiveDistrict) {
     const ok = doesRecordMatchKhanhHoaDistrictPre2025(
       { districtCity: segment.districtCity, wardCommune: segment.wardCommune },
-      selectedDistrict
+      effectiveDistrict
     );
     if (!ok) return false;
   }
+
+  const bridgeWards =
+    !selectedWard.trim() &&
+    currentBridge?.hasKhanhHoaLegacyMapping &&
+    currentBridge.legacyWards.length > 0
+      ? currentBridge.legacyWards
+      : [];
+
   const wardCandidates = Array.from(
     new Set(
-      [selectedWard, ...selectedLegacyWardCandidates]
+      [selectedWard, ...selectedLegacyWardCandidates, ...bridgeWards]
         .map((v) => stripAdminPrefix(v || ''))
         .filter(Boolean)
     )
   );
   if (wardCandidates.length > 0) {
-    const segWard = stripAdminPrefix(segment.canonicalWard || segment.wardCommune);
     if (segWard) {
       const anyMatch = wardCandidates.some(
         (selWard) =>
@@ -581,6 +625,7 @@ export function matchCoordinateToPriceSegments(params: {
   stateRecords: StateLandPriceRecord[];
   ecovisRecords: EcovisRecord[];
   verifiedAnchors: VerifiedSegmentAnchor[];
+  selectedCurrentUnit?: string;
   selectedDistrict?: string;
   selectedWard?: string;
   selectedLegacyWardCandidates?: string[];
@@ -596,6 +641,7 @@ export function matchCoordinateToPriceSegments(params: {
     stateRecords,
     ecovisRecords,
     verifiedAnchors,
+    selectedCurrentUnit = '',
     selectedDistrict = '',
     selectedWard = '',
     selectedLegacyWardCandidates = [],
@@ -670,7 +716,8 @@ export function matchCoordinateToPriceSegments(params: {
           s,
           selectedDistrict,
           selectedWard,
-          selectedLegacyWardCandidates
+          selectedLegacyWardCandidates,
+          selectedCurrentUnit
         ) &&
         hasMatchingLandTypeRecords(s)
     );
@@ -681,11 +728,12 @@ export function matchCoordinateToPriceSegments(params: {
     }
   }
 
-  // Fallback: if no specific street matched yet, but ward/district context is available from coordinates/reverse-geocode,
-  // suggest segments in that ward/district so the user can choose the appropriate segment directly.
+  // Fallback: if no specific street matched yet, but ward/district/currentUnit context is available,
+  // suggest segments in that administrative scope so the user can choose the appropriate segment directly.
   if (
     unverifiedStreetSegments.length === 0 &&
-    (selectedWard.trim() ||
+    (selectedCurrentUnit.trim() ||
+      selectedWard.trim() ||
       selectedLegacyWardCandidates.length > 0 ||
       selectedDistrict.trim())
   ) {
@@ -698,7 +746,8 @@ export function matchCoordinateToPriceSegments(params: {
             s,
             selectedDistrict,
             selectedWard,
-            selectedLegacyWardCandidates
+            selectedLegacyWardCandidates,
+            selectedCurrentUnit
           ) &&
           hasMatchingLandTypeRecords(s)
       )
@@ -715,11 +764,13 @@ export function matchCoordinateToPriceSegments(params: {
         segment,
         selectedDistrict,
         selectedWard,
-        selectedLegacyWardCandidates
+        selectedLegacyWardCandidates,
+        selectedCurrentUnit
       )
     ) {
       continue;
     }
+
 
     const { polyline, geometrySource } = buildGeometryForVerifiedSegment(
       segment,

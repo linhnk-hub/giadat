@@ -1155,16 +1155,16 @@ function findMatchingLegacyWardInList(
 }
 
 /**
- * Gate 2.2.8 — Task 3:
- * Pure deterministic auto-fill resolver from Current Admin Unit (`Xã/Phường/Đặc khu hiện hành`)
- * to Legacy Address (`Huyện/TX/TP cũ` + `Xã/Phường/TT cũ`):
- * 1. Auto-fills `districtCity` and `wardCommune` when there is a valid grounded mapping basis:
- *    - 1-to-1 legacy ward mapping (`bridge.legacyWards.length === 1`), OR
- *    - `hintLegacyWard` (from reverse geocode / OCR) uniquely matches a ward in `bridge.legacyWards`, OR
- *    - `streetName` + `datasetRecords` uniquely disambiguates to 1 single canonical legacy ward in `bridge.legacyWards`.
- * 2. NEVER overwrites `districtCity` or `wardCommune` already entered/confirmed by the user.
- * 3. NEVER guesses a legacy ward when `bridge.hasKhanhHoaLegacyMapping` is false (e.g., Ninh Thuận cũ)
- *    or when a merged current unit has multiple legacy wards without a unique disambiguating basis.
+ * Gate 2.2.9 — Task 2:
+ * Strictly disables all automatic filling or inference of legacy address fields
+ * (`Huyện / Thị xã / TP cũ` and `Xã / Phường / Thị trấn cũ`) from:
+ * - Current post-01/07/2025 administrative unit (`currentAdminUnit`)
+ * - Street name (`streetName`)
+ * - OCR / reverse geocoding hints (`hintLegacyWard`)
+ * - 1-to-1 legacy mapping rules
+ *
+ * Legacy fields (`nextDistrictCity`, `nextWardCommune`) are preserved strictly as entered
+ * by the user (`existingLegacyDistrict`, `existingLegacyWard`) and never auto-populated.
  */
 export function resolveLegacyAutoFillFromCurrentUnit(
   input: LegacyAutoFillFromCurrentInput
@@ -1173,145 +1173,27 @@ export function resolveLegacyAutoFillFromCurrentUnit(
   const existingWard = (input.existingLegacyWard || '').trim();
   const trimmedUnit = (input.currentAdminUnit || '').trim();
 
-  if (!trimmedUnit) {
-    return {
-      nextDistrictCity: existingDistrict,
-      nextWardCommune: existingWard,
-      autoFilledDistrict: false,
-      autoFilledWard: false,
-      preservedUserDistrict: Boolean(input.userConfirmedLegacyDistrict && existingDistrict),
-      preservedUserWard: Boolean(input.userConfirmedLegacyWard && existingWard),
-      ambiguousLegacyWards: [],
-      reason: 'Chưa chọn đơn vị hành chính hiện hành.',
-    };
-  }
-
   const bridge =
     input.bridgeOverride !== undefined
       ? input.bridgeOverride
-      : resolveCurrentUnitToLegacyBridge(trimmedUnit);
-
-  if (!bridge) {
-    return {
-      nextDistrictCity: existingDistrict,
-      nextWardCommune: existingWard,
-      autoFilledDistrict: false,
-      autoFilledWard: false,
-      preservedUserDistrict: Boolean(input.userConfirmedLegacyDistrict && existingDistrict),
-      preservedUserWard: Boolean(input.userConfirmedLegacyWard && existingWard),
-      ambiguousLegacyWards: [],
-      reason: 'Không tìm thấy đơn vị hành chính hiện hành trong danh mục 65 đơn vị tỉnh Khánh Hòa.',
-    };
-  }
-
-  if (!bridge.hasKhanhHoaLegacyMapping || !bridge.legacyDistrict) {
-    const preserveDist = Boolean(input.userConfirmedLegacyDistrict && existingDistrict);
-    const preserveWard = Boolean(input.userConfirmedLegacyWard && existingWard);
-    return {
-      nextDistrictCity: preserveDist ? existingDistrict : '',
-      nextWardCommune: preserveWard ? existingWard : '',
-      autoFilledDistrict: false,
-      autoFilledWard: false,
-      preservedUserDistrict: preserveDist,
-      preservedUserWard: preserveWard,
-      ambiguousLegacyWards: [],
-      reason:
-        'Đơn vị hiện hành không thuộc địa giới tỉnh Khánh Hòa cũ — không suy đoán địa chỉ cũ.',
-    };
-  }
-
-  // 1. Legacy District resolution
-  let nextDistrictCity = existingDistrict;
-  let autoFilledDistrict = false;
-  let preservedUserDistrict = false;
-
-  if (input.userConfirmedLegacyDistrict && existingDistrict) {
-    nextDistrictCity = existingDistrict;
-    preservedUserDistrict = true;
-  } else {
-    nextDistrictCity = bridge.legacyDistrict;
-    autoFilledDistrict = normalizeAdminUnitKey(existingDistrict) !== normalizeAdminUnitKey(bridge.legacyDistrict);
-  }
-
-  // 2. Legacy Ward resolution
-  let nextWardCommune = existingWard;
-  let autoFilledWard = false;
-  let preservedUserWard = false;
-  let ambiguousLegacyWards: string[] = [];
-  let reason = '';
-
-  if (input.userConfirmedLegacyWard && existingWard) {
-    nextWardCommune = existingWard;
-    preservedUserWard = true;
-    reason = 'Giữ nguyên Xã/Phường/Thị trấn cũ do người dùng đã nhập hoặc xác nhận.';
-  } else {
-    // Keep existing ward if it already belongs to this current unit's legacy wards
-    const existingMatchedInBridge = findMatchingLegacyWardInList(existingWard, bridge.legacyWards);
-    if (existingMatchedInBridge) {
-      nextWardCommune = existingMatchedInBridge;
-      reason = 'Giữ Xã/Phường/Thị trấn cũ hợp lệ thuộc phạm vi đơn vị hiện hành.';
-    } else if (bridge.legacyWards.length === 1) {
-      // Grounded Case A: 1-to-1 legacy mapping
-      nextWardCommune = bridge.legacyWards[0];
-      autoFilledWard = true;
-      reason = `Ánh xạ 1-1 chính xác sang ${bridge.legacyWards[0]}.`;
-    } else {
-      // Grounded Case B: Hint from reverse geocode / OCR matches a unique ward in bridge
-      const hintMatched = findMatchingLegacyWardInList(input.hintLegacyWard, bridge.legacyWards);
-      if (hintMatched) {
-        nextWardCommune = hintMatched;
-        autoFilledWard = true;
-        reason = `Xác định ${hintMatched} theo dữ liệu vị trí/địa chỉ định danh.`;
-      } else {
-        // Grounded Case C: Street name uniquely disambiguates to 1 legacy ward in active dataset
-        const trimmedStreet = (input.streetName || '').trim();
-        let disambiguatedWard: string | null = null;
-        if (trimmedStreet && input.datasetRecords && input.datasetRecords.length > 0) {
-          const matchedWards = new Set<string>();
-          for (const rec of input.datasetRecords) {
-            const recDist = rec.districtCity ? findKhanhHoaDistrictPre2025(rec.districtCity)?.name : '';
-            if (recDist && recDist !== bridge.legacyDistrict) continue;
-            if (!looseMatchWardOrStreet(rec.streetName, trimmedStreet)) continue;
-            const resolvedRecWard = resolveCanonicalWardPre2025(
-              rec.wardCommune,
-              bridge.legacyDistrict
-            )?.ward;
-            const mappedBridgeWard = findMatchingLegacyWardInList(
-              resolvedRecWard || rec.wardCommune,
-              bridge.legacyWards
-            );
-            if (mappedBridgeWard) {
-              matchedWards.add(mappedBridgeWard);
-            }
-          }
-          if (matchedWards.size === 1) {
-            disambiguatedWard = Array.from(matchedWards)[0];
-          }
-        }
-
-        if (disambiguatedWard) {
-          nextWardCommune = disambiguatedWard;
-          autoFilledWard = true;
-          reason = `Tự động điền ${disambiguatedWard} vì tuyến đường "${trimmedStreet}" thuộc duy nhất xã/phường cũ này trong phạm vi ${bridge.unit.name}.`;
-        } else {
-          // Grounded Case D: Multiple legacy wards with no unique basis -> NEVER guess
-          nextWardCommune = '';
-          ambiguousLegacyWards = [...bridge.legacyWards];
-          reason = `${bridge.unit.name} được hình thành từ ${bridge.legacyWards.length} xã/phường/thị trấn cũ — chưa đủ căn cứ thu hẹp duy nhất nên hệ thống không tự suy đoán.`;
-        }
-      }
-    }
-  }
+      : trimmedUnit
+      ? resolveCurrentUnitToLegacyBridge(trimmedUnit)
+      : null;
 
   return {
-    nextDistrictCity,
-    nextWardCommune,
-    autoFilledDistrict,
-    autoFilledWard,
-    preservedUserDistrict,
-    preservedUserWard,
-    ambiguousLegacyWards,
-    reason,
+    nextDistrictCity: existingDistrict,
+    nextWardCommune: existingWard,
+    autoFilledDistrict: false,
+    autoFilledWard: false,
+    preservedUserDistrict: Boolean(existingDistrict),
+    preservedUserWard: Boolean(existingWard),
+    ambiguousLegacyWards:
+      bridge && bridge.hasKhanhHoaLegacyMapping && bridge.legacyWards.length > 1
+        ? [...bridge.legacyWards]
+        : [],
+    reason:
+      'Địa chỉ hành chính hiện hành sau 01/07/2025 được sử dụng trực tiếp; không tự động điền hoặc suy diễn địa chỉ cũ.',
   };
 }
+
 

@@ -19,12 +19,14 @@ import {
 } from 'lucide-react';
 import type { EcovisRecord, StateLandPriceRecord } from '../../types/valuation';
 import {
+  buildGoogleMapsLocationCheckUrl,
   formatCurrencyVnd,
   formatDateTimeVi,
   isValidCoordinatePair,
   normalizeVietnameseText,
   sanitizeExternalUrl,
 } from '../../utils/formatters';
+
 import { formatDistanceVi } from '../../utils/geoLookup';
 import type {
   MarketSurveyComparableItem,
@@ -587,10 +589,23 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               </h3>
             </div>
             {hasValidCoordinates ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#374151]">
-                <MapPin className="h-3 w-3 text-[#09a463]" />
-                {getCoordSourceLabel(coordSource)}
-              </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#374151]">
+                  <MapPin className="h-3 w-3 text-[#09a463]" />
+                  {getCoordSourceLabel(coordSource)}
+                </span>
+                {buildGoogleMapsLocationCheckUrl(latitude, longitude) && (
+                  <a
+                    href={buildGoogleMapsLocationCheckUrl(latitude, longitude)!}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-[#D4E4DC] bg-[#F2F8F5] px-2.5 py-1 text-[11px] font-semibold text-[#0B5D3F] hover:bg-[#E3F2EA]"
+                  >
+                    <span>Kiểm tra vị trí trên Google Maps</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
             ) : manualGeocodeStatus === 'loading' ? (
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4B5563]">
                 <Loader2 className="h-3 w-3 animate-spin text-[#09a463]" />
@@ -618,7 +633,21 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                     <dd className="mt-0.5 font-mono font-semibold text-[#1F2429]">
                       {latitude.toFixed(6)}, {longitude.toFixed(6)}
                     </dd>
+                    {buildGoogleMapsLocationCheckUrl(latitude, longitude) && (
+                      <dd className="mt-1">
+                        <a
+                          href={buildGoogleMapsLocationCheckUrl(latitude, longitude)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#09a463] hover:underline"
+                        >
+                          <span>Xem trên Google Maps</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </dd>
+                    )}
                   </div>
+
 
                   <div>
                     <dt className="text-[11px] text-[#6B7280]">Tên đường</dt>
