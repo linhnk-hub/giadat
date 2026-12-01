@@ -1420,7 +1420,7 @@ export const QuickLookupModule: React.FC = () => {
               ) : (
                 <Upload className="h-4 w-4" />
               )}
-              <span>{photo ? 'Chọn ảnh chụp vị trí đất khác' : 'Tải lên ảnh chụp vị trí đất'}</span>
+              <span>{photo ? 'Chọn ảnh chụp vị trí đất khác' : 'Chọn ảnh chụp vị trí đất'}</span>
             </button>
 
             <button
