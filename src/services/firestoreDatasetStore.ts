@@ -2404,17 +2404,18 @@ export function parseVersionMetadataDetails(
 // =============================================================================
 
 /**
- * Documented Firestore Security Rules analysis for physical version deletion.
- * Per Gate 2.2.9 Task 8, `firestore.rules` is NOT modified in this Gate;
- * this metadata helps surface an accurate diagnostic when Rules reject deleteDoc.
+ * Documented Firestore Security Rules policy for physical version deletion (Gate 2.2.10).
  */
 export const FIRESTORE_RULES_DELETE_PROPOSAL = {
-  blockedCollections: ['dataset_records', 'dataset_versions', 'active_versions'] as const,
+  protectedCollections: ['active_versions', 'activation_history', 'dataset_categories'] as const,
+  adminInactiveDeletableCollections: ['dataset_records', 'dataset_versions'] as const,
   currentPolicySummary:
-    'Hiện tại firestore.rules đang khóa cứng "allow delete: if false" đối với dataset_records, dataset_versions và active_versions nhằm bảo toàn lịch sử kiểm toán.',
+    'firestore.rules (Gate 2.2.10) cho phép Admin (isAdmin()) xóa dataset_records và dataset_versions CHỈ KHI phiên bản đó không còn kích hoạt trong active_versions/{datasetKind}; tiếp tục khóa allow delete: if false đối với active_versions, activation_history và dataset_categories.',
   proposedRuleChangeSummary:
-    'Cần cập nhật firestore.rules trong bước riêng (sau khi duyệt): cho phép Admin (isAdmin()) xóa bản ghi trong dataset_records thuộc phiên bản KHÔNG còn kích hoạt, và xóa metadata dataset_versions chỉ khi active_versions/{datasetKind}.activeVersionId != versionId.',
+    'Cần Admin duyệt và Publish firestore.rules lên Firebase để quyền xóa phiên bản không active có hiệu lực thực tế.',
 } as const;
+
+const VERSION_ID_REGEX = /^[a-zA-Z0-9_-]{3,80}$/;
 
 export interface FirestoreVersionDeleteAdapter {
   assertAdmin: () => { uid: string; email: string };
@@ -2434,11 +2435,13 @@ export interface FirestoreVersionDeleteAdapter {
 export const defaultFirestoreVersionDeleteAdapter: FirestoreVersionDeleteAdapter = {
   assertAdmin: assertAuthenticatedAdmin,
   async getVersionDoc(versionId) {
-    const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.datasetVersions, versionId));
+    // Always read directly from server to avoid stale IndexedDB cache during destructive operations
+    const snap = await getDocFromServer(doc(db, FIRESTORE_COLLECTIONS.datasetVersions, versionId));
     return { exists: snap.exists(), data: snap.exists() ? snap.data() : null };
   },
   async getActivePointerDoc(kind) {
-    const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.activeVersions, kind));
+    // Always read directly from server to verify live activeVersionId before deletion
+    const snap = await getDocFromServer(doc(db, FIRESTORE_COLLECTIONS.activeVersions, kind));
     return { exists: snap.exists(), data: snap.exists() ? snap.data() : null };
   },
   async switchActivePointerToFallback({ datasetKind, fallbackVersionId, reason }) {
@@ -2450,16 +2453,28 @@ export const defaultFirestoreVersionDeleteAdapter: FirestoreVersionDeleteAdapter
     });
   },
   async listRecordIdsForVersion(datasetKind, versionId) {
-    const snap = await getDocs(
+    const snap = await getDocsFromServer(
       query(
         collection(db, FIRESTORE_COLLECTIONS.datasetRecords),
         where('datasetKind', '==', datasetKind),
         where('versionId', '==', versionId)
       )
     );
-    return snap.docs.map((d) => d.id);
+    // Defensive client-side scope filter: never include a doc whose stored datasetKind/versionId disagrees
+    return snap.docs
+      .filter((d) => {
+        const data = d.data();
+        return data.datasetKind === datasetKind && data.versionId === versionId;
+      })
+      .map((d) => d.id);
   },
   async deleteRecordBatch(recordIds) {
+    if (recordIds.length === 0) return;
+    if (recordIds.length > FIRESTORE_WRITE_BATCH_CHUNK_SIZE) {
+      throw new Error(
+        `Kích thước batch xóa (${recordIds.length}) vượt ngưỡng an toàn ${FIRESTORE_WRITE_BATCH_CHUNK_SIZE} thao tác/batch.`
+      );
+    }
     const batch = writeBatch(db);
     for (const id of recordIds) {
       batch.delete(doc(db, FIRESTORE_COLLECTIONS.datasetRecords, id));
@@ -2498,17 +2513,18 @@ export interface DeleteDatasetVersionResult {
 
 /**
  * Safely deletes ONE specific dataset version and all of its associated `/dataset_records`.
- * Safety guarantees:
+ * Safety guarantees (Gate 2.2.9 + Gate 2.2.10 audit):
  * 1. Admin authentication verified first.
- * 2. Scoped strictly to ONE `(datasetKind, versionId)` — never bulk deletes or touches other versions.
- * 3. If the target version is currently active:
+ * 2. Strictly validates `datasetKind` and `versionId` format before any Firestore read/write.
+ * 3. Scoped strictly to ONE `(datasetKind, versionId)` — never bulk deletes or touches other versions.
+ * 4. If the target version is currently active:
  *    - Requires an explicit `fallbackVersionId` (another committed version of the same kind).
  *    - Atomically switches `/active_versions/{datasetKind}` to `fallbackVersionId` BEFORE deleting.
  *    - Blocks deletion if no fallback version is provided (prevents dangling active pointer / broken lookup).
- * 4. Strict ordered deletion preventing orphan records or orphan metadata:
- *    - Deletes `/dataset_records` in chunks (<= 400).
- *    - Verifies 0 records remain BEFORE deleting `/dataset_versions/{versionId}`.
- * 5. Clear diagnostic if current `firestore.rules` (`allow delete: if false`) blocks physical deletion.
+ * 5. Strict ordered deletion preventing orphan records or orphan metadata:
+ *    - Deletes `/dataset_records` in chunks (<= 400 ops/batch); stops immediately if any batch fails.
+ *    - Verifies remaining count == 0 AND re-checks active pointer BEFORE deleting `/dataset_versions/{versionId}`.
+ *    - On partial batch failure, preserves metadata and reports exact progress so Admin can safely retry.
  */
 export async function deleteDatasetVersionSafely(
   params: DeleteDatasetVersionParams,
@@ -2518,8 +2534,12 @@ export async function deleteDatasetVersionSafely(
   adapter.assertAdmin();
 
   const { datasetKind, versionId, fallbackVersionId } = params;
-  const trimmedId = versionId.trim();
-  if (!trimmedId) {
+  if (!ALL_DATASET_KINDS.includes(datasetKind)) {
+    throw new Error(`Nhóm dữ liệu không hợp lệ: "${String(datasetKind)}". Đã hủy thao tác xóa.`);
+  }
+
+  const trimmedId = (versionId || '').trim();
+  if (!trimmedId || !VERSION_ID_REGEX.test(trimmedId)) {
     throw new Error('Mã phiên bản cần xóa không hợp lệ.');
   }
 
@@ -2532,6 +2552,14 @@ export async function deleteDatasetVersionSafely(
       `Phiên bản "${trimmedId}" không thuộc nhóm dữ liệu "${datasetKind}". Đã hủy để tránh xóa nhầm.`
     );
   }
+  if (
+    typeof versionSnap.data.versionId === 'string' &&
+    versionSnap.data.versionId.trim() !== trimmedId
+  ) {
+    throw new Error(
+      `Metadata phiên bản "${trimmedId}" có trường versionId không khớp ("${versionSnap.data.versionId}"). Đã hủy để đảm bảo toàn vẹn dữ liệu.`
+    );
+  }
 
   const activeSnap = await adapter.getActivePointerDoc(datasetKind);
   const currentActiveId = activeSnap.exists ? String(activeSnap.data?.activeVersionId ?? '') : '';
@@ -2542,7 +2570,7 @@ export async function deleteDatasetVersionSafely(
 
   if (isTargetActive) {
     const cleanFallback = (fallbackVersionId || '').trim();
-    if (!cleanFallback || cleanFallback === trimmedId) {
+    if (!cleanFallback || cleanFallback === trimmedId || !VERSION_ID_REGEX.test(cleanFallback)) {
       throw new Error(
         `Phiên bản "${trimmedId}" đang được kích hoạt làm dữ liệu tra cứu công khai. Vui lòng chọn một phiên bản đã xác nhận khác để chuyển đổi thay thế trước khi xóa (không được xóa phiên bản đang kích hoạt duy nhất).`
       );
@@ -2567,20 +2595,48 @@ export async function deleteDatasetVersionSafely(
     activationEventId = switchRes.eventId;
   }
 
+  let deletedRecordCount = 0;
+  let currentBatchNumber = 0;
+  let totalBatches = 0;
+
   try {
     const recordIds = await adapter.listRecordIdsForVersion(datasetKind, trimmedId);
     const batches = chunkArray(recordIds, FIRESTORE_WRITE_BATCH_CHUNK_SIZE);
+    totalBatches = batches.length;
 
-    let deletedRecordCount = 0;
-    for (const batchIds of batches) {
-      await adapter.deleteRecordBatch(batchIds);
-      deletedRecordCount += batchIds.length;
+    for (let i = 0; i < batches.length; i += 1) {
+      currentBatchNumber = i + 1;
+      // Re-verify active pointer before subsequent batches to narrow cross-tab activation race window
+      if (i > 0) {
+        const midActiveSnap = await adapter.getActivePointerDoc(datasetKind);
+        const midActiveId = midActiveSnap.exists
+          ? String(midActiveSnap.data?.activeVersionId ?? '')
+          : '';
+        if (midActiveId === trimmedId) {
+          throw new Error(
+            `Phiên bản "${trimmedId}" vừa được kích hoạt lại trong lúc đang xóa (đã xóa ${deletedRecordCount} bản ghi trước batch ${currentBatchNumber}/${totalBatches}). Hệ thống đã dừng ngay và giữ lại metadata phiên bản — vui lòng kiểm tra lại dữ liệu.`
+          );
+        }
+      }
+      await adapter.deleteRecordBatch(batches[i]);
+      deletedRecordCount += batches[i].length;
     }
 
     const remaining = await adapter.countRemainingRecordsForVersion(datasetKind, trimmedId);
     if (remaining > 0) {
       throw new Error(
-        `Chưa xóa hết bản ghi dữ liệu của phiên bản "${trimmedId}" (còn ${remaining} bản ghi). Hệ thống giữ lại metadata phiên bản để tránh dữ liệu mồ côi — vui lòng thử lại.`
+        `Chưa xóa hết bản ghi dữ liệu của phiên bản "${trimmedId}" (đã xóa ${deletedRecordCount}, còn ${remaining} bản ghi). Hệ thống giữ lại metadata phiên bản để tránh dữ liệu mồ côi — vui lòng thử lại.`
+      );
+    }
+
+    // Final server-side check before deleting metadata document
+    const preMetaActiveSnap = await adapter.getActivePointerDoc(datasetKind);
+    const preMetaActiveId = preMetaActiveSnap.exists
+      ? String(preMetaActiveSnap.data?.activeVersionId ?? '')
+      : '';
+    if (preMetaActiveId === trimmedId) {
+      throw new Error(
+        `Phiên bản "${trimmedId}" đang ở trạng thái kích hoạt (active) nên không được phép xóa metadata. Hệ thống đã dừng thao tác.`
       );
     }
 
@@ -2596,14 +2652,33 @@ export async function deleteDatasetVersionSafely(
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error ?? '');
     const lower = raw.toLowerCase();
-    if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-      throw new Error(
-        `Cloud Firestore Rules hiện tại đang chặn thao tác xóa vật lý (allow delete: if false trên dataset_records và dataset_versions để bảo toàn lịch sử). Chưa có bản ghi hay metadata nào bị xóa dở dang. Cần duyệt và triển khai cập nhật firestore.rules cho quyền xóa Admin trước khi xóa vật lý phiên bản "${trimmedId}".`
-      );
-    }
-    if (raw.includes('Chưa xóa hết bản ghi dữ liệu')) {
+
+    if (
+      raw.includes('Chưa xóa hết bản ghi dữ liệu') ||
+      raw.includes('vừa được kích hoạt lại trong lúc đang xóa') ||
+      raw.includes('đang ở trạng thái kích hoạt (active)')
+    ) {
       throw error;
     }
+
+    if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+      if (deletedRecordCount > 0) {
+        throw new Error(
+          `Quá trình xóa phiên bản "${trimmedId}" dừng tại batch ${currentBatchNumber}/${Math.max(1, totalBatches)} sau khi đã xóa ${deletedRecordCount} bản ghi do Cloud Firestore Rules từ chối (có thể phiên bản vừa trở thành active ở phiên khác hoặc phiên đăng nhập Admin hết hạn). Metadata phiên bản ĐƯỢC GIỮ NGUYÊN để tránh dữ liệu mồ côi — vui lòng kiểm tra và thử lại an toàn.`
+        );
+      }
+      throw new Error(
+        `Cloud Firestore Rules từ chối thao tác xóa vật lý phiên bản "${trimmedId}" (chưa có bản ghi hay metadata nào bị xóa). Nguyên nhân có thể do Rules chưa được Publish lên Firebase (còn allow delete: if false), phiên bản đang kích hoạt, hoặc tài khoản chưa đủ quyền Admin xác thực.`
+      );
+    }
+
+    if (deletedRecordCount > 0) {
+      const detail = mapFirestoreErrorMessage(error, `Gián đoạn tại batch ${currentBatchNumber}/${Math.max(1, totalBatches)}`);
+      throw new Error(
+        `Xóa phiên bản "${trimmedId}" bị gián đoạn sau khi đã xóa ${deletedRecordCount} bản ghi (${detail}). Metadata phiên bản ĐƯỢC GIỮ NGUYÊN để tránh dữ liệu mồ côi — bạn có thể bấm Xóa lại (retry) an toàn để xóa nốt các bản ghi còn lại.`
+      );
+    }
+
     throw new Error(mapFirestoreErrorMessage(error, `Xóa phiên bản "${trimmedId}" thất bại`));
   }
 }

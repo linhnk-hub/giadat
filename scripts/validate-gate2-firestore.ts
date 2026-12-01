@@ -158,23 +158,41 @@ check('7. Rules Dirty Dozen: isDemo == false & HTTP(S)-only market URL', () => {
   return 'DEMO poisoning, XSS URL schemes, and geohash mismatch blocked';
 });
 
-// 8. Dirty Dozen — Immutable versions & records (no delete on historical data)
-check('8. Rules Dirty Dozen: No delete on versions/records/history/active_versions/categories', () => {
-  const noDeleteCollections = [
-    'dataset_categories',
-    'active_versions',
-    'dataset_versions',
-    'dataset_records',
-    'activation_history',
-  ];
-  for (const col of noDeleteCollections) {
+// 8. Gate 2.2.10 — Strict delete protection on core/audit collections & scoped Admin inactive-only delete on versions/records
+check('8. Gate 2.2.10 Rules: Strict no-delete on active_versions/activation_history/categories + Admin inactive-only delete on versions/records', () => {
+  const getMatchBlock = (col: string): string => {
     const matchStart = rulesText.indexOf(`match /${col}/`);
     assert.ok(matchStart >= 0, `Missing match block for ${col}`);
     const nextMatch = rulesText.indexOf('match /', matchStart + 10);
-    const block = nextMatch > 0 ? rulesText.slice(matchStart, nextMatch) : rulesText.slice(matchStart);
-    assert.match(block, /allow delete:\s*if false;/, `${col} must forbid delete`);
+    return nextMatch > 0 ? rulesText.slice(matchStart, nextMatch) : rulesText.slice(matchStart);
+  };
+
+  for (const col of ['dataset_categories', 'active_versions', 'activation_history']) {
+    const block = getMatchBlock(col);
+    assert.match(block, /allow delete:\s*if false;/, `${col} MUST strictly forbid delete`);
   }
-  return 'All 5 core/audit collections strictly forbid delete';
+
+  // Helper isVersionNotActive must fail closed on invalid datasetKind/versionId and check active_versions
+  assert.match(
+    rulesText,
+    /function isVersionNotActive\(datasetKind, versionId\)\s*\{[\s\S]*?isValidDatasetKind\(datasetKind\)[\s\S]*?isValidVersionId\(versionId\)[\s\S]*?!exists\(\/databases\/\$\(database\)\/documents\/active_versions\/\$\(datasetKind\)\)[\s\S]*?get\(\/databases\/\$\(database\)\/documents\/active_versions\/\$\(datasetKind\)\)\.data\.activeVersionId\s*!=\s*versionId/
+  );
+
+  // dataset_versions/{versionId} delete gate
+  const versionsBlock = getMatchBlock('dataset_versions');
+  assert.match(
+    versionsBlock,
+    /allow delete:\s*if isAdmin\(\)\s*&&\s*isValidVersionId\(versionId\)\s*&&\s*'datasetKind' in existing\(\)\s*&&\s*'versionId' in existing\(\)\s*&&\s*existing\(\)\.versionId == versionId\s*&&\s*isVersionNotActive\(existing\(\)\.datasetKind, versionId\);/
+  );
+
+  // dataset_records/{recordId} delete gate
+  const recordsBlock = getMatchBlock('dataset_records');
+  assert.match(
+    recordsBlock,
+    /allow delete:\s*if isAdmin\(\)\s*&&\s*isValidId\(recordId\)\s*&&\s*'datasetKind' in existing\(\)\s*&&\s*'versionId' in existing\(\)\s*&&\s*isVersionNotActive\(existing\(\)\.datasetKind, existing\(\)\.versionId\);/
+  );
+
+  return 'active_versions/activation_history/categories locked (false); dataset_versions & dataset_records allow Admin delete ONLY for inactive versions';
 });
 
 // 9. Dirty Dozen — Terminal State Locking & Master Gate on dataset_records
@@ -233,6 +251,148 @@ check('12. ESLint @firebase/eslint-plugin-security-rules on firestore.rules', ()
   assert.equal(report[0].errorCount, 0, `ESLint errors: ${JSON.stringify(report[0].messages)}`);
   assert.equal(report[0].warningCount, 0, `ESLint warnings: ${JSON.stringify(report[0].messages)}`);
   return '0 errors, 0 warnings';
+});
+
+// 13. Gate 2.2.10 Offline Rules Policy Evaluator Matrix (mirrors exact predicates in firestore.rules)
+check('13. Gate 2.2.10 Delete Policy Allow/Deny Matrix (offline rule logic verification)', () => {
+  const VALID_KINDS = new Set(['state_price', 'ecovis', 'k_factor_rules', 'market_survey']);
+  const isValidId = (id: unknown): id is string =>
+    typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
+  const isValidVersionId = (id: unknown): id is string =>
+    typeof id === 'string' && id.length >= 3 && id.length <= 80 && /^[a-zA-Z0-9_-]+$/.test(id);
+  const isValidDatasetKind = (k: unknown): k is string => typeof k === 'string' && VALID_KINDS.has(k);
+
+  interface AuthCtx {
+    uid: string;
+    email?: string;
+    email_verified?: boolean;
+  }
+
+  const isAdmin = (auth: AuthCtx | null): boolean =>
+    Boolean(
+      auth &&
+        typeof auth.email === 'string' &&
+        auth.email_verified === true &&
+        isValidId(auth.uid) &&
+        auth.email.toLowerCase() === 'linhnk2013@gmail.com'
+    );
+
+  const activePointers = new Map<string, { activeVersionId: string }>([
+    ['ecovis', { activeVersionId: 'ecovis_20261130_active' }],
+    ['state_price', { activeVersionId: 'state_20261130_active' }],
+  ]);
+
+  const isVersionNotActive = (datasetKind: unknown, versionId: unknown): boolean => {
+    if (!isValidDatasetKind(datasetKind) || !isValidVersionId(versionId)) return false;
+    const ptr = activePointers.get(datasetKind);
+    return !ptr || ptr.activeVersionId !== versionId;
+  };
+
+  const canDeleteRecord = (auth: AuthCtx | null, recordId: string, existing: Record<string, unknown>): boolean =>
+    isAdmin(auth) &&
+    isValidId(recordId) &&
+    'datasetKind' in existing &&
+    'versionId' in existing &&
+    isVersionNotActive(existing.datasetKind, existing.versionId);
+
+  const canDeleteVersion = (auth: AuthCtx | null, versionId: string, existing: Record<string, unknown>): boolean =>
+    isAdmin(auth) &&
+    isValidVersionId(versionId) &&
+    'datasetKind' in existing &&
+    'versionId' in existing &&
+    existing.versionId === versionId &&
+    isVersionNotActive(existing.datasetKind, versionId);
+
+  const canDeleteProtectedCollection = (_collection: 'active_versions' | 'activation_history' | 'dataset_categories') =>
+    false;
+
+  const adminAuth: AuthCtx = { uid: 'admin_uid_01', email: 'linhnk2013@gmail.com', email_verified: true };
+  const unverifiedAdminAuth: AuthCtx = { uid: 'admin_uid_01', email: 'linhnk2013@gmail.com', email_verified: false };
+  const normalUserAuth: AuthCtx = { uid: 'user_uid_02', email: 'viewer@example.com', email_verified: true };
+
+  // Matrix cases required by Gate 2.2.10 Task 7:
+  // 1. Admin delete record of inactive version -> ALLOW
+  assert.equal(
+    canDeleteRecord(adminAuth, 'rec_eco_old_1', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261129003646_8e7p',
+    }),
+    true
+  );
+  // 2. Normal user / unauthenticated / unverified email delete record -> DENY
+  assert.equal(
+    canDeleteRecord(normalUserAuth, 'rec_eco_old_1', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261129003646_8e7p',
+    }),
+    false
+  );
+  assert.equal(
+    canDeleteRecord(null, 'rec_eco_old_1', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261129003646_8e7p',
+    }),
+    false
+  );
+  assert.equal(
+    canDeleteRecord(unverifiedAdminAuth, 'rec_eco_old_1', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261129003646_8e7p',
+    }),
+    false
+  );
+  // 3. Admin delete record of ACTIVE version -> DENY
+  assert.equal(
+    canDeleteRecord(adminAuth, 'rec_eco_act_1', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261130_active',
+    }),
+    false
+  );
+  // 4. Admin delete metadata of inactive version -> ALLOW
+  assert.equal(
+    canDeleteVersion(adminAuth, 'ecovis_20261129003646_8e7p', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261129003646_8e7p',
+    }),
+    true
+  );
+  // 5. Admin delete metadata of ACTIVE version -> DENY
+  assert.equal(
+    canDeleteVersion(adminAuth, 'ecovis_20261130_active', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261130_active',
+    }),
+    false
+  );
+  // 6. Admin delete active_versions -> DENY
+  assert.equal(canDeleteProtectedCollection('active_versions'), false);
+  // 7. Admin delete activation_history -> DENY
+  assert.equal(canDeleteProtectedCollection('activation_history'), false);
+  // 8. Invalid datasetKind / missing datasetKind / missing versionId / mismatched versionId -> DENY
+  assert.equal(
+    canDeleteRecord(adminAuth, 'rec_bad_1', { datasetKind: 'invalid_kind', versionId: 'ecovis_20261129003646_8e7p' }),
+    false
+  );
+  assert.equal(canDeleteRecord(adminAuth, 'rec_bad_2', { versionId: 'ecovis_20261129003646_8e7p' }), false);
+  assert.equal(canDeleteRecord(adminAuth, 'rec_bad_3', { datasetKind: 'ecovis' }), false);
+  assert.equal(
+    canDeleteVersion(adminAuth, 'ecovis_20261129003646_8e7p', {
+      datasetKind: 'ecovis',
+      versionId: 'ecovis_20261130_active',
+    }),
+    false
+  );
+  // 9. Admin delete inactive version when active_versions/{kind} does not exist yet (market_survey) -> ALLOW
+  assert.equal(
+    canDeleteVersion(adminAuth, 'mkt_20261130_staging', {
+      datasetKind: 'market_survey',
+      versionId: 'mkt_20261130_staging',
+    }),
+    true
+  );
+
+  return '14/14 Allow/Deny matrix assertions passed (offline policy simulation)';
 });
 
 let failed = 0;

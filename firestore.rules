@@ -75,6 +75,17 @@ service cloud.firestore {
         && request.auth.token.email.lower() == 'linhnk2013@gmail.com';
     }
 
+    // Gate 2.2.10: Verifies that (datasetKind, versionId) is valid and NOT the currently active version.
+    // Fails closed (deny) when datasetKind or versionId is missing/invalid or matches activeVersionId.
+    function isVersionNotActive(datasetKind, versionId) {
+      return isValidDatasetKind(datasetKind)
+        && isValidVersionId(versionId)
+        && (
+          !exists(/databases/$(database)/documents/active_versions/$(datasetKind))
+          || get(/databases/$(database)/documents/active_versions/$(datasetKind)).data.activeVersionId != versionId
+        );
+    }
+
     // =========================================================================
     // 3. VALIDATION BLUEPRINTS (SYNCHRONIZED WITH firebase-blueprint.json)
     // =========================================================================
@@ -479,7 +490,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 4.3 Dataset Version Ledger (/dataset_versions/{versionId}) — Admin-only (PII isolated), terminal-locked, never deleted
+    // 4.3 Dataset Version Ledger (/dataset_versions/{versionId}) — Admin-only (PII isolated), terminal-locked; deletable by Admin ONLY when inactive
     match /dataset_versions/{versionId} {
       allow get: if isAdmin() && isValidVersionId(versionId);
       allow list: if isAdmin()
@@ -525,10 +536,16 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if false;
+      // Gate 2.2.10: Admin may delete version metadata ONLY when NOT currently active
+      allow delete: if isAdmin()
+        && isValidVersionId(versionId)
+        && 'datasetKind' in existing()
+        && 'versionId' in existing()
+        && existing().versionId == versionId
+        && isVersionNotActive(existing().datasetKind, versionId);
     }
 
-    // 4.4 Dataset Records (/dataset_records/{recordId}) — Immutable non-PII land price records
+    // 4.4 Dataset Records (/dataset_records/{recordId}) — Immutable non-PII land price records; deletable by Admin ONLY when parent version is inactive
     match /dataset_records/{recordId} {
       allow get: if isValidId(recordId)
         && (
@@ -556,7 +573,13 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/dataset_versions/$(incoming().versionId)).data.commitState == 'staging';
 
       allow update: if false;
-      allow delete: if false;
+
+      // Gate 2.2.10: Admin may delete records ONLY for versions that are NOT currently active
+      allow delete: if isAdmin()
+        && isValidId(recordId)
+        && 'datasetKind' in existing()
+        && 'versionId' in existing()
+        && isVersionNotActive(existing().datasetKind, existing().versionId);
     }
 
     // 4.5 Activation & Rollback Audit Log (/activation_history/{eventId}) — Admin-only, append-only immutable

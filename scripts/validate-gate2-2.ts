@@ -2986,6 +2986,168 @@ async function runGate22Verification(): Promise<void> {
     `2.2.9.1-3 Hợp nhất trọn vẹn 8 địa bàn (${expectedTotalState8} NN + ${expectedTotalEcovis8} ECOVIS, 0 trùng mã), re-import bảo toàn 7 địa bàn còn lại + tọa độ GPS + nhận diện metadata 3 địa bàn mới`
   );
 
+  // =========================================================================
+  // GATE 2.2.10 — FIRESTORE ADMIN DELETE PERMISSION & SAFE BATCH RETRY AUDIT
+  // =========================================================================
+  console.log('\n--- GATE 2.2.10: ADMIN DELETE RULES & PARTIAL-BATCH RETRY SAFETY ---');
+
+  // 2.2.10-1: Multi-batch (>400 records) partial failure on batch 2 -> stops, keeps metadata, safe retry succeeds!
+  const multiVersions = new Map<string, Record<string, unknown>>([
+    ['ecovis_20261129003646_8e7p', { versionId: 'ecovis_20261129003646_8e7p', datasetKind: 'ecovis', commitState: 'committed' }],
+    ['ecovis_active_v2', { versionId: 'ecovis_active_v2', datasetKind: 'ecovis', commitState: 'committed' }],
+  ]);
+  const multiActive = new Map<string, Record<string, unknown>>([
+    ['ecovis', { datasetKind: 'ecovis', activeVersionId: 'ecovis_active_v2' }],
+  ]);
+  const multiRecords = new Map<string, { datasetKind: string; versionId: string }>();
+  for (let i = 1; i <= 520; i += 1) {
+    multiRecords.set(`eco_old_${i}`, { datasetKind: 'ecovis', versionId: 'ecovis_20261129003646_8e7p' });
+  }
+  multiRecords.set('eco_active_keep_1', { datasetKind: 'ecovis', versionId: 'ecovis_active_v2' });
+
+  let failOnceOnSecondBatch = true;
+  let batchCalls = 0;
+  let maxBatchSizeSeen = 0;
+  const multiAdapter: FirestoreVersionDeleteAdapter = {
+    assertAdmin: () => ({ uid: 'admin_uid', email: 'linhnk2013@gmail.com' }),
+    getVersionDoc: async (id) => ({ exists: multiVersions.has(id), data: multiVersions.get(id) ?? null }),
+    getActivePointerDoc: async (kind) => ({ exists: multiActive.has(kind), data: multiActive.get(kind) ?? null }),
+    switchActivePointerToFallback: async () => {
+      throw new Error('Should not switch active pointer for inactive version');
+    },
+    listRecordIdsForVersion: async (kind, versionId) =>
+      Array.from(multiRecords.entries())
+        .filter(([, v]) => v.datasetKind === kind && v.versionId === versionId)
+        .map(([k]) => k),
+    deleteRecordBatch: async (ids) => {
+      batchCalls += 1;
+      if (ids.length > maxBatchSizeSeen) maxBatchSizeSeen = ids.length;
+      if (failOnceOnSecondBatch && batchCalls === 2) {
+        failOnceOnSecondBatch = false;
+        throw new Error('Network unavailable during batch 2');
+      }
+      ids.forEach((id) => multiRecords.delete(id));
+    },
+    countRemainingRecordsForVersion: async (kind, versionId) =>
+      Array.from(multiRecords.values()).filter((v) => v.datasetKind === kind && v.versionId === versionId).length,
+    deleteVersionDoc: async (id) => {
+      multiVersions.delete(id);
+    },
+  };
+
+  let partialBatchErrMsg = '';
+  try {
+    await deleteDatasetVersionSafely(
+      { datasetKind: 'ecovis', versionId: 'ecovis_20261129003646_8e7p' },
+      { adapter: multiAdapter }
+    );
+  } catch (err) {
+    partialBatchErrMsg = err instanceof Error ? err.message : String(err);
+  }
+
+  const afterPartialMetaPreserved = multiVersions.has('ecovis_20261129003646_8e7p');
+  const afterPartialRemainingOld = Array.from(multiRecords.values()).filter(
+    (v) => v.versionId === 'ecovis_20261129003646_8e7p'
+  ).length;
+
+  // Retry deleting the same version -> deletes remaining 120 records & metadata; active version record untouched!
+  const retryRes = await deleteDatasetVersionSafely(
+    { datasetKind: 'ecovis', versionId: 'ecovis_20261129003646_8e7p' },
+    { adapter: multiAdapter }
+  );
+
+  assert(
+    maxBatchSizeSeen === 400 &&
+      partialBatchErrMsg.includes('đã xóa 400 bản ghi') &&
+      partialBatchErrMsg.includes('Metadata phiên bản ĐƯỢC GIỮ NGUYÊN') &&
+      afterPartialMetaPreserved === true &&
+      afterPartialRemainingOld === 120 &&
+      retryRes.deletedRecordCount === 120 &&
+      !multiVersions.has('ecovis_20261129003646_8e7p') &&
+      multiVersions.has('ecovis_active_v2') &&
+      multiRecords.has('eco_active_keep_1'),
+    '2.2.10-1 Batch >400 dòng: lỗi giữa chừng dừng ngay (<=400/batch), giữ metadata, báo đúng 400 dòng đã xóa và retry xóa nốt 120 dòng + metadata mà không ảnh hưởng phiên bản khác'
+  );
+
+  // 2.2.10-2: Mid-delete activation race condition + invalid datasetKind/versionId + mismatched versionId
+  const raceVersions = new Map<string, Record<string, unknown>>([
+    ['eco_race_v1', { versionId: 'eco_race_v1', datasetKind: 'ecovis', commitState: 'committed' }],
+    ['eco_mismatch', { versionId: 'eco_other_id', datasetKind: 'ecovis', commitState: 'committed' }],
+  ]);
+  const raceActive = new Map<string, Record<string, unknown>>([
+    ['ecovis', { datasetKind: 'ecovis', activeVersionId: 'eco_other_active' }],
+  ]);
+  const raceRecords = new Map<string, { datasetKind: string; versionId: string }>();
+  for (let i = 1; i <= 450; i += 1) {
+    raceRecords.set(`race_${i}`, { datasetKind: 'ecovis', versionId: 'eco_race_v1' });
+  }
+  let raceBatchCount = 0;
+  const raceAdapter: FirestoreVersionDeleteAdapter = {
+    assertAdmin: () => ({ uid: 'admin_uid', email: 'linhnk2013@gmail.com' }),
+    getVersionDoc: async (id) => ({ exists: raceVersions.has(id), data: raceVersions.get(id) ?? null }),
+    getActivePointerDoc: async (kind) => ({ exists: raceActive.has(kind), data: raceActive.get(kind) ?? null }),
+    switchActivePointerToFallback: async () => {
+      throw new Error('Unexpected switch');
+    },
+    listRecordIdsForVersion: async (kind, versionId) =>
+      Array.from(raceRecords.entries())
+        .filter(([, v]) => v.datasetKind === kind && v.versionId === versionId)
+        .map(([k]) => k),
+    deleteRecordBatch: async (ids) => {
+      raceBatchCount += 1;
+      ids.forEach((id) => raceRecords.delete(id));
+      // Simulate another Admin tab activating eco_race_v1 right after batch 1 completes!
+      if (raceBatchCount === 1) {
+        raceActive.set('ecovis', { datasetKind: 'ecovis', activeVersionId: 'eco_race_v1' });
+      }
+    },
+    countRemainingRecordsForVersion: async (kind, versionId) =>
+      Array.from(raceRecords.values()).filter((v) => v.datasetKind === kind && v.versionId === versionId).length,
+    deleteVersionDoc: async (id) => {
+      raceVersions.delete(id);
+    },
+  };
+
+  let raceCaught = false;
+  try {
+    await deleteDatasetVersionSafely({ datasetKind: 'ecovis', versionId: 'eco_race_v1' }, { adapter: raceAdapter });
+  } catch (err) {
+    raceCaught =
+      err instanceof Error &&
+      err.message.includes('vừa được kích hoạt lại trong lúc đang xóa') &&
+      raceVersions.has('eco_race_v1') &&
+      raceRecords.size === 50;
+  }
+
+  let invalidKindBlocked = false;
+  try {
+    await deleteDatasetVersionSafely(
+      { datasetKind: 'invalid_kind' as unknown as 'ecovis', versionId: 'eco_race_v1' },
+      { adapter: raceAdapter }
+    );
+  } catch (err) {
+    invalidKindBlocked = err instanceof Error && err.message.includes('Nhóm dữ liệu không hợp lệ');
+  }
+
+  let malformedIdBlocked = false;
+  try {
+    await deleteDatasetVersionSafely({ datasetKind: 'ecovis', versionId: '../bad/id' }, { adapter: raceAdapter });
+  } catch (err) {
+    malformedIdBlocked = err instanceof Error && err.message.includes('Mã phiên bản cần xóa không hợp lệ');
+  }
+
+  let mismatchIdBlocked = false;
+  try {
+    await deleteDatasetVersionSafely({ datasetKind: 'ecovis', versionId: 'eco_mismatch' }, { adapter: raceAdapter });
+  } catch (err) {
+    mismatchIdBlocked = err instanceof Error && err.message.includes('trường versionId không khớp');
+  }
+
+  assert(
+    raceCaught && invalidKindBlocked && malformedIdBlocked && mismatchIdBlocked,
+    '2.2.10-2 Phát hiện race condition kích hoạt lại giữa batch (dừng ngay, giữ metadata) và chặn sai datasetKind, versionId sai định dạng, versionId không khớp metadata'
+  );
+
   console.log('\n==================================================================');
   console.log(`TOTAL PASSED: ${passedCount} | TOTAL FAILED: ${failedCount}`);
   console.log('==================================================================');
