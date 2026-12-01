@@ -24,15 +24,29 @@ import {
 } from '../src/components/modules/RoadSegmentAdminPanel';
 import {
   extractValidatedExifGps,
+  isSupportedPhotoFile,
   NO_GPS_INFO_MESSAGE,
   parseNumericCoord,
   PHOTO_DEVICE_CAMERA_INSTRUCTION,
+  PHOTO_FILE_INPUT_ACCEPT,
   PHOTO_SELECT_BUTTON_LABEL,
   resolveManualAddressPanelState,
   resolveNextCoordSourceAfterEdit,
   resolveOcrCoordinateState,
   type ManualAddressSnapshot,
 } from '../src/components/modules/QuickLookupModule';
+import {
+  formatShortLocalityLabel,
+  formatShortLocalityText,
+} from '../src/components/modules/DataManagementModule';
+import {
+  buildManualAddressGeocodeQueries,
+  buildManualAddressKey,
+  geocodeManualAddressInKhanhHoa,
+} from '../src/utils/manualAddressGeocoder';
+import {
+  resolveLegacyAutoFillFromCurrentUnit,
+} from '../src/constants/khanhHoaAdminUnitsCurrent';
 import {
   EMPTY_MARKET_REFERENCE_TEXT,
   filterRecordsByLandPosition,
@@ -1615,13 +1629,14 @@ async function runGate22Verification(): Promise<void> {
     '2.2.5-E1.2 Ảnh Take Photo không có EXIF GPS (hoặc tọa độ 0,0 / ngoài biên) không tự tạo tọa độ giả và hiển thị thông báo rõ ràng'
   );
 
-  // Verify <input type="file" accept="image/*" /> preserves all 3 iOS choices (no forced capture attribute)
+  // Verify <input type="file" accept={PHOTO_FILE_INPUT_ACCEPT} /> uses explicit saved-image extensions/MIMEs (no wildcard image/* and no capture attribute)
   const fileInputMatch = quickLookupSource.match(/<input[\s\S]*?ref=\{fileInputRef\}[\s\S]*?\/>/);
   assert(
     Boolean(fileInputMatch) &&
-      fileInputMatch![0].includes('accept="image/*"') &&
+      fileInputMatch![0].includes('accept={PHOTO_FILE_INPUT_ACCEPT}') &&
+      !fileInputMatch![0].includes('accept="image/*"') &&
       !fileInputMatch![0].includes('capture='),
-    '2.2.5-E1.3 Nút gửi ảnh giữ nguyên 3 lựa chọn trên iOS (Photo Library, Take Photo, Choose File) — không ép thuộc tính capture'
+    '2.2.5-E1.3 Input chọn ảnh sử dụng PHOTO_FILE_INPUT_ACCEPT tường minh (không dùng wildcard image/* và không ép thuộc tính capture)'
   );
 
   // E1.4 GeoSnapCamera standard 1-line and 2-line formats + trailing degree symbol (° / º / * / misread o/O)
@@ -3640,9 +3655,9 @@ async function runGate22Verification(): Promise<void> {
     PHOTO_SELECT_BUTTON_LABEL === 'Chọn ảnh chụp vị trí đất' &&
     quickLookupSrc227.includes('PHOTO_SELECT_BUTTON_LABEL');
   const hasExactCameraInstruction =
-    PHOTO_DEVICE_CAMERA_INSTRUCTION ===
-      'Vui lòng dùng ứng dụng Camera của thiết bị để chụp ảnh vị trí đất, bật quyền truy cập vị trí cho Camera và lưu ảnh vào thiết bị trước khi tải lên.' &&
-    quickLookupSrc227.includes('PHOTO_DEVICE_CAMERA_INSTRUCTION');
+    PHOTO_DEVICE_CAMERA_INSTRUCTION.includes(
+      'Vui lòng dùng ứng dụng Camera của thiết bị để chụp ảnh vị trí đất'
+    ) && quickLookupSrc227.includes('PHOTO_DEVICE_CAMERA_INSTRUCTION');
   const hasUnconditionalNoGpsNotice =
     NO_GPS_INFO_MESSAGE ===
       'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.' &&
@@ -3658,7 +3673,7 @@ async function runGate22Verification(): Promise<void> {
     '2.2.7-2 Input ảnh: giữ nhãn "Chọn ảnh chụp vị trí đất", hiển thị hướng dẫn dùng ứng dụng Camera thiết bị, không có capture/getUserMedia, và hiển thị thông báo khi ảnh không có EXIF GPS'
   );
 
-  // 2.2.7-T3 & T4: Result UI Simplification & Market Source Configuration Visibility/Order
+  // 2.2.7-T3 & T4 (updated for Gate 2.2.8 Task 4): Result UI Simplification & Market Source Configuration Links Intact
   const parcelCardSrc227 = fs.readFileSync(
     new URL('../src/components/modules/ParcelMapAndSegmentCard.tsx', import.meta.url),
     'utf8'
@@ -3671,9 +3686,6 @@ async function runGate22Verification(): Promise<void> {
   const idxState227 = segmentPriceTablesSlice.indexOf('<span>BẢNG GIÁ ĐẤT NHÀ NƯỚC</span>');
   const idxEcovis227 = segmentPriceTablesSlice.indexOf('<span>KHẢO SÁT ECOVIS</span>');
   const idxMarket227 = segmentPriceTablesSlice.indexOf('<span>GIÁ THỊ TRƯỜNG (THAM KHẢO)</span>');
-  const idxConfigSources227 = segmentPriceTablesSlice.indexOf(
-    'Nguồn dữ liệu thị trường Admin đã cấu hình'
-  );
   const idxOpenSourceLink227 = segmentPriceTablesSlice.indexOf('Mở nguồn');
   const idxEmptyMarket227 = segmentPriceTablesSlice.indexOf('EMPTY_MARKET_REFERENCE_TEXT');
   const idxWebSearch227 = segmentPriceTablesSlice.indexOf('Tìm kiếm giá thị trường trên web');
@@ -3687,11 +3699,6 @@ async function runGate22Verification(): Promise<void> {
     '2.2.7-3 Giao diện kết quả tối giản: gộp thành 1 khung banking-card thống nhất với đường kẻ mảnh, giữ đúng thứ tự Vị trí đất -> BẢNG GIÁ ĐẤT NHÀ NƯỚC -> KHẢO SÁT ECOVIS -> GIÁ THỊ TRƯỜNG (THAM KHẢO)'
   );
 
-  // Verify Task 4.4 order inside GIÁ THỊ TRƯỜNG (THAM KHẢO):
-  // 1. Tiêu đề GIÁ THỊ TRƯỜNG (THAM KHẢO)
-  // 2. Nguồn dữ liệu thị trường Admin đã cấu hình + Danh sách nguồn + trạng thái + Mở nguồn
-  // 3. Danh sách tin rao phù hợp hoặc Empty state ("Chưa có số liệu về giá trị thị trường.")
-  // 4. Tìm kiếm giá thị trường trên web
   const marketSourcesEvaluatedWithZeroListings = searchMarketSurveyListings([], {
     latitude: 12.0065,
     longitude: 108.9432,
@@ -3717,11 +3724,10 @@ async function runGate22Verification(): Promise<void> {
   });
 
   assert(
-    idxMarket227 < idxConfigSources227 &&
-      idxConfigSources227 < idxOpenSourceLink227 &&
+    idxMarket227 < idxOpenSourceLink227 &&
       idxOpenSourceLink227 < idxEmptyMarket227 &&
       idxEmptyMarket227 < idxWebSearch227 &&
-      !parcelCardSrc227.includes('configuredSourceStatuses.length > 0 &&') &&
+      !parcelCardSrc227.includes('Nguồn dữ liệu thị trường Admin đã cấu hình') &&
       parcelCardSrc227.includes('{src.reason}') &&
       marketSourcesEvaluatedWithZeroListings.configuredSourceStatuses.length === 3 &&
       marketSourcesEvaluatedWithZeroListings.configuredSourceStatuses.every(
@@ -3732,7 +3738,326 @@ async function runGate22Verification(): Promise<void> {
           s.reason.length > 0
       ) &&
       marketSourcesEvaluatedWhenEmptyConfig.configuredSourceStatuses.length === 0,
-    '2.2.7-4 Mục "Nguồn dữ liệu thị trường Admin đã cấu hình" luôn hiển thị ngay dưới tiêu đề GIÁ THỊ TRƯỜNG (THAM KHẢO) trong mọi trường hợp (có tin rao, 0 tin rao, nguồn hạn chế truy cập, không hardcode URL giả)'
+    '2.2.7-4 & 2.2.8-4 Phần GIÁ THỊ TRƯỜNG (THAM KHẢO): bỏ dòng "Nguồn dữ liệu thị trường Admin đã cấu hình (N)" trên giao diện nhưng giữ nguyên danh sách nguồn, nút Mở nguồn, trạng thái nguồn và empty state'
+  );
+
+  // ---------------------------------------------------------------------------
+  // 21. GATE 2.2.8 — QUICK LOOKUP & ADMIN UI REFINEMENT (TASKS 1–7)
+  // ---------------------------------------------------------------------------
+  console.log('\n21. Gate 2.2.8 — Quick Lookup & Admin UI Refinement (Tasks 1–7):');
+
+  // 2.2.8-T1: iPhone / Mobile Photo Input Refinement & No Direct Camera / No Device GPS
+  const hasExplicitSavedPhotoAccept =
+    PHOTO_FILE_INPUT_ACCEPT ===
+      '.jpg,.jpeg,.png,.heic,.heif,.webp,image/jpeg,image/png,image/heic,image/heif,image/webp' &&
+    quickLookupSrc227.includes('accept={PHOTO_FILE_INPUT_ACCEPT}') &&
+    !quickLookupSrc227.includes('accept="image/*"');
+  const hasNoNavigatorGeolocation = !quickLookupSrc227.includes('navigator.geolocation');
+  const photoValidationWorks =
+    isSupportedPhotoFile({ name: 'IMG_2026.HEIC', type: 'image/heic' }) &&
+    isSupportedPhotoFile({ name: 'land_photo.jpg', type: 'image/jpeg' }) &&
+    isSupportedPhotoFile({ name: 'iphone_photo.HEIF', type: '' }) &&
+    !isSupportedPhotoFile({ name: 'document.pdf', type: 'application/pdf' }) &&
+    !isSupportedPhotoFile({ name: 'video.mp4', type: 'video/mp4' });
+
+  assert(
+    hasExplicitSavedPhotoAccept &&
+      hasNoCaptureAttr &&
+      hasNoGetUserMedia &&
+      hasNoNavigatorGeolocation &&
+      photoValidationWorks &&
+      NO_GPS_INFO_MESSAGE ===
+        'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.',
+    '2.2.8-1 Luồng chọn ảnh: sử dụng PHOTO_FILE_INPUT_ACCEPT tường minh, kiểm tra định dạng file ảnh hợp lệ (isSupportedPhotoFile), không có capture/getUserMedia/navigator.geolocation, giữ nguyên EXIF GPS + OCR + thông báo NO_GPS_INFO_MESSAGE'
+  );
+
+  // 2.2.8-T2: Manual Address Forward Geocoding -> Map Display, Failure Guard, & Race-Condition Safety
+  const sampleSegKey = buildSegmentKey({
+    canonicalDistrict: 'Huyện Khánh Sơn',
+    canonicalWard: 'Thị trấn Tô Hạp',
+    streetName: 'Lê Duẩn',
+    startPoint: 'Cầu Tô Hạp',
+    endPoint: 'đường Ngô Quyền',
+    rawRoadSegment: 'Từ giáp Cầu Tô Hạp đến giáp đường Ngô Quyền',
+  });
+  const sampleGeocoderAnchors: VerifiedSegmentAnchor[] = [
+    {
+      segmentKey: sampleSegKey,
+      anchorHash: computeAnchorHash(sampleSegKey),
+      startLat: 12.0052,
+      startLng: 108.9401,
+      endLat: 12.0068,
+      endLng: 108.9425,
+      verifiedAt: '2026-11-30T00:00:00.000Z',
+      verifiedBy: 'linhnk2013@gmail.com',
+    },
+  ];
+  const sampleGeocoderDatasetRecords = [
+    {
+      districtCity: 'Thành phố Nha Trang',
+      wardCommune: 'Phường Lộc Thọ',
+      streetName: 'Trần Phú',
+      roadSegment: 'Từ cầu Trần Phú đến Hoàng Diệu',
+      latitude: 12.2388,
+      longitude: 109.1967,
+    },
+  ];
+
+  // 2A. Resolve from verified anchor
+  const geocodeFromAnchor = await geocodeManualAddressInKhanhHoa(
+    {
+      streetName: 'Lê Duẩn',
+      wardCommune: 'Thị trấn Tô Hạp',
+      districtCity: 'Huyện Khánh Sơn',
+      currentAdminUnit: 'Xã Khánh Sơn',
+    },
+    {
+      verifiedAnchors: sampleGeocoderAnchors,
+      datasetRecords: sampleGeocoderDatasetRecords,
+      nominatimSearchFn: async () => {
+        throw new Error('Should not call Nominatim when verified anchor matches');
+      },
+    }
+  );
+
+  // 2B. Resolve from OpenStreetMap Nominatim when no local anchor/record has coordinates
+  const geocodeFromNominatim = await geocodeManualAddressInKhanhHoa(
+    {
+      streetName: 'Thái Nguyên',
+      wardCommune: 'Phường Phước Tân',
+      districtCity: 'Thành phố Nha Trang',
+      currentAdminUnit: 'Phường Nha Trang',
+    },
+    {
+      verifiedAnchors: [],
+      datasetRecords: [],
+      nominatimSearchFn: async () => ({
+        ok: true,
+        errorMessage: null,
+        fromCache: false,
+        candidates: [
+          {
+            id: 'nom_nt_thainguyen_1',
+            lat: 12.24512,
+            lng: 109.19123,
+            label:
+              'Đường Thái Nguyên, Phường Phước Tân, Thành phố Nha Trang, Tỉnh Khánh Hòa, Việt Nam',
+            detail: 'Phường Phước Tân, Thành phố Nha Trang, Tỉnh Khánh Hòa',
+            source: 'nominatim_poi',
+            confidence: 'medium',
+          },
+        ],
+      }),
+    }
+  );
+
+  // 2C. Not found -> must NEVER fabricate coordinates
+  const geocodeNotFound = await geocodeManualAddressInKhanhHoa(
+    {
+      streetName: 'Đường Không Tồn Tại XYZ 9999',
+      wardCommune: 'Phường Lộc Thọ',
+      districtCity: 'Thành phố Nha Trang',
+    },
+    {
+      verifiedAnchors: [],
+      datasetRecords: [],
+      nominatimSearchFn: async () => ({
+        ok: true,
+        errorMessage: null,
+        fromCache: false,
+        candidates: [],
+      }),
+    }
+  );
+
+  // 2D. Pre-aborted signal (race-condition cancellation when user types new address)
+  const preAbortedController = new AbortController();
+  preAbortedController.abort();
+  const geocodeAborted = await geocodeManualAddressInKhanhHoa(
+    {
+      streetName: 'Trần Phú',
+      districtCity: 'Thành phố Nha Trang',
+    },
+    {
+      signal: preAbortedController.signal,
+    }
+  );
+
+  const geocodeQueriesBuilt = buildManualAddressGeocodeQueries({
+    streetName: 'Lê Duẩn',
+    wardCommune: 'Thị trấn Tô Hạp',
+    districtCity: 'Huyện Khánh Sơn',
+  });
+  const manualAddressKeyStable =
+    buildManualAddressKey({
+      streetName: 'Lê Duẩn',
+      wardCommune: 'Thị trấn Tô Hạp',
+      districtCity: 'Huyện Khánh Sơn',
+    }) ===
+    buildManualAddressKey({
+      streetName: '  Lê Duẩn ',
+      wardCommune: 'Thị trấn Tô Hạp',
+      districtCity: 'Huyện Khánh Sơn',
+    });
+
+  assert(
+    geocodeFromAnchor.status === 'resolved' &&
+      geocodeFromAnchor.provider === 'verified_anchor' &&
+      geocodeFromAnchor.latitude !== null &&
+      Math.abs(geocodeFromAnchor.latitude - 12.006) < 0.001 &&
+      geocodeFromNominatim.status === 'resolved' &&
+      geocodeFromNominatim.provider === 'nominatim_osm' &&
+      geocodeFromNominatim.latitude === 12.24512 &&
+      geocodeFromNominatim.longitude === 109.19123 &&
+      geocodeNotFound.status === 'not_found' &&
+      geocodeNotFound.latitude === null &&
+      geocodeNotFound.longitude === null &&
+      geocodeAborted.status === 'error' &&
+      geocodeAborted.latitude === null &&
+      geocodeAborted.longitude === null &&
+      geocodeQueriesBuilt.length >= 2 &&
+      manualAddressKeyStable,
+    '2.2.8-2 Nhập địa chỉ thủ công -> Geocoding & Bản đồ: trả về tọa độ hợp lệ (Anchor / Dataset / OSM Nominatim), không tự tạo tọa độ giả khi không tìm thấy, và hủy request cũ bằng AbortController khi nhập liên tiếp'
+  );
+
+  // 2.2.8-T3: Auto-fill Legacy Address from Current Administrative Unit (Grounded & Non-Overwriting)
+  // 3A. Choosing "Xã Khánh Sơn" with street "Lê Duẩn" uniquely disambiguates legacy ward "Thị trấn Tô Hạp"
+  const autoFillKhanhSonWithStreet = resolveLegacyAutoFillFromCurrentUnit({
+    currentAdminUnit: 'Xã Khánh Sơn',
+    existingLegacyDistrict: '',
+    existingLegacyWard: '',
+    userConfirmedLegacyDistrict: false,
+    userConfirmedLegacyWard: false,
+    streetName: 'Lê Duẩn',
+    datasetRecords: [
+      {
+        districtCity: 'Huyện Khánh Sơn',
+        wardCommune: 'Thị trấn Tô Hạp',
+        streetName: 'Lê Duẩn',
+      },
+    ],
+  });
+
+  // 3B. Choosing "Phường Nha Trang" without street or hint fills district "Thành phố Nha Trang" but does NOT guess among 5 merged wards
+  const autoFillNhaTrangAmbiguousWard = resolveLegacyAutoFillFromCurrentUnit({
+    currentAdminUnit: 'Phường Nha Trang',
+    existingLegacyDistrict: '',
+    existingLegacyWard: '',
+    userConfirmedLegacyDistrict: false,
+    userConfirmedLegacyWard: false,
+  });
+
+  // 3C. Choosing "Phường Nha Trang" with reverseGeo/OCR hint "Phường Lộc Thọ" fills both district and grounded ward
+  const autoFillNhaTrangWithHint = resolveLegacyAutoFillFromCurrentUnit({
+    currentAdminUnit: 'Phường Nha Trang',
+    existingLegacyDistrict: '',
+    existingLegacyWard: '',
+    userConfirmedLegacyDistrict: false,
+    userConfirmedLegacyWard: false,
+    hintLegacyWard: 'Phường Lộc Thọ',
+  });
+
+  // 3D. Never overwrite user-confirmed legacy district or legacy ward
+  const autoFillRespectsUserConfirmed = resolveLegacyAutoFillFromCurrentUnit({
+    currentAdminUnit: 'Xã Khánh Sơn',
+    existingLegacyDistrict: 'Thành phố Cam Ranh',
+    existingLegacyWard: 'Phường Cam Nghĩa',
+    userConfirmedLegacyDistrict: true,
+    userConfirmedLegacyWard: true,
+    hintLegacyWard: 'Thị trấn Tô Hạp',
+  });
+
+  // 3E. Ninh Thuận (cũ) unit has no Khánh Hòa legacy mapping -> keeps empty without guessing
+  const autoFillNinhThuanNoGuess = resolveLegacyAutoFillFromCurrentUnit({
+    currentAdminUnit: 'Phường Phan Rang',
+    existingLegacyDistrict: '',
+    existingLegacyWard: '',
+    userConfirmedLegacyDistrict: false,
+    userConfirmedLegacyWard: false,
+  });
+
+  assert(
+    autoFillKhanhSonWithStreet.nextDistrictCity === 'Huyện Khánh Sơn' &&
+      autoFillKhanhSonWithStreet.nextWardCommune === 'Thị trấn Tô Hạp' &&
+      autoFillKhanhSonWithStreet.autoFilledWard &&
+      autoFillNhaTrangAmbiguousWard.nextDistrictCity === 'Thành phố Nha Trang' &&
+      autoFillNhaTrangAmbiguousWard.nextWardCommune === '' &&
+      !autoFillNhaTrangAmbiguousWard.autoFilledWard &&
+      autoFillNhaTrangWithHint.nextDistrictCity === 'Thành phố Nha Trang' &&
+      autoFillNhaTrangWithHint.nextWardCommune === 'Phường Lộc Thọ' &&
+      autoFillRespectsUserConfirmed.nextDistrictCity === 'Thành phố Cam Ranh' &&
+      autoFillRespectsUserConfirmed.nextWardCommune === 'Phường Cam Nghĩa' &&
+      !autoFillRespectsUserConfirmed.autoFilledDistrict &&
+      !autoFillRespectsUserConfirmed.autoFilledWard &&
+      autoFillRespectsUserConfirmed.preservedUserDistrict &&
+      autoFillRespectsUserConfirmed.preservedUserWard &&
+      autoFillNinhThuanNoGuess.nextDistrictCity === '' &&
+      autoFillNinhThuanNoGuess.nextWardCommune === '',
+    '2.2.8-3 Tự động điền địa chỉ cũ từ địa chỉ hiện hành: tự điền khi có căn cứ xác thực, không suy đoán khi 1 xã/phường mới gộp nhiều xã/phường cũ hoặc thuộc Ninh Thuận cũ, và không ghi đè dữ liệu người dùng đã xác nhận'
+  );
+
+  // 2.2.8-T5, T6, T7: Admin UI Simplification, Version Scroll Container, & Short Locality Names
+  const dataMgmtSrc228 = fs.readFileSync(
+    new URL('../src/components/modules/DataManagementModule.tsx', import.meta.url),
+    'utf8'
+  );
+
+  // Task 5.1: No canonicalDistrict subtitle inside Step 1 region selector buttons
+  const hasNoCanonicalDistrictSubtitle = !dataMgmtSrc228.includes('{region.canonicalDistrict}');
+  // Task 5.3: Tab renamed from "Nhập lẻ / Thị trường & Hệ số K" to "Giá thị trường"
+  const hasMarketPriceTabName =
+    !dataMgmtSrc228.includes('Nhập lẻ / Thị trường') &&
+    dataMgmtSrc228.includes('Giá thị trường');
+  // Task 5.2 & 5.4: Single dataset tab no longer renders 4 dataset buttons, version metadata form, or file upload picker
+  const hasNoSingleDatasetFormInMarketTab =
+    !dataMgmtSrc228.includes('id="adm-ver-label"') &&
+    !dataMgmtSrc228.includes('id="adm-source-doc"') &&
+    !dataMgmtSrc228.includes('Chọn tệp để kiểm lỗi') &&
+    dataMgmtSrc228.includes('id="adm-market-source-url"') &&
+    dataMgmtSrc228.includes('Lưu đường dẫn nguồn');
+
+  assert(
+    hasNoCanonicalDistrictSubtitle &&
+      hasMarketPriceTabName &&
+      hasNoSingleDatasetFormInMarketTab,
+    '2.2.8-5 Đơn giản hóa giao diện Nhập dữ liệu: bỏ chú thích loại địa danh dưới 8 địa bàn, đổi tên tab thành "Giá thị trường", bỏ nút Nhà nước/ECOVIS/Hệ số K và bỏ form tạo phiên bản/tải tệp khỏi tab Giá thị trường nhưng giữ nguyên cấu hình URL nguồn thị trường và Nhập Excel theo địa bàn'
+  );
+
+  // Task 6: Dedicated scrollable container for "Phiên bản" matching "Nhật ký cập nhật"
+  const hasVersionScrollContainer =
+    dataMgmtSrc228.includes(
+      'className="space-y-4 max-h-[420px] sm:max-h-[480px] lg:max-h-[540px] overflow-y-auto pr-1.5"'
+    ) &&
+    !dataMgmtSrc228.includes('scrollbar-none') &&
+    !dataMgmtSrc228.includes('no-scrollbar');
+
+  assert(
+    hasVersionScrollContainer,
+    '2.2.8-6 Mục "Phiên bản" có vùng cuộn riêng (max-h responsive + overflow-y-auto), giữ cố định tiêu đề bên ngoài và không ẩn thanh cuộn trên desktop'
+  );
+
+  // Task 7: Short locality names in "Phiên bản" and "Nhật ký cập nhật" (UI display only)
+  const shortLocalityChecks =
+    formatShortLocalityLabel('Xã Cam Lâm') === 'Cam Lâm' &&
+    formatShortLocalityLabel('Huyện Cam Lâm') === 'Cam Lâm' &&
+    formatShortLocalityLabel('Thành phố Nha Trang') === 'Nha Trang' &&
+    formatShortLocalityLabel('Thành phố Cam Ranh') === 'Cam Ranh' &&
+    formatShortLocalityLabel('Huyện Diên Khánh') === 'Diên Khánh' &&
+    formatShortLocalityLabel('Huyện Khánh Sơn') === 'Khánh Sơn' &&
+    formatShortLocalityLabel('Huyện Vạn Ninh') === 'Vạn Ninh' &&
+    formatShortLocalityLabel('Thị xã Ninh Hòa') === 'Ninh Hòa' &&
+    formatShortLocalityLabel('Huyện Khánh Vĩnh') === 'Khánh Vĩnh' &&
+    formatShortLocalityLabel('Toàn tỉnh Khánh Hòa') === 'Toàn tỉnh Khánh Hòa' &&
+    formatShortLocalityText(
+      'Khôi phục phiên bản theo địa bàn Huyện Khánh Sơn (giữ nguyên Thành phố Nha Trang, Xã Cam Lâm, Thị xã Ninh Hòa)'
+    ) ===
+      'Khôi phục phiên bản theo địa bàn Khánh Sơn (giữ nguyên Nha Trang, Cam Lâm, Ninh Hòa)';
+
+  assert(
+    shortLocalityChecks &&
+      dataMgmtSrc228.includes('formatShortLocalityLabel(metaDetails.regionLabel)') &&
+      dataMgmtSrc228.includes('formatShortLocalityText(evt.reason)'),
+    '2.2.8-7 Rút gọn tên địa danh hiển thị trong "Phiên bản" và "Nhật ký cập nhật" (bỏ tiền tố Xã/Huyện/Thành phố/Thị xã trên UI mà không sửa dữ liệu gốc Firestore hay khóa ActiveMap)'
   );
 
   console.log('\n==================================================================');

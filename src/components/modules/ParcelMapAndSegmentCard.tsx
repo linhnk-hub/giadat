@@ -148,7 +148,7 @@ function formatPriceRange(min: number | null, max: number | null): string {
 interface ParcelMapAndSegmentCardProps {
   latitude: number | null;
   longitude: number | null;
-  coordSource: 'exif' | 'ocr' | 'manual';
+  coordSource: 'exif' | 'ocr' | 'manual' | 'manual_address';
   currentUnitName?: string;
   districtCity: string;
   wardCommune: string;
@@ -166,6 +166,11 @@ interface ParcelMapAndSegmentCardProps {
   loadingMarketSources?: boolean;
   selectedLandPosition?: LandPositionOption | null;
   onSelectLandPosition?: (position: LandPositionOption | null) => void;
+  manualGeocodeStatus?: 'idle' | 'loading' | 'resolved' | 'not_found' | 'error';
+  manualGeocodeMessage?: string | null;
+  manualGeocodeDisplayName?: string | null;
+  onRetryManualGeocode?: () => void;
+  onEditManualAddress?: () => void;
 }
 
 function filterRecordByLandType(recordLandType: string, selectedLandType?: string): boolean {
@@ -326,9 +331,12 @@ export function resolveRoadSegmentSelectionState(params: {
   };
 }
 
-function getCoordSourceLabel(source: 'exif' | 'ocr' | 'manual'): string {
+function getCoordSourceLabel(
+  source: 'exif' | 'ocr' | 'manual' | 'manual_address'
+): string {
   if (source === 'exif') return 'GPS EXIF từ ảnh gốc';
   if (source === 'ocr') return 'Tọa độ OCR đọc từ chữ trên ảnh';
+  if (source === 'manual_address') return 'Định vị từ địa chỉ nhập thủ công (OpenStreetMap)';
   return 'Tọa độ nhập thủ công';
 }
 
@@ -353,6 +361,11 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   loadingMarketSources = false,
   selectedLandPosition,
   onSelectLandPosition,
+  manualGeocodeStatus = 'idle',
+  manualGeocodeMessage = null,
+  manualGeocodeDisplayName = null,
+  onRetryManualGeocode,
+  onEditManualAddress,
 }) => {
   const [internalSelectedKey, setInternalSelectedKey] = useState<string | null>(null);
   const [internalSelectedPosition, setInternalSelectedPosition] =
@@ -467,7 +480,8 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
         id: 'parcel_point',
         lat: latitude,
         lng: longitude,
-        label: 'Lô đất (GPS)',
+        label:
+          coordSource === 'manual_address' ? 'Vị trí địa chỉ tra cứu' : 'Lô đất (GPS)',
         variant: 'parcel',
       },
     ];
@@ -502,7 +516,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
     }
 
     return out;
-  }, [hasValidCoordinates, latitude, longitude, activeDisplayCandidate, segmentMatch]);
+  }, [hasValidCoordinates, latitude, longitude, coordSource, activeDisplayCandidate, segmentMatch]);
 
   const nearestRoad = segmentMatch?.nearestNamedOsmRoad ?? segmentMatch?.nearestOsmRoad ?? null;
   const proximityClass = segmentMatch?.roadProximityClass ?? 'outside_road';
@@ -560,7 +574,10 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   return (
     <div className="banking-card overflow-hidden divide-y divide-[#E2E5E9]">
       {/* SECTION A: VỊ TRÍ LÔ ĐẤT TRÊN BẢN ĐỒ */}
-      {hasValidCoordinates && latitude !== null && longitude !== null && (
+      {(hasValidCoordinates ||
+        manualGeocodeStatus === 'loading' ||
+        manualGeocodeStatus === 'not_found' ||
+        manualGeocodeStatus === 'error') && (
         <section>
           <div className="px-4 py-3 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
             <div className="flex items-center gap-2">
@@ -569,108 +586,184 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                 Vị trí lô đất trên bản đồ
               </h3>
             </div>
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#374151]">
-              <MapPin className="h-3 w-3 text-[#09a463]" />
-              {getCoordSourceLabel(coordSource)}
-            </span>
+            {hasValidCoordinates ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#374151]">
+                <MapPin className="h-3 w-3 text-[#09a463]" />
+                {getCoordSourceLabel(coordSource)}
+              </span>
+            ) : manualGeocodeStatus === 'loading' ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4B5563]">
+                <Loader2 className="h-3 w-3 animate-spin text-[#09a463]" />
+                Đang định vị địa chỉ...
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B45309]">
+                <AlertTriangle className="h-3 w-3" />
+                Chưa xác định được vị trí trên bản đồ
+              </span>
+            )}
           </div>
 
           <div className="p-4 sm:p-5 space-y-3.5">
-            {/* Minimalist Spatial Readout (divided by thin rules instead of nested boxes) */}
-            <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pb-3 border-b border-[#E2E5E9]">
-              <div>
-                <dt className="text-[11px] text-[#6B7280]">Điểm tọa độ GPS (WGS84)</dt>
-                <dd className="mt-0.5 font-mono font-semibold text-[#1F2429]">
-                  {latitude.toFixed(6)}, {longitude.toFixed(6)}
-                </dd>
-              </div>
+            {hasValidCoordinates && latitude !== null && longitude !== null ? (
+              <>
+                {/* Minimalist Spatial Readout (divided by thin rules instead of nested boxes) */}
+                <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pb-3 border-b border-[#E2E5E9]">
+                  <div>
+                    <dt className="text-[11px] text-[#6B7280]">
+                      {coordSource === 'manual_address'
+                        ? 'Tọa độ địa chỉ định vị (WGS84)'
+                        : 'Điểm tọa độ GPS (WGS84)'}
+                    </dt>
+                    <dd className="mt-0.5 font-mono font-semibold text-[#1F2429]">
+                      {latitude.toFixed(6)}, {longitude.toFixed(6)}
+                    </dd>
+                  </div>
 
-              <div>
-                <dt className="text-[11px] text-[#6B7280]">Tên đường</dt>
-                <dd className="mt-0.5 font-semibold text-[#1F2429]">
-                  {loadingOsm ? (
-                    <span className="inline-flex items-center gap-1 text-[#4B5563] font-normal">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      Đang đối chiếu OSM...
-                    </span>
-                  ) : nearestRoad?.roadName ? (
-                    nearestRoad.roadName
-                  ) : (
-                    'Chưa có tuyến đường đặt tên gần điểm này'
-                  )}
-                </dd>
-                {ocrStreetName &&
-                  nearestRoad?.roadName &&
-                  ocrStreetName.trim().toLowerCase() !== nearestRoad.roadName.trim().toLowerCase() && (
-                    <div className="mt-0.5 text-[10px] text-[#B45309]">
-                      OCR đọc: "{ocrStreetName}" (khác tên đường gần nhất)
-                    </div>
-                  )}
-              </div>
+                  <div>
+                    <dt className="text-[11px] text-[#6B7280]">Tên đường</dt>
+                    <dd className="mt-0.5 font-semibold text-[#1F2429]">
+                      {loadingOsm ? (
+                        <span className="inline-flex items-center gap-1 text-[#4B5563] font-normal">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Đang đối chiếu OSM...
+                        </span>
+                      ) : nearestRoad?.roadName ? (
+                        nearestRoad.roadName
+                      ) : streetName.trim() ? (
+                        streetName.trim()
+                      ) : (
+                        'Chưa có tuyến đường đặt tên gần điểm này'
+                      )}
+                    </dd>
+                    {ocrStreetName &&
+                      nearestRoad?.roadName &&
+                      ocrStreetName.trim().toLowerCase() !== nearestRoad.roadName.trim().toLowerCase() && (
+                        <div className="mt-0.5 text-[10px] text-[#B45309]">
+                          OCR đọc: "{ocrStreetName}" (khác tên đường gần nhất)
+                        </div>
+                      )}
+                  </div>
 
-              <div>
-                <dt className="text-[11px] text-[#6B7280]">Khoảng cách tới tuyến đường gần nhất</dt>
-                <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono font-semibold text-[#1F2429]">
-                    {loadingOsm
-                      ? '...'
-                      : nearestRoad
-                      ? formatDistanceVi(nearestRoad.projection.perpendicularDistanceMeters)
-                      : 'Không xác định'}
-                  </span>
-                  {!loadingOsm && (
-                    <span
-                      className={`text-[10px] font-semibold ${
-                        proximityClass === 'on_road'
-                          ? 'text-[#0B5D3F]'
-                          : proximityClass === 'near_road'
-                          ? 'text-[#92400E]'
-                          : 'text-[#09a463]'
-                      }`}
-                    >
-                      ({proximityLabel})
-                    </span>
-                  )}
-                </dd>
-              </div>
+                  <div>
+                    <dt className="text-[11px] text-[#6B7280]">Khoảng cách tới tuyến đường gần nhất</dt>
+                    <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-semibold text-[#1F2429]">
+                        {loadingOsm
+                          ? '...'
+                          : nearestRoad
+                          ? formatDistanceVi(nearestRoad.projection.perpendicularDistanceMeters)
+                          : 'Không xác định'}
+                      </span>
+                      {!loadingOsm && (
+                        <span
+                          className={`text-[10px] font-semibold ${
+                            proximityClass === 'on_road'
+                              ? 'text-[#0B5D3F]'
+                              : proximityClass === 'near_road'
+                              ? 'text-[#92400E]'
+                              : 'text-[#09a463]'
+                          }`}
+                        >
+                          ({proximityLabel})
+                        </span>
+                      )}
+                    </dd>
+                  </div>
 
-              <div>
-                <dt className="text-[11px] text-[#6B7280]">Địa chỉ</dt>
-                <dd className="mt-0.5 font-semibold text-[#1F2429]">
-                  {adminAreaLabel || 'Chưa xác định đầy đủ địa chỉ'}
-                </dd>
-                {currentUnitName?.trim() && legacyAdminLabel && (
-                  <div className="mt-0.5 text-[10px] text-[#6B7280]">
-                    Trước 01/07/2025: {legacyAdminLabel}
+                  <div>
+                    <dt className="text-[11px] text-[#6B7280]">Địa chỉ</dt>
+                    <dd className="mt-0.5 font-semibold text-[#1F2429]">
+                      {adminAreaLabel || manualGeocodeDisplayName || 'Chưa xác định đầy đủ địa chỉ'}
+                    </dd>
+                    {currentUnitName?.trim() && legacyAdminLabel && (
+                      <div className="mt-0.5 text-[10px] text-[#6B7280]">
+                        Trước 01/07/2025: {legacyAdminLabel}
+                      </div>
+                    )}
+                    {coordSource === 'manual_address' && manualGeocodeDisplayName && (
+                      <div className="mt-0.5 text-[10px] text-[#0B5D3F]">
+                        Định vị bản đồ: {manualGeocodeDisplayName}
+                      </div>
+                    )}
+                  </div>
+                </dl>
+
+                {manualGeocodeStatus === 'loading' && (
+                  <div className="flex items-center gap-2 text-xs text-[#4B5563]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#09a463] shrink-0" />
+                    <span>Đang cập nhật vị trí mới trên bản đồ theo địa chỉ vừa thay đổi...</span>
                   </div>
                 )}
-              </div>
-            </dl>
 
-            {osmResult && !osmResult.available && osmResult.note && (
-              <div className="text-xs text-[#784A0A] flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
-                <span>{osmResult.note}</span>
+                {osmResult && !osmResult.available && osmResult.note && (
+                  <div className="text-xs text-[#784A0A] flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
+                    <span>{osmResult.note}</span>
+                  </div>
+                )}
+
+                {/* Interactive OpenStreetMap View + Google Maps Link */}
+                <OsmInteractiveMap
+                  centerLat={latitude}
+                  centerLng={longitude}
+                  initialZoom={17}
+                  polylines={mapPolylines}
+                  markers={mapMarkers}
+                  googleMapsLat={latitude}
+                  googleMapsLng={longitude}
+                />
+
+                <p className="text-[11px] text-[#4B5563] pt-2 border-t border-[#E2E5E9] flex items-start gap-2">
+                  <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#6B7280]" />
+                  <span>
+                    <strong>Lưu ý pháp lý &amp; độ tin cậy:</strong> Tọa độ GPS từ ảnh (EXIF/OCR), định vị địa chỉ OpenStreetMap hoặc nhập tay chỉ phục vụ định vị tham khảo trên bản đồ, <strong>không phải bằng chứng pháp lý về ranh giới thửa đất</strong>. Tên đường trên ảnh OCR chỉ là gợi ý ban đầu, không dùng để tự kết luận vị trí giá đất.
+                  </span>
+                </p>
+              </>
+            ) : manualGeocodeStatus === 'loading' ? (
+              <div className="py-6 flex flex-col sm:flex-row items-center justify-center gap-2.5 text-xs text-[#4B5563]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#09a463] shrink-0" />
+                <span>
+                  Đang định vị địa chỉ nhập thủ công trên bản đồ OpenStreetMap (Khánh Hòa)...
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div className="flex items-start gap-2 text-[#784A0A]">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
+                  <div className="space-y-1">
+                    <div className="font-semibold text-[#1F2429]">
+                      Chưa xác định được vị trí địa chỉ trên bản đồ
+                    </div>
+                    <p className="text-[#4B5563] leading-relaxed">
+                      {manualGeocodeMessage ||
+                        'Không tìm thấy tọa độ tương ứng trên OpenStreetMap cho địa chỉ đã nhập. Hệ thống không tự tạo tọa độ giả và không đặt marker sai vị trí.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  {onEditManualAddress && (
+                    <button
+                      type="button"
+                      onClick={onEditManualAddress}
+                      className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
+                    >
+                      Chỉnh sửa địa chỉ
+                    </button>
+                  )}
+                  {onRetryManualGeocode && (
+                    <button
+                      type="button"
+                      onClick={onRetryManualGeocode}
+                      className="banking-btn-primary !min-h-[34px] !px-3 !text-xs"
+                    >
+                      Thử lại định vị bản đồ
+                    </button>
+                  )}
+                </div>
               </div>
             )}
-
-            {/* Interactive OpenStreetMap View + Google Maps Link */}
-            <OsmInteractiveMap
-              centerLat={latitude}
-              centerLng={longitude}
-              initialZoom={17}
-              polylines={mapPolylines}
-              markers={mapMarkers}
-              googleMapsLat={latitude}
-              googleMapsLng={longitude}
-            />
-
-            <p className="text-[11px] text-[#4B5563] pt-2 border-t border-[#E2E5E9] flex items-start gap-2">
-              <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#6B7280]" />
-              <span>
-                <strong>Lưu ý pháp lý &amp; độ tin cậy:</strong> Tọa độ GPS từ ảnh (EXIF/OCR) hoặc nhập tay chỉ phục vụ định vị tham khảo trên bản đồ, <strong>không phải bằng chứng pháp lý về ranh giới thửa đất</strong>. Tên đường trên ảnh OCR chỉ là gợi ý ban đầu, không dùng để tự kết luận vị trí giá đất.
-              </span>
-            </p>
           </div>
         </section>
       )}
@@ -1371,71 +1464,62 @@ const SegmentPriceTables: React.FC<{
           </span>
         </div>
 
-        {/* 5.2 Nguồn dữ liệu thị trường Admin đã cấu hình + Danh sách nguồn & trạng thái (luôn hiển thị độc lập với số tin rao) */}
-        <div className="py-2.5 border-t border-b border-[#E2E5E9] space-y-2 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-semibold text-[#1F2429]">
-              Nguồn dữ liệu thị trường Admin đã cấu hình ({configuredSources.length})
-            </div>
+        {/* 5.2 Danh sách nguồn khảo sát thị trường & trạng thái (không hiển thị dòng đếm tiêu đề cấu hình Admin theo Gate 2.2.8 Task 4) */}
+        {(loadingMarketSources || configuredSources.length > 0) && (
+          <div className="py-2 border-t border-b border-[#E2E5E9] space-y-1.5 text-xs">
             {loadingMarketSources && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-[#6B7280]">
+              <div className="inline-flex items-center gap-1 text-[11px] text-[#6B7280]">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 Đang đồng bộ nguồn...
-              </span>
+              </div>
+            )}
+
+            {configuredSources.length > 0 && (
+              <div className="divide-y divide-[#E2E5E9]">
+                {configuredSources.map((src) => {
+                  const safeSourceUrl = sanitizeExternalUrl(src.sourceUrl);
+                  return (
+                    <div
+                      key={src.sourceUrl}
+                      className="py-2 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 text-[11px]"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-[#1F2429]">{src.sourceLabel}</span>
+                          <span
+                            className={`text-[10px] font-medium ${
+                              src.status === 'has_matching_data'
+                                ? 'text-[#05633B]'
+                                : src.status === 'no_matching_data_in_dataset'
+                                ? 'text-[#0B5D3F]'
+                                : 'text-[#B45309]'
+                            }`}
+                          >
+                            · {src.statusLabel}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[#6B7280] leading-relaxed">
+                          {src.reason}
+                        </div>
+                      </div>
+                      {safeSourceUrl && (
+                        <a
+                          href={safeSourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 inline-flex items-center gap-1 text-[11px] font-medium text-[#09a463] hover:underline whitespace-nowrap"
+                        >
+                          Mở nguồn
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
-
-          {configuredSources.length > 0 ? (
-            <div className="divide-y divide-[#E2E5E9]">
-              {configuredSources.map((src) => {
-                const safeSourceUrl = sanitizeExternalUrl(src.sourceUrl);
-                return (
-                  <div
-                    key={src.sourceUrl}
-                    className="py-2 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 text-[11px]"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-[#1F2429]">{src.sourceLabel}</span>
-                        <span
-                          className={`text-[10px] font-medium ${
-                            src.status === 'has_matching_data'
-                              ? 'text-[#05633B]'
-                              : src.status === 'no_matching_data_in_dataset'
-                              ? 'text-[#0B5D3F]'
-                              : 'text-[#B45309]'
-                          }`}
-                        >
-                          · {src.statusLabel}
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-[#6B7280] leading-relaxed">
-                        {src.reason}
-                      </div>
-                    </div>
-                    {safeSourceUrl && (
-                      <a
-                        href={safeSourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="shrink-0 inline-flex items-center gap-1 text-[11px] font-medium text-[#09a463] hover:underline whitespace-nowrap"
-                      >
-                        Mở nguồn
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="text-[11px] text-[#6B7280]">
-              {loadingMarketSources
-                ? 'Đang tải danh sách nguồn dữ liệu thị trường từ cấu hình hệ thống...'
-                : 'Chưa có nguồn dữ liệu thị trường nào được Admin cấu hình.'}
-            </div>
-          )}
-        </div>
+        )}
 
         {/* 5.3 Danh sách tin rao phù hợp nếu có HOẶC 5.4 Empty state nếu không có tin rao phù hợp */}
         {marketSearchResult &&

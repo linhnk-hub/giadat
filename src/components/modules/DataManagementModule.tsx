@@ -46,19 +46,11 @@ import {
 import type {
   DatasetKind,
   EcovisRecord,
-  ImportPreviewResult,
-  KFactorRuleRecord,
-  MarketListingRecord,
   PdfReferenceDocument,
   StateLandPriceRecord,
 } from '../../types/valuation';
 import { formatCurrencyVnd, formatDateTimeVi } from '../../utils/formatters';
-import {
-  downloadJsonPayload,
-  getDatasetTemplateSpec,
-  parseSpreadsheetFileWithMeta,
-  validateAndPreviewImport,
-} from '../../utils/importExport';
+import { downloadJsonPayload } from '../../utils/importExport';
 import {
   buildRegionalDatasetMergePlan,
   getRegionalConfig,
@@ -107,6 +99,41 @@ function getKindLabel(kind: DatasetKind): string {
   return DATASET_KIND_OPTIONS.find((d) => d.kind === kind)?.shortLabel ?? kind;
 }
 
+/**
+ * GATE 2.2.8 — TASK 7:
+ * Pure UI-only helper that strips administrative unit prefixes (`Thành phố`, `Thị xã`, `Huyện`, `Xã`, `TP.`, `TX.`)
+ * before known Khánh Hòa locality names in display labels and audit log sentences,
+ * without mutating any stored Firestore data, version IDs, ActiveMap keys, or region keys.
+ */
+const SHORT_LOCALITY_PATTERNS: Array<{ pattern: RegExp; shortName: string }> = [
+  { pattern: /\b(?:Thành phố|TP\.?)\s+Nha\s+Trang\b/gi, shortName: 'Nha Trang' },
+  { pattern: /\b(?:Thành phố|TP\.?)\s+Cam\s+Ranh\b/gi, shortName: 'Cam Ranh' },
+  { pattern: /\b(?:Thị xã|TX\.?|Huyện|Xã|Phường)\s+Ninh\s+Hòa\b/gi, shortName: 'Ninh Hòa' },
+  { pattern: /\b(?:Huyện|Xã|Thị trấn)\s+Vạn\s+Ninh\b/gi, shortName: 'Vạn Ninh' },
+  { pattern: /\b(?:Huyện|Xã|Thị trấn)\s+Diên\s+Khánh\b/gi, shortName: 'Diên Khánh' },
+  { pattern: /\b(?:Huyện|Xã|Thị trấn)\s+Cam\s+Lâm\b/gi, shortName: 'Cam Lâm' },
+  { pattern: /\b(?:Huyện|Xã|Thị trấn)\s+Khánh\s+Vĩnh\b/gi, shortName: 'Khánh Vĩnh' },
+  { pattern: /\b(?:Huyện|Xã|Thị trấn)\s+Khánh\s+Sơn\b/gi, shortName: 'Khánh Sơn' },
+];
+
+export function formatShortLocalityText(text: string | null | undefined): string {
+  if (!text) return '';
+  let result = String(text);
+  for (const { pattern, shortName } of SHORT_LOCALITY_PATTERNS) {
+    result = result.replace(pattern, shortName);
+  }
+  return result;
+}
+
+export function formatShortLocalityLabel(label: string | null | undefined): string {
+  if (!label) return '';
+  const trimmed = String(label).trim();
+  if (!trimmed || trimmed === 'Toàn tỉnh Khánh Hòa') return trimmed;
+  const shortened = formatShortLocalityText(trimmed);
+  if (shortened !== trimmed) return shortened;
+  return trimmed.replace(/^(?:Thành phố|Thị xã|Huyện|Xã|Phường|Thị trấn|TP\.|TX\.)\s+/i, '').trim();
+}
+
 type ImportPanelTab = 'regional_excel' | 'single_dataset';
 
 export const DataManagementModule: React.FC = () => {
@@ -138,26 +165,7 @@ export const DataManagementModule: React.FC = () => {
   const [committingRegional, setCommittingRegional] = useState(false);
   const [regionalProgressLabel, setRegionalProgressLabel] = useState<string | null>(null);
 
-  // === SINGLE-DATASET IMPORT STATE ===
-  const [selectedKind, setSelectedKind] = useState<DatasetKind>('market_survey');
-  const [versionLabel, setVersionLabel] = useState('');
-  const [sourceDocumentName, setSourceDocumentName] = useState(
-    DATASET_KIND_OPTIONS[2].defaultSourceDoc
-  );
-  const [effectiveDate, setEffectiveDate] = useState(new Date().toISOString().slice(0, 10));
-  const [notes, setNotes] = useState('');
-  const [activateImmediately, setActivateImmediately] = useState(true);
-
-  const [parsingFile, setParsingFile] = useState(false);
-  const [preview, setPreview] = useState<
-    ImportPreviewResult<
-      StateLandPriceRecord | EcovisRecord | KFactorRuleRecord | MarketListingRecord
-    > | null
-  >(null);
-  const [parseError, setParseError] = useState<string | null>(null);
-
   // Staging Upload / Progress State
-  const [committing, setCommitting] = useState(false);
   const [progress, setProgress] = useState<ImportProgressUpdate | null>(null);
   const [actionBanner, setActionBanner] = useState<{
     type: 'success' | 'error';
@@ -424,99 +432,6 @@ export const DataManagementModule: React.FC = () => {
       });
     } finally {
       setCommittingRegional(false);
-    }
-  };
-
-  // === SINGLE-DATASET HANDLERS ===
-  const handleKindChange = (kind: DatasetKind) => {
-    setSelectedKind(kind);
-    const cfg = DATASET_KIND_OPTIONS.find((d) => d.kind === kind);
-    if (cfg) setSourceDocumentName(cfg.defaultSourceDoc);
-    setPreview(null);
-    setParseError(null);
-    setProgress(null);
-  };
-
-  const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-
-    setParsingFile(true);
-    setParseError(null);
-    setPreview(null);
-    setProgress(null);
-    setActionBanner(null);
-
-    try {
-      const tempVersionId = `${selectedKind}_${Date.now()}`;
-      const tabular = await parseSpreadsheetFileWithMeta(file, selectedKind);
-      const parsed = validateAndPreviewImport(selectedKind, file.name, tabular.rows, {
-        sourceDocumentName,
-        effectiveDate,
-        versionId: tempVersionId,
-        selectedSheetName: tabular.selectedSheetName,
-      });
-
-      setPreview(parsed);
-      if (!versionLabel.trim()) {
-        setVersionLabel(`${getKindLabel(selectedKind)} · ${file.name.replace(/\.[^.]+$/, '')}`);
-      }
-    } catch (err) {
-      setParseError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể đọc tệp dữ liệu. Vui lòng kiểm tra định dạng Excel (.xlsx), CSV hoặc JSON.'
-      );
-    } finally {
-      setParsingFile(false);
-    }
-  };
-
-  const handleCommitToFirestore = async () => {
-    if (!preview || !preview.canCommit || preview.validRows.length === 0) return;
-
-    setCommitting(true);
-    setActionBanner(null);
-    setProgress(null);
-
-    try {
-      const result = await importAndStageDatasetVersion(
-        {
-          datasetKind: selectedKind,
-          versionLabel:
-            versionLabel.trim() || `${getKindLabel(selectedKind)} (${effectiveDate})`,
-          sourceDocumentName:
-            sourceDocumentName.trim() || getKindLabel(selectedKind),
-          sourceFileName: preview.fileName,
-          effectiveDate: effectiveDate.trim() || new Date().toISOString().slice(0, 10),
-          notes: notes.trim(),
-          records: preview.validRows,
-          activate: activateImmediately,
-        },
-        (update) => setProgress(update)
-      );
-
-      setActionBanner({
-        type: 'success',
-        message: result.activated
-          ? `Đã nạp và kích hoạt nguyên tử phiên bản ${result.versionId} (${result.rowCount.toLocaleString('vi-VN')} bản ghi, ${result.spatialRecordsCount} có GPS, SHA-256: ${result.payloadChecksum.slice(0, 12)}…).`
-          : `Đã lưu phiên bản ${result.versionId} (${result.rowCount.toLocaleString('vi-VN')} bản ghi, chưa kích hoạt).`,
-      });
-      setPreview(null);
-      setVersionLabel('');
-      setNotes('');
-      await loadOverview();
-    } catch (err) {
-      setActionBanner({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Nạp dữ liệu vào Cloud Firestore thất bại.',
-      });
-    } finally {
-      setCommitting(false);
     }
   };
 
@@ -811,7 +726,6 @@ export const DataManagementModule: React.FC = () => {
     }
   };
 
-  const templateSpec = getDatasetTemplateSpec(selectedKind);
   const validDraftMarketSourceUrl = normalizeMarketSurveyUrlInput(marketSourceUrlInput);
   const selectedRegionConfig = getRegionalConfig(selectedRegionId);
 
@@ -954,7 +868,7 @@ export const DataManagementModule: React.FC = () => {
           <div className="inline-flex rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-1 gap-1 self-start">
             <button
               type="button"
-              disabled={committing || committingRegional}
+              disabled={committingRegional}
               onClick={() => setImportTab('regional_excel')}
               className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer ${
                 importTab === 'regional_excel'
@@ -966,7 +880,7 @@ export const DataManagementModule: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={committing || committingRegional}
+              disabled={committingRegional}
               onClick={() => setImportTab('single_dataset')}
               className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer ${
                 importTab === 'single_dataset'
@@ -974,7 +888,7 @@ export const DataManagementModule: React.FC = () => {
                   : 'text-[#4B5563] hover:text-[#1F2429]'
               }`}
             >
-              Nhập lẻ / Thị trường &amp; Hệ số K
+              Giá thị trường
             </button>
           </div>
         </div>
@@ -1003,9 +917,6 @@ export const DataManagementModule: React.FC = () => {
                       }`}
                     >
                       <div className="text-xs font-semibold">{region.shortName}</div>
-                      <div className="text-[11px] text-[#6B7280] mt-0.5 truncate">
-                        {region.canonicalDistrict}
-                      </div>
                     </button>
                   );
                 })}
@@ -1477,379 +1388,163 @@ export const DataManagementModule: React.FC = () => {
           </div>
         )}
 
-        {/* TAB B: SINGLE DATASET IMPORT (Market Survey + K-Factor + Single Kind) */}
+        {/* TAB B: MARKET SURVEY SOURCE CONFIGURATION (GATE 2.2.8 — TASK 5) */}
         {importTab === 'single_dataset' && (
           <div className="space-y-4">
-            {/* Dataset Kind Tabs */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {DATASET_KIND_OPTIONS.map((opt) => (
+            <div className="rounded-md border border-[#D4E4DC] bg-[#F8FAF9] p-4 space-y-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h3 className="text-[13px] font-semibold text-[#1F2429] flex items-center gap-1.5">
+                    <Link2 className="h-4 w-4 text-[#0B5D3F]" />
+                    Đường dẫn website nguồn khảo sát thị trường
+                  </h3>
+                  <p className="text-xs text-[#4B5563]">
+                    Lưu tại tài liệu <code className="font-mono">/dataset_categories/market_survey</code> trên Cloud Firestore và hiển thị trên trang tra cứu.
+                  </p>
+                </div>
+                {validDraftMarketSourceUrl && (
+                  <a
+                    href={validDraftMarketSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs shrink-0"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Mở kiểm tra link đang nhập
+                  </a>
+                )}
+              </div>
+
+              <form
+                noValidate
+                onSubmit={(e) => void handleSaveMarketSourceUrl(e)}
+                className="flex flex-col sm:flex-row gap-2.5"
+              >
+                <input
+                  id="adm-market-source-url"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="off"
+                  value={marketSourceUrlInput}
+                  onChange={(e) => {
+                    setMarketSourceUrlInput(e.target.value);
+                    if (marketUrlFeedback) setMarketUrlFeedback(null);
+                  }}
+                  placeholder="https://... hoặc nhập tên miền website nguồn (VD: batdongsan.com.vn)"
+                  className="banking-input flex-1"
+                />
                 <button
-                  key={opt.kind}
-                  type="button"
-                  disabled={committing}
-                  onClick={() => handleKindChange(opt.kind)}
-                  className={`px-3 py-2.5 rounded-md border text-xs font-semibold text-left transition-colors cursor-pointer ${
-                    selectedKind === opt.kind
-                      ? 'border-[#09a463] bg-[#ECFDF5] text-[#09a463]'
-                      : 'border-[#E2E5E9] bg-white text-[#4B5563] hover:bg-[#F8F9FA]'
+                  type="submit"
+                  disabled={savingMarketUrl}
+                  className="banking-btn-primary !min-h-[40px] !px-4 !text-xs shrink-0"
+                >
+                  {savingMarketUrl ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Link2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>{savingMarketUrl ? 'Đang lưu...' : 'Lưu đường dẫn nguồn'}</span>
+                </button>
+              </form>
+
+              {marketUrlFeedback && (
+                <div
+                  role={marketUrlFeedback.type === 'error' ? 'alert' : 'status'}
+                  className={`rounded-md border px-3 py-2 text-xs flex items-start gap-2 ${
+                    marketUrlFeedback.type === 'success'
+                      ? 'border-[#B8DEC9] bg-[#ECF7F2] text-[#0B5D3F]'
+                      : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
                   }`}
                 >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Market Survey Source Website URL Configuration & Saved List */}
-            {selectedKind === 'market_survey' && (
-              <div className="rounded-md border border-[#D4E4DC] bg-[#F8FAF9] p-4 space-y-3.5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <h3 className="text-[13px] font-semibold text-[#1F2429] flex items-center gap-1.5">
-                      <Link2 className="h-4 w-4 text-[#0B5D3F]" />
-                      Đường dẫn website nguồn khảo sát thị trường
-                    </h3>
-                    <p className="text-xs text-[#4B5563]">
-                      Lưu tại tài liệu <code className="font-mono">/dataset_categories/market_survey</code> trên Cloud Firestore và hiển thị trên trang tra cứu.
-                    </p>
-                  </div>
-                  {validDraftMarketSourceUrl && (
-                    <a
-                      href={validDraftMarketSourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs shrink-0"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Mở kiểm tra link đang nhập
-                    </a>
-                  )}
-                </div>
-
-                <form
-                  noValidate
-                  onSubmit={(e) => void handleSaveMarketSourceUrl(e)}
-                  className="flex flex-col sm:flex-row gap-2.5"
-                >
-                  <input
-                    id="adm-market-source-url"
-                    type="text"
-                    inputMode="url"
-                    autoComplete="off"
-                    value={marketSourceUrlInput}
-                    onChange={(e) => {
-                      setMarketSourceUrlInput(e.target.value);
-                      if (marketUrlFeedback) setMarketUrlFeedback(null);
-                    }}
-                    placeholder="https://... hoặc nhập tên miền website nguồn (VD: batdongsan.com.vn)"
-                    className="banking-input flex-1"
-                  />
-                  <button
-                    type="submit"
-                    disabled={savingMarketUrl}
-                    className="banking-btn-primary !min-h-[40px] !px-4 !text-xs shrink-0"
-                  >
-                    {savingMarketUrl ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Link2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>{savingMarketUrl ? 'Đang lưu...' : 'Lưu đường dẫn nguồn'}</span>
-                  </button>
-                </form>
-
-                {marketUrlFeedback && (
-                  <div
-                    role={marketUrlFeedback.type === 'error' ? 'alert' : 'status'}
-                    className={`rounded-md border px-3 py-2 text-xs flex items-start gap-2 ${
-                      marketUrlFeedback.type === 'success'
-                        ? 'border-[#B8DEC9] bg-[#ECF7F2] text-[#0B5D3F]'
-                        : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
-                    }`}
-                  >
-                    {marketUrlFeedback.type === 'success' ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#DC2626]" />
-                    )}
-                    <span className="leading-relaxed break-all">{marketUrlFeedback.message}</span>
-                  </div>
-                )}
-
-                {/* Saved Source URLs List */}
-                <div className="rounded border border-[#E2E5E9] bg-white overflow-hidden">
-                  <div className="px-3.5 py-2 border-b border-[#E2E5E9] bg-[#F8F9FA] flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#1F2429]">
-                      Danh sách đường link nguồn đã lưu ({savedMarketSourceUrls.length})
-                    </span>
-                    {loadingOverview && savedMarketSourceUrls.length === 0 && (
-                      <span className="text-[11px] text-[#6B7280] inline-flex items-center gap-1">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                        Đang tải...
-                      </span>
-                    )}
-                  </div>
-                  {savedMarketSourceUrls.length === 0 ? (
-                    <div className="px-3.5 py-3 text-xs text-[#6B7280]">
-                      Chưa có đường link website nguồn nào được lưu. Dán link vào ô phía trên và bấm{' '}
-                      <strong className="text-[#1F2429]">Lưu đường dẫn nguồn</strong> để thêm vào danh sách.
-                    </div>
+                  {marketUrlFeedback.type === 'success' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   ) : (
-                    <ul className="divide-y divide-[#E2E5E9]">
-                      {savedMarketSourceUrls.map((url, idx) => {
-                        const isRemoving = removingMarketUrl === url;
-                        return (
-                          <li
-                            key={url}
-                            className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="min-w-0 flex items-center gap-2">
-                              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[#F1F5F9] font-mono text-[11px] font-semibold text-[#475569]">
-                                {idx + 1}
-                              </span>
-                              <a
-                                href={url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-[#0B5D3F] hover:underline font-medium break-all"
-                              >
-                                {url}
-                              </a>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <a
-                                href={url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="banking-btn-secondary !min-h-[30px] !px-2.5 !text-[11px]"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                                Mở kiểm tra
-                              </a>
-                              <button
-                                type="button"
-                                disabled={isRemoving || savingMarketUrl}
-                                onClick={() => void handleRemoveMarketSourceUrl(url)}
-                                className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-white px-2.5 min-h-[30px] text-[11px] font-medium text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50 cursor-pointer"
-                              >
-                                {isRemoving ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3 w-3" />
-                                )}
-                                <span>{isRemoving ? 'Đang xóa...' : 'Xóa'}</span>
-                              </button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#DC2626]" />
+                  )}
+                  <span className="leading-relaxed break-all">{marketUrlFeedback.message}</span>
+                </div>
+              )}
+
+              {/* Saved Source URLs List */}
+              <div className="rounded border border-[#E2E5E9] bg-white overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-[#E2E5E9] bg-[#F8F9FA] flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1F2429]">
+                    Danh sách đường link nguồn đã lưu ({savedMarketSourceUrls.length})
+                  </span>
+                  {loadingOverview && savedMarketSourceUrls.length === 0 && (
+                    <span className="text-[11px] text-[#6B7280] inline-flex items-center gap-1">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Đang tải...
+                    </span>
                   )}
                 </div>
-
-                <div className="rounded border border-[#E2E5E9] bg-white px-3.5 py-2.5 text-xs text-[#4B5563] space-y-1.5">
-                  <div className="font-semibold text-[#1F2429]">
-                    Hướng dẫn cập nhật URL khảo sát thị trường:
+                {savedMarketSourceUrls.length === 0 ? (
+                  <div className="px-3.5 py-3 text-xs text-[#6B7280]">
+                    Chưa có đường link website nguồn nào được lưu. Dán link vào ô phía trên và bấm{' '}
+                    <strong className="text-[#1F2429]">Lưu đường dẫn nguồn</strong> để thêm vào danh sách.
                   </div>
-                  <ol className="list-decimal pl-4 space-y-1 leading-relaxed">
-                    <li>
-                      <strong className="text-[#1F2429]">Thêm &amp; quản lý link website nguồn chung:</strong> Dán đường dẫn vào ô trên → bấm <strong>Lưu đường dẫn nguồn</strong> để thêm vào danh sách bên dưới → bấm <strong>Mở kiểm tra</strong> để mở website nguồn trong tab mới, hoặc bấm <strong>Xóa</strong> nếu muốn gỡ link cũ.
-                    </li>
-                    <li>
-                      <strong className="text-[#1F2429]">Cập nhật link cho từng tin rao chi tiết:</strong> Trong tệp dữ liệu tin rao (Excel/CSV/JSON), điền URL gốc của từng tin tại cột <code className="font-mono">duong_dan</code> (bắt đầu bằng <code className="font-mono">http://</code> hoặc <code className="font-mono">https://</code>), sau đó chọn tệp bên dưới để kiểm lỗi và nạp phiên bản mới.
-                    </li>
-                  </ol>
-                </div>
-              </div>
-            )}
-
-            {/* Provenance Metadata Inputs */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div>
-                <label htmlFor="adm-ver-label" className="banking-label">
-                  Nhãn phiên bản
-                </label>
-                <input
-                  id="adm-ver-label"
-                  value={versionLabel}
-                  onChange={(e) => setVersionLabel(e.target.value)}
-                  placeholder={`VD: ${getKindLabel(selectedKind)} 2026 v1`}
-                  className="banking-input"
-                />
-              </div>
-              <div>
-                <label htmlFor="adm-source-doc" className="banking-label">
-                  Văn bản / Nguồn dữ liệu *
-                </label>
-                <input
-                  id="adm-source-doc"
-                  value={sourceDocumentName}
-                  onChange={(e) => setSourceDocumentName(e.target.value)}
-                  placeholder="Tên Nghị quyết / Báo cáo nguồn"
-                  className="banking-input"
-                />
-              </div>
-              <div>
-                <label htmlFor="adm-eff-date" className="banking-label">
-                  Ngày hiệu lực / Khảo sát *
-                </label>
-                <input
-                  id="adm-eff-date"
-                  value={effectiveDate}
-                  onChange={(e) => setEffectiveDate(e.target.value)}
-                  placeholder="01/01/2026"
-                  className="banking-input"
-                />
-              </div>
-              <div>
-                <label htmlFor="adm-notes" className="banking-label">
-                  Ghi chú phiên bản
-                </label>
-                <input
-                  id="adm-notes"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="VD: Đợt khảo sát quý I"
-                  className="banking-input"
-                />
-              </div>
-            </div>
-
-            {/* File Picker */}
-            <div className="rounded-md border border-dashed border-[#CBD2D9] bg-[#F8F9FA] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="text-xs text-[#4B5563] space-y-1">
-                <div className="font-semibold text-[#1F2429]">
-                  Chọn tệp Excel (.xlsx), CSV hoặc JSON cho nhóm {getKindLabel(selectedKind)}
-                </div>
-                <div>
-                  Cột dữ liệu hỗ trợ:{' '}
-                  <span className="font-mono">{templateSpec.headers.slice(0, 6).join(', ')}…</span>
-                </div>
-              </div>
-              <label className="banking-btn-primary cursor-pointer shrink-0 !min-h-[40px]">
-                {parsingFile ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <Upload className="h-4 w-4" />
+                  <ul className="divide-y divide-[#E2E5E9]">
+                    {savedMarketSourceUrls.map((url, idx) => {
+                      const isRemoving = removingMarketUrl === url;
+                      return (
+                        <li
+                          key={url}
+                          className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[#F1F5F9] font-mono text-[11px] font-semibold text-[#475569]">
+                              {idx + 1}
+                            </span>
+                            <a
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#0B5D3F] hover:underline font-medium break-all"
+                            >
+                              {url}
+                            </a>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <a
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="banking-btn-secondary !min-h-[30px] !px-2.5 !text-[11px]"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              Mở kiểm tra
+                            </a>
+                            <button
+                              type="button"
+                              disabled={isRemoving || savingMarketUrl}
+                              onClick={() => void handleRemoveMarketSourceUrl(url)}
+                              className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-white px-2.5 min-h-[30px] text-[11px] font-medium text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50 cursor-pointer"
+                            >
+                              {isRemoving ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3 w-3" />
+                              )}
+                              <span>{isRemoving ? 'Đang xóa...' : 'Xóa'}</span>
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
-                <span>{parsingFile ? 'Đang phân tích tệp...' : 'Chọn tệp để kiểm lỗi'}</span>
-                <input
-                  type="file"
-                  accept=".xlsx,.csv,.json"
-                  disabled={parsingFile || committing}
-                  onChange={(e) => void handleFileUpload(e)}
-                  className="hidden"
-                />
-              </label>
+              </div>
+
+              <div className="rounded border border-[#E2E5E9] bg-white px-3.5 py-2.5 text-xs text-[#4B5563] space-y-1.5">
+                <div className="font-semibold text-[#1F2429]">
+                  Hướng dẫn quản lý URL nguồn khảo sát thị trường:
+                </div>
+                <p className="leading-relaxed">
+                  Dán đường dẫn website nguồn vào ô phía trên → bấm <strong>Lưu đường dẫn nguồn</strong> để lưu vào danh sách trên Cloud Firestore → bấm <strong>Mở kiểm tra</strong> để mở website nguồn trong tab mới, hoặc bấm <strong>Xóa</strong> nếu muốn gỡ đường dẫn cũ.
+                </p>
+              </div>
             </div>
-
-            {parseError && (
-              <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-[13px] text-[#991B1B]">
-                {parseError}
-              </div>
-            )}
-
-            {/* Import Preview & Validation Result */}
-            {preview && (
-              <div className="rounded-md border border-[#E2E5E9] bg-white p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-semibold text-[#1F2429]">
-                    Kết quả kiểm lỗi: {preview.fileName}
-                    {preview.selectedSheetName ? ` (Sheet: ${preview.selectedSheetName})` : ''}
-                  </div>
-                  <span
-                    className={`text-xs font-semibold ${
-                      preview.canCommit ? 'text-[#0B5D3F]' : 'text-[#DC2626]'
-                    }`}
-                  >
-                    {preview.canCommit ? 'Đạt điều kiện nạp Firestore' : 'Cần xử lý lỗi trước khi nạp'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                  <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                    <div className="text-[#6B7280]">Tổng dòng đọc</div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-[#1F2429]">
-                      {preview.totalRows.toLocaleString('vi-VN')}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                    <div className="text-[#6B7280]">Bản ghi hợp lệ</div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-[#0B5D3F]">
-                      {preview.validRows.length.toLocaleString('vi-VN')}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                    <div className="text-[#6B7280]">Có tọa độ GPS</div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-[#1F2429]">
-                      {(preview.validSpatialCount ?? 0).toLocaleString('vi-VN')}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                    <div className="text-[#6B7280]">Lỗi / Cảnh báo</div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-[#09a463]">
-                      {preview.issues.filter((i) => i.severity === 'error').length} /{' '}
-                      {preview.issues.filter((i) => i.severity === 'warning').length}
-                    </div>
-                  </div>
-                </div>
-
-                {preview.missingRequiredColumns.length > 0 && (
-                  <div className="text-xs text-[#DC2626]">
-                    Thiếu cột bắt buộc: {preview.missingRequiredColumns.join(', ')}
-                  </div>
-                )}
-
-                {preview.issues.length > 0 && (
-                  <div className="max-h-40 overflow-y-auto rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5 space-y-1 text-xs">
-                    {preview.issues.slice(0, 25).map((issue, idx) => (
-                      <div
-                        key={`${issue.rowNumber}-${idx}`}
-                        className={
-                          issue.severity === 'error' ? 'text-[#DC2626]' : 'text-[#784A0A]'
-                        }
-                      >
-                        Dòng {issue.rowNumber} [{issue.field}]: {issue.message}
-                      </div>
-                    ))}
-                    {preview.issues.length > 25 && (
-                      <div className="text-[#6B7280]">
-                        … và {preview.issues.length - 25} cảnh báo/lỗi khác.
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-[#E2E5E9]">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1F2429] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={activateImmediately}
-                      onChange={(e) => setActivateImmediately(e.target.checked)}
-                      className="h-4 w-4 accent-[#0B5D3F]"
-                    />
-                    Kích hoạt công khai ngay sau khi xác minh đủ 100% số dòng trên Cloud Firestore
-                  </label>
-
-                  <button
-                    type="button"
-                    disabled={!preview.canCommit || committing}
-                    onClick={() => void handleCommitToFirestore()}
-                    className="banking-btn-primary shrink-0"
-                  >
-                    {committing ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Database className="h-4 w-4" />
-                    )}
-                    <span>
-                      {committing
-                        ? 'Đang nạp lên Cloud Firestore...'
-                        : `Nạp ${preview.validRows.length.toLocaleString('vi-VN')} bản ghi vào Firestore`}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -1893,7 +1588,7 @@ export const DataManagementModule: React.FC = () => {
           </p>
         </div>
 
-        <div className="space-y-4">
+        <div className="space-y-4 max-h-[420px] sm:max-h-[480px] lg:max-h-[540px] overflow-y-auto pr-1.5">
           {ALL_DATASET_KINDS.map((kind) => {
             const list = overview?.versions[kind] ?? [];
             return (
@@ -1919,10 +1614,10 @@ export const DataManagementModule: React.FC = () => {
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-sm font-semibold text-[#1F2429]">
-                                {ver.versionLabel}
+                                {formatShortLocalityText(ver.versionLabel)}
                               </span>
                               <span className="text-[11px] font-medium text-[#374151] bg-[#F3F4F6] border border-[#E5E7EB] px-2 py-0.5 rounded">
-                                {metaDetails.regionLabel}
+                                {formatShortLocalityLabel(metaDetails.regionLabel)}
                               </span>
                               {ver.isActive && (
                                 <span className="text-[11px] font-semibold text-[#0B5D3F] bg-[#ECF7F2] border border-[#B8DEC9] px-2 py-0.5 rounded">
@@ -1958,7 +1653,7 @@ export const DataManagementModule: React.FC = () => {
                             {metaDetails.summaryBadge && (
                               <div className="text-[11px] text-[#0B5D3F] font-medium">
                                 {metaDetails.modeLabel ? `${metaDetails.modeLabel} · ` : ''}
-                                {metaDetails.summaryBadge}
+                                {formatShortLocalityText(metaDetails.summaryBadge)}
                               </div>
                             )}
                           </div>
@@ -2054,7 +1749,9 @@ export const DataManagementModule: React.FC = () => {
                     </span>{' '}
                     → <span className="font-mono text-[#0B5D3F]">{evt.toVersionId}</span>
                   </div>
-                  {evt.reason && <div className="text-[#4B5563]">{evt.reason}</div>}
+                  {evt.reason && (
+                    <div className="text-[#4B5563]">{formatShortLocalityText(evt.reason)}</div>
+                  )}
                 </div>
                 <div className="text-[11px] text-[#6B7280] sm:text-right shrink-0">
                   <div>{evt.actorEmail}</div>
@@ -2245,7 +1942,7 @@ export const DataManagementModule: React.FC = () => {
                 <div className="flex justify-between gap-2">
                   <span className="text-[#6B7280]">Tên phiên bản:</span>
                   <span className="font-semibold text-[#1F2429] text-right">
-                    {deleteTarget.versionLabel}
+                    {formatShortLocalityText(deleteTarget.versionLabel)}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
@@ -2255,7 +1952,7 @@ export const DataManagementModule: React.FC = () => {
                 <div className="flex justify-between gap-2">
                   <span className="text-[#6B7280]">Địa bàn:</span>
                   <span className="font-semibold text-[#1F2429]">
-                    {deleteTargetDetails.regionLabel}
+                    {formatShortLocalityLabel(deleteTargetDetails.regionLabel)}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">

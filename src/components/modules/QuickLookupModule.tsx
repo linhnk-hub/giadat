@@ -75,12 +75,19 @@ import {
   KHANH_HOA_CURRENT_UNIT_SEARCH_KEYWORDS,
   mapLegacyKhanhHoaToCurrentUnits,
   resolveCurrentUnitToLegacyBridge,
+  resolveLegacyAutoFillFromCurrentUnit,
 } from '../../constants/khanhHoaAdminUnitsCurrent';
 import { buildGroupedLandTypeOptions } from '../../constants/vietnamLandTypes';
 import {
   fetchOsmRoadsAroundPoint,
   type OsmRoadsAroundResult,
 } from '../../utils/osmRoadGeometry';
+import {
+  buildManualAddressKey,
+  geocodeManualAddressInKhanhHoa,
+  type ManualAddressGeocodeProvider,
+  type ManualAddressGeocodeStatus,
+} from '../../utils/manualAddressGeocoder';
 import {
   matchCoordinateToPriceSegments,
   type PriceTableSegmentSummary,
@@ -299,8 +306,23 @@ export const NO_GPS_INFO_MESSAGE =
 
 export const PHOTO_SELECT_BUTTON_LABEL = 'Chọn ảnh chụp vị trí đất';
 
-export const PHOTO_DEVICE_CAMERA_INSTRUCTION =
-  'Vui lòng dùng ứng dụng Camera của thiết bị để chụp ảnh vị trí đất, bật quyền truy cập vị trí cho Camera và lưu ảnh vào thiết bị trước khi tải lên.';
+/**
+ * Explicit saved-image extension & MIME accept list without `capture` and without wildcard `image/*`
+ * so browsers select existing saved photos (JPG/PNG/HEIC/HEIF/WEBP) and never force direct camera capture.
+ * Note: On iOS Safari, Apple's OS file sheet still controls native menu choices when Photo Library access is allowed.
+ */
+export const PHOTO_FILE_INPUT_ACCEPT =
+  '.jpg,.jpeg,.png,.heic,.heif,.webp,image/jpeg,image/png,image/heic,image/heif,image/webp';
+
+const SUPPORTED_PHOTO_EXTENSIONS = /\.(jpe?g|png|heic|heif|webp|tiff?|bmp)$/i;
+
+export function isSupportedPhotoFile(file: { name?: string; type?: string }): boolean {
+  const mime = (file.type || '').trim().toLowerCase();
+  const name = (file.name || '').trim();
+  if (mime.startsWith('image/')) return true;
+  if (SUPPORTED_PHOTO_EXTENSIONS.test(name)) return true;
+  return false;
+}
 
 function parseExifCoordinateValue(rawCoord: unknown): number | null {
   if (typeof rawCoord === 'number' && Number.isFinite(rawCoord)) {
@@ -429,6 +451,10 @@ export const QuickLookupModule: React.FC = () => {
   const photoRunIdRef = useRef(0);
   const latestOcrRef = useRef<ParsedImageOcrResult | null>(null);
   const latestReverseGeoRef = useRef<ReverseGeocodeResult | null>(null);
+  const manualGeocodeReqIdRef = useRef(0);
+  const manualGeocodeAbortRef = useRef<AbortController | null>(null);
+  const userConfirmedLegacyDistrictRef = useRef(false);
+  const userConfirmedLegacyWardRef = useRef(false);
 
   // Photo, EXIF & Browser OCR state (100% client-side, zero image upload)
   const [photo, setPhoto] = useState<PhotoExifSummary | null>(null);
@@ -445,6 +471,25 @@ export const QuickLookupModule: React.FC = () => {
   const [geocoding, setGeocoding] = useState(false);
   const [reverseGeo, setReverseGeo] = useState<ReverseGeocodeResult | null>(null);
   const [reverseGeoCoords, setReverseGeoCoords] = useState<{ lat: number; lng: number } | null>(null);
+
+  // Forward geocoding state for manual address input (Gate 2.2.8 — Task 2)
+  const [manualGeocodeState, setManualGeocodeState] = useState<{
+    status: ManualAddressGeocodeStatus;
+    latitude: number | null;
+    longitude: number | null;
+    displayName: string;
+    provider: ManualAddressGeocodeProvider;
+    message: string;
+    addressKey: string;
+  }>({
+    status: 'idle',
+    latitude: null,
+    longitude: null,
+    displayName: '',
+    provider: 'none',
+    message: '',
+    addressKey: '',
+  });
 
   // Optional Admin-configured Market Survey source website URLs
   const [marketSurveySourceUrls, setMarketSurveySourceUrls] = useState<string[]>(() =>
@@ -584,11 +629,18 @@ export const QuickLookupModule: React.FC = () => {
     []
   );
 
-  // Full official Khánh Hòa pre-01/07/2025 ward/commune/township list filtered by selected district
-  const wardOptions = useMemo(
-    () => getKhanhHoaWardsForDistrictPre2025(districtCity),
-    [districtCity]
-  );
+  // Full official Khánh Hòa pre-01/07/2025 ward/commune/township list filtered by selected current unit or district
+  const wardOptions = useMemo(() => {
+    if (
+      currentUnitBridge?.hasKhanhHoaLegacyMapping &&
+      currentUnitBridge.legacyWards.length > 0 &&
+      (!districtCity.trim() ||
+        findKhanhHoaDistrictPre2025(districtCity)?.name === currentUnitBridge.legacyDistrict)
+    ) {
+      return [...currentUnitBridge.legacyWards];
+    }
+    return getKhanhHoaWardsForDistrictPre2025(districtCity);
+  }, [districtCity, currentUnitBridge]);
 
   const recordsForDistrict = useMemo(() => {
     const selectedDist = districtCity.trim();
@@ -643,24 +695,31 @@ export const QuickLookupModule: React.FC = () => {
       return;
     }
 
-    const bridge = resolveCurrentUnitToLegacyBridge(trimmed);
-    if (!bridge) return;
+    const autoFill = resolveLegacyAutoFillFromCurrentUnit({
+      currentAdminUnit: trimmed,
+      existingLegacyDistrict: districtCity,
+      existingLegacyWard: wardCommune,
+      userConfirmedLegacyDistrict: userConfirmedLegacyDistrictRef.current,
+      userConfirmedLegacyWard: userConfirmedLegacyWardRef.current,
+      streetName,
+      hintLegacyWard:
+        latestReverseGeoRef.current?.wardCommune ||
+        latestOcrRef.current?.address.wardCommune ||
+        undefined,
+      datasetRecords: allLocationRecords,
+    });
 
-    if (!bridge.hasKhanhHoaLegacyMapping || !bridge.legacyDistrict) {
-      // Không suy đoán sang địa bàn Khánh Hòa cũ đối với đơn vị hình thành từ Ninh Thuận cũ
-      setDistrictCity('');
-      setWardCommune('');
-      setStreetName('');
+    setDistrictCity(autoFill.nextDistrictCity);
+    setWardCommune(autoFill.nextWardCommune);
+
+    const bridge = resolveCurrentUnitToLegacyBridge(trimmed);
+    if (!bridge || !bridge.hasKhanhHoaLegacyMapping || !bridge.legacyDistrict) {
+      if (!autoFill.preservedUserDistrict && !autoFill.preservedUserWard) {
+        setStreetName('');
+      }
       return;
     }
 
-    setDistrictCity(bridge.legacyDistrict);
-    if (
-      wardCommune.trim() &&
-      !bridge.legacyWards.some((w) => matchesLocationLabel(w, wardCommune))
-    ) {
-      setWardCommune('');
-    }
     if (streetName.trim()) {
       const scopedRecs = allLocationRecords.filter(
         (r) =>
@@ -674,8 +733,9 @@ export const QuickLookupModule: React.FC = () => {
   };
 
   const handleDistrictChange = (nextDistrict: string) => {
-    setDistrictCity(nextDistrict);
     const trimmedNext = nextDistrict.trim();
+    userConfirmedLegacyDistrictRef.current = Boolean(trimmedNext);
+    setDistrictCity(nextDistrict);
     if (trimmedNext && nextDistrict !== districtCity) {
       const canonicalDistrict = findKhanhHoaDistrictPre2025(trimmedNext);
       if (canonicalDistrict) {
@@ -689,6 +749,7 @@ export const QuickLookupModule: React.FC = () => {
           wardCommune.trim() &&
           !isWardInKhanhHoaDistrictPre2025(wardCommune, canonicalDistrict.name)
         ) {
+          userConfirmedLegacyWardRef.current = false;
           setWardCommune('');
           setStreetName('');
         } else if (streetName.trim()) {
@@ -704,8 +765,9 @@ export const QuickLookupModule: React.FC = () => {
   };
 
   const handleWardChange = (nextWard: string) => {
-    setWardCommune(nextWard);
     const trimmedWard = nextWard.trim();
+    userConfirmedLegacyWardRef.current = Boolean(trimmedWard);
+    setWardCommune(nextWard);
     if (!trimmedWard) return;
 
     const resolved = resolveCanonicalWardPre2025(trimmedWard, districtCity);
@@ -740,6 +802,36 @@ export const QuickLookupModule: React.FC = () => {
       );
       if (!scoped.some((r) => matchesLocationLabel(streetName, r.streetName))) {
         setStreetName('');
+      }
+    }
+  };
+
+  const handleStreetChange = (nextStreet: string) => {
+    setStreetName(nextStreet);
+    if (
+      selectedRoadSegment &&
+      selectedRoadSegment.streetName !== nextStreet
+    ) {
+      setSelectedRoadSegment(null);
+    }
+
+    // If current admin unit is selected and legacy ward is not yet user-confirmed,
+    // check whether the chosen street uniquely disambiguates a single legacy ward.
+    if (currentAdminUnit.trim() && nextStreet.trim() && !userConfirmedLegacyWardRef.current) {
+      const autoFill = resolveLegacyAutoFillFromCurrentUnit({
+        currentAdminUnit,
+        existingLegacyDistrict: districtCity,
+        existingLegacyWard: wardCommune,
+        userConfirmedLegacyDistrict: userConfirmedLegacyDistrictRef.current,
+        userConfirmedLegacyWard: userConfirmedLegacyWardRef.current,
+        streetName: nextStreet,
+        datasetRecords: allLocationRecords,
+      });
+      if (autoFill.autoFilledDistrict && autoFill.nextDistrictCity) {
+        setDistrictCity(autoFill.nextDistrictCity);
+      }
+      if (autoFill.autoFilledWard && autoFill.nextWardCommune) {
+        setWardCommune(autoFill.nextWardCommune);
       }
     }
   };
@@ -780,17 +872,46 @@ export const QuickLookupModule: React.FC = () => {
         directCurrentUnit?.name ||
         (mappedFromLegacy.length === 1 ? mappedFromLegacy[0].name : '');
 
+      // Also bridge from resolvedCurrentUnitName -> legacy district/ward when grounded
+      const bridgedFromCurrent = resolvedCurrentUnitName
+        ? resolveLegacyAutoFillFromCurrentUnit({
+            currentAdminUnit: resolvedCurrentUnitName,
+            existingLegacyDistrict: reconciled.districtCity || '',
+            existingLegacyWard: reconciled.wardCommune || '',
+            userConfirmedLegacyDistrict: false,
+            userConfirmedLegacyWard: false,
+            streetName: reconciled.streetName || '',
+            hintLegacyWard:
+              reconciled.wardCommune ||
+              geo?.wardCommune ||
+              ocrParsed?.address.wardCommune ||
+              undefined,
+            datasetRecords: allLocationRecordsRef.current,
+          })
+        : null;
+
+      const finalLegacyDistrict =
+        reconciled.districtCity || bridgedFromCurrent?.nextDistrictCity || '';
+      const finalLegacyWard =
+        reconciled.wardCommune || bridgedFromCurrent?.nextWardCommune || '';
+
       if (overwriteExisting) {
+        userConfirmedLegacyDistrictRef.current = false;
+        userConfirmedLegacyWardRef.current = false;
         setCurrentAdminUnit(resolvedCurrentUnitName || '');
-        setDistrictCity(reconciled.districtCity || '');
-        setWardCommune(reconciled.wardCommune || '');
+        setDistrictCity(finalLegacyDistrict);
+        setWardCommune(finalLegacyWard);
         setStreetName(reconciled.streetName || '');
       } else {
         if (resolvedCurrentUnitName) {
           setCurrentAdminUnit((prev) => prev || resolvedCurrentUnitName);
         }
-        if (reconciled.districtCity) setDistrictCity((prev) => prev || reconciled.districtCity);
-        if (reconciled.wardCommune) setWardCommune((prev) => prev || reconciled.wardCommune);
+        if (finalLegacyDistrict && !userConfirmedLegacyDistrictRef.current) {
+          setDistrictCity((prev) => prev || finalLegacyDistrict);
+        }
+        if (finalLegacyWard && !userConfirmedLegacyWardRef.current) {
+          setWardCommune((prev) => prev || finalLegacyWard);
+        }
         if (reconciled.streetName) {
           // Upgrade unaccented OCR street to canonical accented dataset/OSM street when applicable
           setStreetName((prev) => {
@@ -893,9 +1014,29 @@ export const QuickLookupModule: React.FC = () => {
     event.target.value = '';
     if (!file) return;
 
+    if (!isSupportedPhotoFile(file)) {
+      setPhotoNotice(
+        'Tệp đã chọn không phải tệp ảnh hợp lệ (JPG, PNG, HEIC, WEBP). Vui lòng chọn ảnh có sẵn đã lưu trên thiết bị.'
+      );
+      return;
+    }
+
     const runId = ++photoRunIdRef.current;
     latestOcrRef.current = null;
     latestReverseGeoRef.current = null;
+    userConfirmedLegacyDistrictRef.current = false;
+    userConfirmedLegacyWardRef.current = false;
+    manualGeocodeAbortRef.current?.abort();
+    manualGeocodeReqIdRef.current += 1;
+    setManualGeocodeState({
+      status: 'idle',
+      latitude: null,
+      longitude: null,
+      displayName: '',
+      provider: 'none',
+      message: '',
+      addressKey: '',
+    });
 
     setReadingPhoto(true);
     setPhotoNotice(null);
@@ -1115,18 +1256,194 @@ export const QuickLookupModule: React.FC = () => {
   const effectiveEcovisRecords = targetedRecords?.ecovisRecords ?? activeEcovisRecords;
   const effectiveMarketListings = targetedRecords?.marketListings ?? activeMarketListings;
 
-  const hasAnyActiveInput =
-    isValidCoordinatePair(parsedLat, parsedLng) ||
-    Boolean(
-      currentAdminUnit.trim() ||
-        districtCity.trim() ||
-        wardCommune.trim() ||
-        streetName.trim()
-    );
+  const hasExplicitCoords = isValidCoordinatePair(parsedLat, parsedLng);
+  const hasManualAddressInput = Boolean(
+    currentAdminUnit.trim() ||
+      districtCity.trim() ||
+      wardCommune.trim() ||
+      streetName.trim()
+  );
 
-  // Fetch free OpenStreetMap road geometry whenever a valid GPS point is active
+  const currentManualAddressKey = useMemo(
+    () =>
+      buildManualAddressKey({
+        currentAdminUnit,
+        districtCity,
+        wardCommune,
+        streetName,
+        roadSegment: selectedRoadSegment?.roadSegment || '',
+      }),
+    [currentAdminUnit, districtCity, wardCommune, streetName, selectedRoadSegment]
+  );
+
+  const runManualAddressGeocode = useCallback(
+    async (options?: { clearExplicitCoords?: boolean }) => {
+      if (options?.clearExplicitCoords) {
+        setLatInput('');
+        setLngInput('');
+        setActiveCoordSource(null);
+      }
+
+      const addrInput = {
+        currentAdminUnit,
+        districtCity,
+        wardCommune,
+        streetName,
+        roadSegment: selectedRoadSegment?.roadSegment || '',
+      };
+      const key = buildManualAddressKey(addrInput);
+
+      manualGeocodeAbortRef.current?.abort();
+      const controller = new AbortController();
+      manualGeocodeAbortRef.current = controller;
+      const reqId = ++manualGeocodeReqIdRef.current;
+
+      if (
+        !currentAdminUnit.trim() &&
+        !districtCity.trim() &&
+        !wardCommune.trim() &&
+        !streetName.trim()
+      ) {
+        setManualGeocodeState({
+          status: 'idle',
+          latitude: null,
+          longitude: null,
+          displayName: '',
+          provider: 'none',
+          message: '',
+          addressKey: '',
+        });
+        return;
+      }
+
+      setManualGeocodeState((prev) => ({
+        ...prev,
+        status: 'loading',
+        message: 'Đang định vị địa chỉ trên bản đồ OpenStreetMap...',
+        addressKey: key,
+      }));
+
+      const spatialHints = [
+        ...effectiveStateRecords.map((r) => ({
+          districtCity: r.districtCity || '',
+          wardCommune: r.wardCommune || '',
+          streetName: r.streetName || '',
+          roadSegment: r.roadSegment || '',
+          latitude: r.latitude,
+          longitude: r.longitude,
+        })),
+        ...effectiveEcovisRecords.map((r) => ({
+          districtCity: r.districtCity || '',
+          wardCommune: r.wardCommune || '',
+          streetName: r.streetName || '',
+          roadSegment: r.roadSegment || '',
+          latitude: r.latitude,
+          longitude: r.longitude,
+        })),
+      ];
+
+      const res = await geocodeManualAddressInKhanhHoa(addrInput, {
+        signal: controller.signal,
+        verifiedAnchors: verifiedSegmentAnchors,
+        datasetRecords: spatialHints,
+      });
+
+      if (manualGeocodeReqIdRef.current !== reqId || controller.signal.aborted) {
+        return;
+      }
+
+      setManualGeocodeState({
+        status: res.status,
+        latitude: res.latitude,
+        longitude: res.longitude,
+        displayName: res.displayName,
+        provider: res.provider,
+        message: res.message,
+        addressKey: key,
+      });
+    },
+    [
+      currentAdminUnit,
+      districtCity,
+      wardCommune,
+      streetName,
+      selectedRoadSegment,
+      verifiedSegmentAnchors,
+      effectiveStateRecords,
+      effectiveEcovisRecords,
+    ]
+  );
+
+  // Automatic debounced forward geocoding when user enters a manual address without GPS coordinates
   useEffect(() => {
-    if (!isValidCoordinatePair(parsedLat, parsedLng)) {
+    if (hasExplicitCoords) {
+      manualGeocodeAbortRef.current?.abort();
+      manualGeocodeReqIdRef.current += 1;
+      setManualGeocodeState({
+        status: 'idle',
+        latitude: null,
+        longitude: null,
+        displayName: '',
+        provider: 'none',
+        message: '',
+        addressKey: '',
+      });
+      return;
+    }
+
+    if (!hasManualAddressInput) {
+      manualGeocodeAbortRef.current?.abort();
+      manualGeocodeReqIdRef.current += 1;
+      setManualGeocodeState({
+        status: 'idle',
+        latitude: null,
+        longitude: null,
+        displayName: '',
+        provider: 'none',
+        message: '',
+        addressKey: '',
+      });
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void runManualAddressGeocode();
+    }, 550);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [hasExplicitCoords, hasManualAddressInput, currentManualAddressKey, runManualAddressGeocode]);
+
+  useEffect(() => {
+    return () => {
+      manualGeocodeAbortRef.current?.abort();
+    };
+  }, []);
+
+  const resolvedManualCoordsValid =
+    !hasExplicitCoords &&
+    manualGeocodeState.status === 'resolved' &&
+    manualGeocodeState.addressKey === currentManualAddressKey &&
+    isValidCoordinatePair(manualGeocodeState.latitude, manualGeocodeState.longitude);
+
+  const effectiveMapLat = hasExplicitCoords
+    ? parsedLat
+    : resolvedManualCoordsValid
+    ? manualGeocodeState.latitude
+    : null;
+  const effectiveMapLng = hasExplicitCoords
+    ? parsedLng
+    : resolvedManualCoordsValid
+    ? manualGeocodeState.longitude
+    : null;
+
+  const hasAnyActiveInput =
+    hasExplicitCoords || hasManualAddressInput;
+
+  // Fetch free OpenStreetMap road geometry whenever a valid GPS or geocoded manual-address point is active
+  useEffect(() => {
+    if (!isValidCoordinatePair(effectiveMapLat, effectiveMapLng)) {
       setOsmRoadsResult(null);
       setLoadingOsmRoads(false);
       return;
@@ -1137,7 +1454,7 @@ export const QuickLookupModule: React.FC = () => {
     const timer = window.setTimeout(async () => {
       setLoadingOsmRoads(true);
       try {
-        const res = await fetchOsmRoadsAroundPoint(parsedLat!, parsedLng!, 850, {
+        const res = await fetchOsmRoadsAroundPoint(effectiveMapLat!, effectiveMapLng!, 850, {
           signal: controller.signal,
         });
         if (active && !controller.signal.aborted) {
@@ -1155,14 +1472,14 @@ export const QuickLookupModule: React.FC = () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [parsedLat, parsedLng]);
+  }, [effectiveMapLat, effectiveMapLng]);
 
   // Verified road-segment spatial matcher (only auto-concludes on Admin-verified segments)
   const coordinateSegmentMatch = useMemo(() => {
-    if (!isValidCoordinatePair(parsedLat, parsedLng)) return null;
+    if (!isValidCoordinatePair(effectiveMapLat, effectiveMapLng)) return null;
     return matchCoordinateToPriceSegments({
-      latitude: parsedLat!,
-      longitude: parsedLng!,
+      latitude: effectiveMapLat!,
+      longitude: effectiveMapLng!,
       osmWays: osmRoadsResult?.ways ?? [],
       stateRecords: effectiveStateRecords,
       ecovisRecords: effectiveEcovisRecords,
@@ -1174,8 +1491,8 @@ export const QuickLookupModule: React.FC = () => {
       selectedLandType: landType,
     });
   }, [
-    parsedLat,
-    parsedLng,
+    effectiveMapLat,
+    effectiveMapLng,
     osmRoadsResult,
     effectiveStateRecords,
     effectiveEcovisRecords,
@@ -1199,12 +1516,15 @@ export const QuickLookupModule: React.FC = () => {
 
   const syncedReverseGeo = isReverseGeoStale ? null : reverseGeo;
 
-  const effectiveCoordSource: 'exif' | 'ocr' | 'manual' =
-    activeCoordSource === 'exif'
+  const effectiveCoordSource: 'exif' | 'ocr' | 'manual' | 'manual_address' = hasExplicitCoords
+    ? activeCoordSource === 'exif'
       ? 'exif'
       : activeCoordSource === 'ocr'
       ? 'ocr'
-      : 'manual';
+      : 'manual'
+    : resolvedManualCoordsValid
+    ? 'manual_address'
+    : 'manual';
 
   const activeCoordSourceLabel = formatCoordSourceLabel(activeCoordSource);
 
@@ -1242,8 +1562,8 @@ export const QuickLookupModule: React.FC = () => {
     () =>
       runUnifiedLandPriceLookup({
         query: {
-          latitude: parsedLat,
-          longitude: parsedLng,
+          latitude: effectiveMapLat,
+          longitude: effectiveMapLng,
           districtCity,
           wardCommune,
           legacyWardCandidates: effectiveLegacyWardCandidates,
@@ -1257,8 +1577,8 @@ export const QuickLookupModule: React.FC = () => {
         marketListings: effectiveMarketListings,
       }),
     [
-      parsedLat,
-      parsedLng,
+      effectiveMapLat,
+      effectiveMapLng,
       districtCity,
       wardCommune,
       effectiveLegacyWardCandidates,
@@ -1276,8 +1596,8 @@ export const QuickLookupModule: React.FC = () => {
   const marketSearchResult = useMemo(
     () =>
       searchMarketSurveyListings(effectiveMarketListings, {
-        latitude: parsedLat,
-        longitude: parsedLng,
+        latitude: effectiveMapLat,
+        longitude: effectiveMapLng,
         radiusMeters,
         currentUnitName: currentAdminUnit,
         legacyDistrict: districtCity,
@@ -1289,13 +1609,14 @@ export const QuickLookupModule: React.FC = () => {
         addressText:
           ocrResult?.address.rawAddress ||
           syncedReverseGeo?.displayName ||
+          (resolvedManualCoordsValid ? manualGeocodeState.displayName : '') ||
           '',
         configuredSourceUrls: marketSurveySourceUrls,
       }),
     [
       effectiveMarketListings,
-      parsedLat,
-      parsedLng,
+      effectiveMapLat,
+      effectiveMapLng,
       radiusMeters,
       currentAdminUnit,
       districtCity,
@@ -1306,14 +1627,41 @@ export const QuickLookupModule: React.FC = () => {
       landType,
       ocrResult,
       syncedReverseGeo,
+      resolvedManualCoordsValid,
+      manualGeocodeState.displayName,
       marketSurveySourceUrls,
     ]
   );
+
+  const handleEditManualAddressFromMap = useCallback(() => {
+    setShowAdvancedFilters((prev) =>
+      resolveManualAddressPanelState({
+        prevOpen: prev,
+        event: 'user_open_manual',
+        snapshot: {
+          latInput: '',
+          lngInput: '',
+          currentAdminUnit: '',
+          districtCity: '',
+          wardCommune: '',
+          streetName: '',
+          landType: '',
+        },
+      }).isOpen
+    );
+    window.setTimeout(() => {
+      locationSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }, []);
 
   const handleResetLookup = () => {
     photoRunIdRef.current += 1;
     latestOcrRef.current = null;
     latestReverseGeoRef.current = null;
+    manualGeocodeAbortRef.current?.abort();
+    manualGeocodeReqIdRef.current += 1;
+    userConfirmedLegacyDistrictRef.current = false;
+    userConfirmedLegacyWardRef.current = false;
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
@@ -1328,6 +1676,15 @@ export const QuickLookupModule: React.FC = () => {
     setOcrConfirmed(false);
     setReverseGeo(null);
     setReverseGeoCoords(null);
+    setManualGeocodeState({
+      status: 'idle',
+      latitude: null,
+      longitude: null,
+      displayName: '',
+      provider: 'none',
+      message: '',
+      addressKey: '',
+    });
     setOsmRoadsResult(null);
     setLoadingOsmRoads(false);
     setLatInput('');
@@ -1420,7 +1777,7 @@ export const QuickLookupModule: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
+            accept={PHOTO_FILE_INPUT_ACCEPT}
             onChange={(e) => void handlePhotoSelected(e)}
             className="hidden"
           />
@@ -1930,6 +2287,27 @@ export const QuickLookupModule: React.FC = () => {
                   Địa chỉ (Nhập thủ công)
                 </h3>
                 <div className="flex flex-wrap items-center gap-3">
+                  {hasManualAddressInput && (
+                    <button
+                      type="button"
+                      disabled={manualGeocodeState.status === 'loading'}
+                      onClick={() =>
+                        void runManualAddressGeocode({ clearExplicitCoords: hasExplicitCoords })
+                      }
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#09a463] hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      {manualGeocodeState.status === 'loading' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <MapPin className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {manualGeocodeState.status === 'loading'
+                          ? 'Đang định vị bản đồ...'
+                          : 'Định vị địa chỉ trên bản đồ'}
+                      </span>
+                    </button>
+                  )}
                   {isValidCoordinatePair(parsedLat, parsedLng) && !geocoding && (
                     <button
                       type="button"
@@ -1970,15 +2348,7 @@ export const QuickLookupModule: React.FC = () => {
                   options={streetOptions}
                   placeholder="Chọn hoặc tìm tên đường..."
                   emptyOptionsHint="Không có tuyến đường tương ứng trong danh sách — bạn có thể nhập thủ công."
-                  onChange={(nextStreet) => {
-                    setStreetName(nextStreet);
-                    if (
-                      selectedRoadSegment &&
-                      selectedRoadSegment.streetName !== nextStreet
-                    ) {
-                      setSelectedRoadSegment(null);
-                    }
-                  }}
+                  onChange={handleStreetChange}
                 />
 
                 <SearchableSelect
@@ -2133,8 +2503,8 @@ export const QuickLookupModule: React.FC = () => {
       {hasAnyActiveInput && (
         <div className="space-y-4">
           <ParcelMapAndSegmentCard
-            latitude={isValidCoordinatePair(parsedLat, parsedLng) ? parsedLat : null}
-            longitude={isValidCoordinatePair(parsedLat, parsedLng) ? parsedLng : null}
+            latitude={isValidCoordinatePair(effectiveMapLat, effectiveMapLng) ? effectiveMapLat : null}
+            longitude={isValidCoordinatePair(effectiveMapLat, effectiveMapLng) ? effectiveMapLng : null}
             coordSource={effectiveCoordSource}
             currentUnitName={currentAdminUnit}
             districtCity={districtCity}
@@ -2153,6 +2523,13 @@ export const QuickLookupModule: React.FC = () => {
             loadingMarketSources={loadingMarketSources}
             selectedLandPosition={selectedLandPosition}
             onSelectLandPosition={setSelectedLandPosition}
+            manualGeocodeStatus={!hasExplicitCoords ? manualGeocodeState.status : 'idle'}
+            manualGeocodeMessage={!hasExplicitCoords ? manualGeocodeState.message : null}
+            manualGeocodeDisplayName={
+              resolvedManualCoordsValid ? manualGeocodeState.displayName : null
+            }
+            onRetryManualGeocode={() => void runManualAddressGeocode()}
+            onEditManualAddress={handleEditManualAddressFromMap}
           />
         </div>
       )}
