@@ -27,7 +27,6 @@ import {
   isSupportedPhotoFile,
   NO_GPS_INFO_MESSAGE,
   parseNumericCoord,
-  PHOTO_DEVICE_CAMERA_INSTRUCTION,
   PHOTO_FILE_INPUT_ACCEPT,
   PHOTO_SELECT_BUTTON_LABEL,
   resolveManualAddressPanelState,
@@ -3654,10 +3653,6 @@ async function runGate22Verification(): Promise<void> {
   const hasExactButtonLabel =
     PHOTO_SELECT_BUTTON_LABEL === 'Chọn ảnh chụp vị trí đất' &&
     quickLookupSrc227.includes('PHOTO_SELECT_BUTTON_LABEL');
-  const hasExactCameraInstruction =
-    PHOTO_DEVICE_CAMERA_INSTRUCTION.includes(
-      'Vui lòng dùng ứng dụng Camera của thiết bị để chụp ảnh vị trí đất'
-    ) && quickLookupSrc227.includes('PHOTO_DEVICE_CAMERA_INSTRUCTION');
   const hasUnconditionalNoGpsNotice =
     NO_GPS_INFO_MESSAGE ===
       'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.' &&
@@ -3668,9 +3663,8 @@ async function runGate22Verification(): Promise<void> {
     hasNoCaptureAttr &&
       hasNoGetUserMedia &&
       hasExactButtonLabel &&
-      hasExactCameraInstruction &&
       hasUnconditionalNoGpsNotice,
-    '2.2.7-2 Input ảnh: giữ nhãn "Chọn ảnh chụp vị trí đất", hiển thị hướng dẫn dùng ứng dụng Camera thiết bị, không có capture/getUserMedia, và hiển thị thông báo khi ảnh không có EXIF GPS'
+    '2.2.7-2 Input ảnh: giữ nhãn "Chọn ảnh chụp vị trí đất", không có capture/getUserMedia, và hiển thị thông báo khi ảnh không có EXIF GPS'
   );
 
   // 2.2.7-T3 & T4 (updated for Gate 2.2.8 Task 4): Result UI Simplification & Market Source Configuration Links Intact

@@ -1807,10 +1807,6 @@ export const QuickLookupModule: React.FC = () => {
                 <span>{showAdvancedFilters ? 'Đóng nhập thủ công' : 'Nhập thủ công'}</span>
               </button>
             </div>
-
-            <p className="text-xs text-[#4B5563] leading-relaxed">
-              {PHOTO_DEVICE_CAMERA_INSTRUCTION}
-            </p>
           </div>
 
           {/* Photo Preview + EXIF GPS + Browser OCR Readout */}
