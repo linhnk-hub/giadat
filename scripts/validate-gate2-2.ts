@@ -26,6 +26,8 @@ import {
   extractValidatedExifGps,
   NO_GPS_INFO_MESSAGE,
   parseNumericCoord,
+  PHOTO_DEVICE_CAMERA_INSTRUCTION,
+  PHOTO_SELECT_BUTTON_LABEL,
   resolveManualAddressPanelState,
   resolveNextCoordSourceAfterEdit,
   resolveOcrCoordinateState,
@@ -65,10 +67,17 @@ import {
   type SupportedRegionId,
 } from '../src/utils/regionalExcelImport';
 import {
+  buildActiveRegionVersionMap,
   buildFirestoreRecordDoc,
   deleteDatasetVersionSafely,
+  encodeActiveRegionMapTag,
   formatRegionalImportNotes,
+  parseActiveRegionMapFromNotes,
   parseVersionMetadataDetails,
+  resolveScopedVersionStatuses,
+  restoreDatasetVersionByScope,
+  type FirestoreDatasetVersionSummary,
+  type FirestoreScopedRestoreAdapter,
   type FirestoreVersionDeleteAdapter,
 } from '../src/services/firestoreDatasetStore';
 import {
@@ -3146,6 +3155,584 @@ async function runGate22Verification(): Promise<void> {
   assert(
     raceCaught && invalidKindBlocked && malformedIdBlocked && mismatchIdBlocked,
     '2.2.10-2 Phát hiện race condition kích hoạt lại giữa batch (dừng ngay, giữ metadata) và chặn sai datasetKind, versionId sai định dạng, versionId không khớp metadata'
+  );
+
+  // =========================================================================
+  // GATE 2.2.7 — VERSION SCOPE FIX, IMAGE INPUT, RESULT UI SIMPLIFICATION
+  // & MARKET SOURCE VISIBILITY
+  // =========================================================================
+  console.log(
+    '\n--- [GATE 2.2.7] VERSION SCOPE FIX, IMAGE INPUT, RESULT UI SIMPLIFICATION & MARKET SOURCE VISIBILITY ---'
+  );
+
+  // 2.2.7-T1A: Scoped version active status isolation by (datasetKind, locality, versionId)
+  // Verify:
+  // 1) state_price of Vạn Ninh (2026-11-30) does NOT deactivate other localities (Khánh Sơn, Nha Trang, Diên Khánh, Cam Lâm, Cam Ranh, Ninh Hòa, Khánh Vĩnh)
+  // 2) ecovis of Vạn Ninh (2026-11-30) is independent of state_price and independent of other localities
+  // 3) An older non-active Vạn Ninh version shows isActive=false ("Khôi phục phiên bản này") while the active Vạn Ninh version shows isActive=true ("Đang kích hoạt")
+  // 4) When an older Vạn Ninh version is restored via ActiveMap/activationHistory, that older version becomes isActive=true and the newer Vạn Ninh version becomes isActive=false (does NOT rely on global timestamp alone)
+  const mockStateVersionsForScope: FirestoreDatasetVersionSummary[] = [
+    {
+      versionId: 'state_price_van_ninh_20261130_v2',
+      datasetKind: 'state_price',
+      versionLabel: 'Giá Nhà nước · Vạn Ninh (2026-11-30)',
+      sourceDocumentName: 'Bảng giá đất Nhà nước Vạn Ninh',
+      sourceFileName: 'bang_gia_dat_van_ninh.xlsx',
+      effectiveDate: '2026-11-30',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-30T10:00:00.000Z',
+      rowCount: 300,
+      expectedRowCount: 300,
+      verifiedRowCount: 300,
+      spatialRecordsCount: 300,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_vn_v2',
+      committedAt: '2026-11-30T10:00:00.000Z',
+      notes: '[RegionalImport][Region:van_ninh][Name:Vạn Ninh][Source:state_price]',
+    },
+    {
+      versionId: 'state_price_van_ninh_20261128_v1',
+      datasetKind: 'state_price',
+      versionLabel: 'Giá Nhà nước · Vạn Ninh (2026-11-28)',
+      sourceDocumentName: 'Bảng giá đất Nhà nước Vạn Ninh cũ',
+      sourceFileName: 'bang_gia_dat_van_ninh_old.xlsx',
+      effectiveDate: '2026-11-28',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-28T08:00:00.000Z',
+      rowCount: 295,
+      expectedRowCount: 295,
+      verifiedRowCount: 295,
+      spatialRecordsCount: 295,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_vn_v1',
+      committedAt: '2026-11-28T08:00:00.000Z',
+      notes: '[RegionalImport][Region:van_ninh][Name:Vạn Ninh][Source:state_price]',
+    },
+    {
+      versionId: 'state_price_khanh_son_20261129',
+      datasetKind: 'state_price',
+      versionLabel: 'Giá Nhà nước · Khánh Sơn (2026-11-29)',
+      sourceDocumentName: 'Bảng giá đất Nhà nước Khánh Sơn',
+      sourceFileName: 'bang_gia_dat_khanh_son.xlsx',
+      effectiveDate: '2026-11-29',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-29T09:00:00.000Z',
+      rowCount: 250,
+      expectedRowCount: 250,
+      verifiedRowCount: 250,
+      spatialRecordsCount: 250,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_ks',
+      committedAt: '2026-11-29T09:00:00.000Z',
+      notes: '[RegionalImport][Region:khanh_son][Name:Khánh Sơn][Source:state_price]',
+    },
+    {
+      versionId: 'state_price_nha_trang_20261129',
+      datasetKind: 'state_price',
+      versionLabel: 'Giá Nhà nước · Nha Trang (2026-11-29)',
+      sourceDocumentName: 'Bảng giá đất Nhà nước Nha Trang',
+      sourceFileName: 'bang_gia_dat_nha_trang.xlsx',
+      effectiveDate: '2026-11-29',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-29T08:30:00.000Z',
+      rowCount: 280,
+      expectedRowCount: 280,
+      verifiedRowCount: 280,
+      spatialRecordsCount: 280,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_nt',
+      committedAt: '2026-11-29T08:30:00.000Z',
+      notes: '[RegionalImport][Region:nha_trang][Name:Nha Trang][Source:state_price]',
+    },
+  ];
+
+  const scopedStateStatuses = resolveScopedVersionStatuses({
+    datasetKind: 'state_price',
+    versions: mockStateVersionsForScope,
+    activePointer: {
+      datasetKind: 'state_price',
+      activeVersionId: 'state_price_van_ninh_20261130_v2',
+      versionLabel: 'Giá Nhà nước · Vạn Ninh (2026-11-30)',
+      sourceDocumentName: 'Bảng giá đất Nhà nước Vạn Ninh',
+      sourceFileName: 'bang_gia_dat_van_ninh.xlsx',
+      effectiveDate: '2026-11-30',
+      importedAt: '2026-11-30T10:00:00.000Z',
+      rowCount: 300,
+      spatialRecordsCount: 300,
+      notes: '[RegionalImport][Region:van_ninh][Name:Vạn Ninh][Source:state_price]',
+      lastEventId: 'evt_state_vn',
+    },
+    activationHistory: [],
+  });
+
+  const vnV2Status = scopedStateStatuses.find(
+    (v) => v.versionId === 'state_price_van_ninh_20261130_v2'
+  );
+  const vnV1Status = scopedStateStatuses.find(
+    (v) => v.versionId === 'state_price_van_ninh_20261128_v1'
+  );
+  const ksStatus = scopedStateStatuses.find(
+    (v) => v.versionId === 'state_price_khanh_son_20261129'
+  );
+  const ntStatus = scopedStateStatuses.find(
+    (v) => v.versionId === 'state_price_nha_trang_20261129'
+  );
+
+  assert(
+    vnV2Status?.isActive === true &&
+      vnV2Status?.isPointerActive === true &&
+      vnV2Status?.scopeKey === 'state_price::region::van_ninh' &&
+      vnV1Status?.isActive === false &&
+      vnV1Status?.isPointerActive === false &&
+      vnV1Status?.scopeKey === 'state_price::region::van_ninh' &&
+      ksStatus?.isActive === true &&
+      ksStatus?.isPointerActive === false &&
+      ksStatus?.scopeKey === 'state_price::region::khanh_son' &&
+      ntStatus?.isActive === true &&
+      ntStatus?.isPointerActive === false &&
+      ntStatus?.scopeKey === 'state_price::region::nha_trang',
+    '2.2.7-1A Trạng thái phiên bản phân lập theo (datasetKind, locality, versionId): Vạn Ninh 2026-11-30 không làm mất trạng thái Đang kích hoạt của Khánh Sơn/Nha Trang; bản Vạn Ninh cũ hiển thị Khôi phục phiên bản này'
+  );
+
+  // Verify rollback to older Vạn Ninh version via ActiveMap tag is honored (does not rely on global timestamp)
+  const rolledBackNotes = `${mockStateVersionsForScope[0].notes} ${encodeActiveRegionMapTag({
+    van_ninh: 'state_price_van_ninh_20261128_v1',
+    khanh_son: 'state_price_khanh_son_20261129',
+    nha_trang: 'state_price_nha_trang_20261129',
+  })}`;
+  const rolledBackVersions = mockStateVersionsForScope.map((v, idx) =>
+    idx === 0 ? { ...v, notes: rolledBackNotes } : v
+  );
+  const rolledBackStatuses = resolveScopedVersionStatuses({
+    datasetKind: 'state_price',
+    versions: rolledBackVersions,
+    activePointer: {
+      datasetKind: 'state_price',
+      activeVersionId: 'state_price_van_ninh_20261130_v2',
+      versionLabel: 'Giá Nhà nước · Vạn Ninh (2026-11-30)',
+      sourceDocumentName: 'Bảng giá đất Nhà nước Vạn Ninh',
+      sourceFileName: 'bang_gia_dat_van_ninh.xlsx',
+      effectiveDate: '2026-11-30',
+      importedAt: '2026-11-30T10:15:00.000Z',
+      rowCount: 300,
+      spatialRecordsCount: 300,
+      notes: rolledBackNotes,
+      lastEventId: 'evt_state_vn_rb',
+    },
+    activationHistory: [],
+  });
+  const vnV2AfterRollback = rolledBackStatuses.find(
+    (v) => v.versionId === 'state_price_van_ninh_20261130_v2'
+  );
+  const vnV1AfterRollback = rolledBackStatuses.find(
+    (v) => v.versionId === 'state_price_van_ninh_20261128_v1'
+  );
+
+  assert(
+    vnV1AfterRollback?.isActive === true &&
+      vnV2AfterRollback?.isActive === false &&
+      parseActiveRegionMapFromNotes(rolledBackNotes).van_ninh ===
+        'state_price_van_ninh_20261128_v1' &&
+      buildActiveRegionVersionMap(rolledBackStatuses).khanh_son ===
+        'state_price_khanh_son_20261129',
+    '2.2.7-1B Không phụ thuộc timestamp toàn cục: khi khôi phục phiên bản Vạn Ninh cũ (2026-11-28), bản cũ hiển thị Đang kích hoạt và bản 2026-11-30 chuyển sang Khôi phục phiên bản này'
+  );
+
+  // 2.2.7-T1C: Safe Locality-Isolated Restore via restoreDatasetVersionByScope (mocked adapter, ZERO live Firestore writes)
+  const simVersionSummaries: FirestoreDatasetVersionSummary[] = [
+    {
+      versionId: 'ecovis_composite_head',
+      datasetKind: 'ecovis',
+      versionLabel: 'ECOVIS · Vạn Ninh (2026-11-30)',
+      sourceDocumentName: 'Khảo sát ECOVIS Vạn Ninh',
+      sourceFileName: 'bang_gia_dat_van_ninh.xlsx',
+      effectiveDate: '2026-11-30',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-30T10:00:00.000Z',
+      rowCount: 4,
+      expectedRowCount: 4,
+      verifiedRowCount: 4,
+      spatialRecordsCount: 4,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_head',
+      committedAt: '2026-11-30T10:00:00.000Z',
+      notes:
+        '[RegionalImport][Region:van_ninh][Name:Vạn Ninh][Source:ecovis] [ActiveMap:khanh_son=ecovis_ks_v2,nha_trang=ecovis_nt_v1,van_ninh=ecovis_composite_head]',
+    },
+    {
+      versionId: 'ecovis_ks_v2',
+      datasetKind: 'ecovis',
+      versionLabel: 'ECOVIS · Khánh Sơn (2026-11-29)',
+      sourceDocumentName: 'Khảo sát ECOVIS Khánh Sơn v2',
+      sourceFileName: 'bang_gia_dat_khanh_son.xlsx',
+      effectiveDate: '2026-11-29',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-29T09:00:00.000Z',
+      rowCount: 2,
+      expectedRowCount: 2,
+      verifiedRowCount: 2,
+      spatialRecordsCount: 2,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_ks_v2',
+      committedAt: '2026-11-29T09:00:00.000Z',
+      notes: '[RegionalImport][Region:khanh_son][Name:Khánh Sơn][Source:ecovis]',
+    },
+    {
+      versionId: 'ecovis_ks_v1_target',
+      datasetKind: 'ecovis',
+      versionLabel: 'ECOVIS · Khánh Sơn (2026-11-25)',
+      sourceDocumentName: 'Khảo sát ECOVIS Khánh Sơn v1',
+      sourceFileName: 'bang_gia_dat_khanh_son_v1.xlsx',
+      effectiveDate: '2026-11-25',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-25T09:00:00.000Z',
+      rowCount: 2,
+      expectedRowCount: 2,
+      verifiedRowCount: 2,
+      spatialRecordsCount: 2,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_ks_v1',
+      committedAt: '2026-11-25T09:00:00.000Z',
+      notes: '[RegionalImport][Region:khanh_son][Name:Khánh Sơn][Source:ecovis]',
+    },
+    {
+      versionId: 'state_price_wrong_kind',
+      datasetKind: 'state_price',
+      versionLabel: 'Giá Nhà nước · Khánh Sơn',
+      sourceDocumentName: 'Bảng giá đất Nhà nước Khánh Sơn',
+      sourceFileName: 'bang_gia_dat_khanh_son.xlsx',
+      effectiveDate: '2026-11-25',
+      importedByUid: 'admin_uid',
+      importedByEmail: 'linhnk2013@gmail.com',
+      importedAt: '2026-11-25T09:00:00.000Z',
+      rowCount: 2,
+      expectedRowCount: 2,
+      verifiedRowCount: 2,
+      spatialRecordsCount: 2,
+      commitState: 'committed',
+      isActive: false,
+      payloadChecksum: 'chk_wrong',
+      committedAt: '2026-11-25T09:00:00.000Z',
+      notes: '[RegionalImport][Region:khanh_son][Name:Khánh Sơn][Source:state_price]',
+    },
+  ];
+
+  // Composite head currently holds: 1 Vạn Ninh record, 1 Nha Trang record, and 2 newer Khánh Sơn records (v2)
+  // Target version (ecovis_ks_v1_target) holds: 2 older Khánh Sơn records (v1) + 1 accidental Nha Trang record (should be filtered out by locality!)
+  const simVersionPayloads = new Map<string, Record<string, unknown>[]>([
+    [
+      'ecovis:ecovis_composite_head',
+      [
+        {
+          id: 'eco_vn_1',
+          recordCode: 'ECO-VN-01',
+          districtCity: 'Huyện Vạn Ninh',
+          wardCommune: 'Thị trấn Vạn Giã',
+          streetName: 'Hùng Vương',
+          roadSegment: 'Đoạn 1',
+          landType: 'Đất ở tại đô thị (ODT)',
+          position: 'Vị trí 1',
+          surveyUnitPrice: 12000000,
+          unit: 'đ/m²',
+        },
+        {
+          id: 'eco_nt_1',
+          recordCode: 'ECO-NT-01',
+          districtCity: 'Thành phố Nha Trang',
+          wardCommune: 'Phường Lộc Thọ',
+          streetName: 'Trần Phú',
+          roadSegment: 'Đoạn 1',
+          landType: 'Đất ở tại đô thị (ODT)',
+          position: 'Vị trí 1',
+          surveyUnitPrice: 95000000,
+          unit: 'đ/m²',
+        },
+        {
+          id: 'eco_ks_v2_1',
+          recordCode: 'ECO-KS-01',
+          districtCity: 'Huyện Khánh Sơn',
+          wardCommune: 'Thị trấn Tô Hạp',
+          streetName: 'Lê Duẩn',
+          roadSegment: 'Từ giáp Cầu Tô Hạp đến giáp đường Ngô Quyền',
+          landType: 'Đất ở tại đô thị (ODT)',
+          position: 'Vị trí 1',
+          surveyUnitPrice: 14500000,
+          unit: 'đ/m²',
+        },
+        {
+          id: 'eco_ks_v2_2',
+          recordCode: 'ECO-KS-02',
+          districtCity: 'Huyện Khánh Sơn',
+          wardCommune: 'Thị trấn Tô Hạp',
+          streetName: 'Lê Duẩn',
+          roadSegment: 'Từ giáp đường Ngô Quyền đến Hết địa phận thị trấn Tô Hạp',
+          landType: 'Đất ở tại đô thị (ODT)',
+          position: 'Vị trí 1',
+          surveyUnitPrice: 8500000,
+          unit: 'đ/m²',
+        },
+      ],
+    ],
+    [
+      'ecovis:ecovis_ks_v1_target',
+      [
+        {
+          id: 'eco_ks_v1_1',
+          recordCode: 'ECO-KS-01',
+          districtCity: 'Huyện Khánh Sơn',
+          wardCommune: 'Thị trấn Tô Hạp',
+          streetName: 'Lê Duẩn',
+          roadSegment: 'Từ giáp Cầu Tô Hạp đến giáp đường Ngô Quyền',
+          landType: 'Đất ở tại đô thị (ODT)',
+          position: 'Vị trí 1',
+          surveyUnitPrice: 14000000,
+          unit: 'đ/m²',
+        },
+        {
+          id: 'eco_ks_v1_2',
+          recordCode: 'ECO-KS-02',
+          districtCity: 'Huyện Khánh Sơn',
+          wardCommune: 'Thị trấn Tô Hạp',
+          streetName: 'Lê Duẩn',
+          roadSegment: 'Từ giáp đường Ngô Quyền đến Hết địa phận thị trấn Tô Hạp',
+          landType: 'Đất ở tại đô thị (ODT)',
+          position: 'Vị trí 1',
+          surveyUnitPrice: 8000000,
+          unit: 'đ/m²',
+        },
+        {
+          id: 'eco_nt_polluted',
+          recordCode: 'ECO-NT-01',
+          districtCity: 'Thành phố Nha Trang',
+          wardCommune: 'Phường Lộc Thọ',
+          streetName: 'Trần Phú',
+          roadSegment: 'Đoạn 1',
+          landType: 'Đất ở tại đô thị (ODT)',
+          position: 'Vị trí 1',
+          surveyUnitPrice: 11111111,
+          unit: 'đ/m²',
+        },
+      ],
+    ],
+  ]);
+
+  let committedMergedPayloads: Array<Record<string, unknown>> = [];
+  let committedNotesSeen = '';
+  let statePriceTouched = false;
+
+  const scopedRestoreAdapter: FirestoreScopedRestoreAdapter = {
+    assertAdmin: () => ({ uid: 'admin_uid', email: 'linhnk2013@gmail.com' }),
+    listKindVersions: async (kind) => {
+      if (kind === 'state_price') statePriceTouched = true;
+      return simVersionSummaries;
+    },
+    getActivePointer: async (kind) => ({
+      datasetKind: kind,
+      activeVersionId: 'ecovis_composite_head',
+      versionLabel: 'ECOVIS · Vạn Ninh (2026-11-30)',
+      sourceDocumentName: 'Khảo sát ECOVIS Vạn Ninh',
+      sourceFileName: 'bang_gia_dat_van_ninh.xlsx',
+      effectiveDate: '2026-11-30',
+      importedAt: '2026-11-30T10:00:00.000Z',
+      rowCount: 4,
+      spatialRecordsCount: 4,
+      notes:
+        '[RegionalImport][Region:van_ninh][Name:Vạn Ninh][Source:ecovis] [ActiveMap:khanh_son=ecovis_ks_v2,nha_trang=ecovis_nt_v1,van_ninh=ecovis_composite_head]',
+      lastEventId: 'evt_init',
+    }),
+    listActivationHistory: async () => [],
+    loadVersionRecords: async <T>(kind: string, versionId: string) =>
+      (simVersionPayloads.get(`${kind}:${versionId}`) ?? []) as unknown as T[],
+    switchPointerWithNotes: async () => {
+      throw new Error('Should not call direct pointer switch when other localities have distinct records');
+    },
+    commitMergedLocalityRestore: async (params) => {
+      committedMergedPayloads = params.mergedRecords as unknown as Array<Record<string, unknown>>;
+      committedNotesSeen = params.notes;
+      return {
+        eventId: 'evt_restored_ks_v1',
+        newPointerVersionId: 'ecovis_restored_composite_v3',
+      };
+    },
+  };
+
+  const restoreRes = await restoreDatasetVersionByScope(
+    {
+      datasetKind: 'ecovis',
+      targetVersionId: 'ecovis_ks_v1_target',
+      action: 'rollback',
+      reason: 'Khôi phục ECOVIS Khánh Sơn v1',
+    },
+    { adapter: scopedRestoreAdapter }
+  );
+
+  // Verify Vạn Ninh (12,000,000) and Nha Trang (95,000,000) are preserved untouched,
+  // while Khánh Sơn is restored to v1 prices (14,000,000 and 8,000,000), and state_price is untouched!
+  const restoredVn = committedMergedPayloads.find(
+    (p) => p.districtCity === 'Huyện Vạn Ninh'
+  );
+  const restoredNt = committedMergedPayloads.find(
+    (p) => p.districtCity === 'Thành phố Nha Trang'
+  );
+  const restoredKsList = committedMergedPayloads.filter(
+    (p) => p.districtCity === 'Huyện Khánh Sơn'
+  );
+  const parsedRestoredMap = parseActiveRegionMapFromNotes(committedNotesSeen);
+
+  let crossCategoryRestoreBlocked = false;
+  try {
+    await restoreDatasetVersionByScope(
+      {
+        datasetKind: 'ecovis',
+        targetVersionId: 'state_price_wrong_kind',
+        action: 'rollback',
+      },
+      { adapter: scopedRestoreAdapter }
+    );
+  } catch (err) {
+    crossCategoryRestoreBlocked =
+      err instanceof Error && err.message.includes('không thuộc nhóm dữ liệu');
+  }
+
+  assert(
+    restoreRes.regionId === 'khanh_son' &&
+      restoreRes.mode === 'locality_isolated_merge' &&
+      restoreRes.restoredLocalityRecordCount === 2 &&
+      restoreRes.preservedOtherLocalitiesRecordCount === 2 &&
+      restoreRes.totalActiveRecordCount === 4 &&
+      restoredVn?.surveyUnitPrice === 12000000 &&
+      restoredNt?.surveyUnitPrice === 95000000 &&
+      restoredKsList.length === 2 &&
+      restoredKsList.some((r) => r.surveyUnitPrice === 14000000) &&
+      restoredKsList.some((r) => r.surveyUnitPrice === 8000000) &&
+      parsedRestoredMap.khanh_son === 'ecovis_ks_v1_target' &&
+      parsedRestoredMap.van_ninh === 'ecovis_composite_head' &&
+      parsedRestoredMap.nha_trang === 'ecovis_nt_v1' &&
+      statePriceTouched === false &&
+      crossCategoryRestoreBlocked,
+    '2.2.7-1C Khôi phục phiên bản theo địa phương (restoreDatasetVersionByScope): chỉ khôi phục đúng (datasetKind, locality, versionId), giữ nguyên 100% dữ liệu các địa phương khác & nhóm dữ liệu khác'
+  );
+
+  // 2.2.7-T2: Image Input — Only Select Existing Photos, Never Open Camera
+  const quickLookupSrc227 = fs.readFileSync(
+    new URL('../src/components/modules/QuickLookupModule.tsx', import.meta.url),
+    'utf8'
+  );
+  const hasNoCaptureAttr = !/\bcapture\s*=/.test(quickLookupSrc227);
+  const hasNoGetUserMedia =
+    !quickLookupSrc227.includes('getUserMedia') &&
+    !quickLookupSrc227.includes('mediaDevices');
+  const hasExactButtonLabel =
+    PHOTO_SELECT_BUTTON_LABEL === 'Chọn ảnh chụp vị trí đất' &&
+    quickLookupSrc227.includes('PHOTO_SELECT_BUTTON_LABEL');
+  const hasExactCameraInstruction =
+    PHOTO_DEVICE_CAMERA_INSTRUCTION ===
+      'Vui lòng dùng ứng dụng Camera của thiết bị để chụp ảnh vị trí đất, bật quyền truy cập vị trí cho Camera và lưu ảnh vào thiết bị trước khi tải lên.' &&
+    quickLookupSrc227.includes('PHOTO_DEVICE_CAMERA_INSTRUCTION');
+  const hasUnconditionalNoGpsNotice =
+    NO_GPS_INFO_MESSAGE ===
+      'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.' &&
+    quickLookupSrc227.includes('photo.latitude === null && !ocrConfirmed') &&
+    quickLookupSrc227.includes('{NO_GPS_INFO_MESSAGE}');
+
+  assert(
+    hasNoCaptureAttr &&
+      hasNoGetUserMedia &&
+      hasExactButtonLabel &&
+      hasExactCameraInstruction &&
+      hasUnconditionalNoGpsNotice,
+    '2.2.7-2 Input ảnh: giữ nhãn "Chọn ảnh chụp vị trí đất", hiển thị hướng dẫn dùng ứng dụng Camera thiết bị, không có capture/getUserMedia, và hiển thị thông báo khi ảnh không có EXIF GPS'
+  );
+
+  // 2.2.7-T3 & T4: Result UI Simplification & Market Source Configuration Visibility/Order
+  const parcelCardSrc227 = fs.readFileSync(
+    new URL('../src/components/modules/ParcelMapAndSegmentCard.tsx', import.meta.url),
+    'utf8'
+  );
+  const bankingCardOccurrences = (parcelCardSrc227.match(/banking-card/g) ?? []).length;
+  const segmentPriceTablesSlice = parcelCardSrc227.slice(
+    parcelCardSrc227.indexOf('const SegmentPriceTables')
+  );
+  const idxPos227 = segmentPriceTablesSlice.indexOf('Vị trí đất:');
+  const idxState227 = segmentPriceTablesSlice.indexOf('<span>BẢNG GIÁ ĐẤT NHÀ NƯỚC</span>');
+  const idxEcovis227 = segmentPriceTablesSlice.indexOf('<span>KHẢO SÁT ECOVIS</span>');
+  const idxMarket227 = segmentPriceTablesSlice.indexOf('<span>GIÁ THỊ TRƯỜNG (THAM KHẢO)</span>');
+  const idxConfigSources227 = segmentPriceTablesSlice.indexOf(
+    'Nguồn dữ liệu thị trường Admin đã cấu hình'
+  );
+  const idxOpenSourceLink227 = segmentPriceTablesSlice.indexOf('Mở nguồn');
+  const idxEmptyMarket227 = segmentPriceTablesSlice.indexOf('EMPTY_MARKET_REFERENCE_TEXT');
+  const idxWebSearch227 = segmentPriceTablesSlice.indexOf('Tìm kiếm giá thị trường trên web');
+
+  assert(
+    bankingCardOccurrences === 1 &&
+      idxPos227 > 0 &&
+      idxState227 > idxPos227 &&
+      idxEcovis227 > idxState227 &&
+      idxMarket227 > idxEcovis227,
+    '2.2.7-3 Giao diện kết quả tối giản: gộp thành 1 khung banking-card thống nhất với đường kẻ mảnh, giữ đúng thứ tự Vị trí đất -> BẢNG GIÁ ĐẤT NHÀ NƯỚC -> KHẢO SÁT ECOVIS -> GIÁ THỊ TRƯỜNG (THAM KHẢO)'
+  );
+
+  // Verify Task 4.4 order inside GIÁ THỊ TRƯỜNG (THAM KHẢO):
+  // 1. Tiêu đề GIÁ THỊ TRƯỜNG (THAM KHẢO)
+  // 2. Nguồn dữ liệu thị trường Admin đã cấu hình + Danh sách nguồn + trạng thái + Mở nguồn
+  // 3. Danh sách tin rao phù hợp hoặc Empty state ("Chưa có số liệu về giá trị thị trường.")
+  // 4. Tìm kiếm giá thị trường trên web
+  const marketSourcesEvaluatedWithZeroListings = searchMarketSurveyListings([], {
+    latitude: 12.0065,
+    longitude: 108.9432,
+    radiusMeters: 1500,
+    streetName: 'Lê Duẩn',
+    roadSegment: 'Từ giáp Cầu Tô Hạp đến giáp đường Ngô Quyền',
+    legacyWard: 'Thị trấn Tô Hạp',
+    legacyDistrict: 'Huyện Khánh Sơn',
+    landType: 'Đất ở tại đô thị (ODT)',
+    configuredSourceUrls: [
+      'https://batdongsan.com.vn/ban-dat-khanh-hoa',
+      'https://www.facebook.com/groups/nhadatkhanhhoa',
+      'https://guland.vn/khanh-hoa',
+    ],
+  });
+
+  const marketSourcesEvaluatedWhenEmptyConfig = searchMarketSurveyListings([], {
+    latitude: 12.0065,
+    longitude: 108.9432,
+    radiusMeters: 1500,
+    streetName: 'Lê Duẩn',
+    configuredSourceUrls: [],
+  });
+
+  assert(
+    idxMarket227 < idxConfigSources227 &&
+      idxConfigSources227 < idxOpenSourceLink227 &&
+      idxOpenSourceLink227 < idxEmptyMarket227 &&
+      idxEmptyMarket227 < idxWebSearch227 &&
+      !parcelCardSrc227.includes('configuredSourceStatuses.length > 0 &&') &&
+      parcelCardSrc227.includes('{src.reason}') &&
+      marketSourcesEvaluatedWithZeroListings.configuredSourceStatuses.length === 3 &&
+      marketSourcesEvaluatedWithZeroListings.configuredSourceStatuses.every(
+        (s) =>
+          s.status === 'browser_crawl_restricted' &&
+          s.sourceLabel.length > 0 &&
+          s.statusLabel.length > 0 &&
+          s.reason.length > 0
+      ) &&
+      marketSourcesEvaluatedWhenEmptyConfig.configuredSourceStatuses.length === 0,
+    '2.2.7-4 Mục "Nguồn dữ liệu thị trường Admin đã cấu hình" luôn hiển thị ngay dưới tiêu đề GIÁ THỊ TRƯỜNG (THAM KHẢO) trong mọi trường hợp (có tin rao, 0 tin rao, nguồn hạn chế truy cập, không hardcode URL giả)'
   );
 
   console.log('\n==================================================================');

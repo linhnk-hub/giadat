@@ -163,6 +163,7 @@ interface ParcelMapAndSegmentCardProps {
   fallbackStateRecords?: StateLandPriceRecord[];
   fallbackEcovisRecords?: EcovisRecord[];
   marketSearchResult?: MarketSurveySearchResult | null;
+  loadingMarketSources?: boolean;
   selectedLandPosition?: LandPositionOption | null;
   onSelectLandPosition?: (position: LandPositionOption | null) => void;
 }
@@ -349,6 +350,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   fallbackStateRecords = [],
   fallbackEcovisRecords = [],
   marketSearchResult = null,
+  loadingMarketSources = false,
   selectedLandPosition,
   onSelectLandPosition,
 }) => {
@@ -556,10 +558,10 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   ]);
 
   return (
-    <div className="space-y-4">
+    <div className="banking-card overflow-hidden divide-y divide-[#E2E5E9]">
       {/* SECTION A: VỊ TRÍ LÔ ĐẤT TRÊN BẢN ĐỒ */}
       {hasValidCoordinates && latitude !== null && longitude !== null && (
-        <section className="banking-card overflow-hidden">
+        <section>
           <div className="px-4 py-3 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
             <div className="flex items-center gap-2">
               <Compass className="h-4 w-4 text-[#09a463] shrink-0" />
@@ -567,25 +569,25 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                 Vị trí lô đất trên bản đồ
               </h3>
             </div>
-            <span className="inline-flex items-center gap-1 rounded border border-[#E2E5E9] bg-[#F8F9FA] px-2 py-0.5 text-[11px] font-medium text-[#374151]">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#374151]">
               <MapPin className="h-3 w-3 text-[#09a463]" />
               {getCoordSourceLabel(coordSource)}
             </span>
           </div>
 
           <div className="p-4 sm:p-5 space-y-3.5">
-            {/* Structured Spatial Readout */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                <div className="text-[11px] text-[#6B7280]">Điểm tọa độ GPS (WGS84)</div>
-                <div className="mt-0.5 font-mono font-semibold text-[#1F2429]">
+            {/* Minimalist Spatial Readout (divided by thin rules instead of nested boxes) */}
+            <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pb-3 border-b border-[#E2E5E9]">
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">Điểm tọa độ GPS (WGS84)</dt>
+                <dd className="mt-0.5 font-mono font-semibold text-[#1F2429]">
                   {latitude.toFixed(6)}, {longitude.toFixed(6)}
-                </div>
+                </dd>
               </div>
 
-              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                <div className="text-[11px] text-[#6B7280]">Tên đường</div>
-                <div className="mt-0.5 font-semibold text-[#1F2429]">
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">Tên đường</dt>
+                <dd className="mt-0.5 font-semibold text-[#1F2429]">
                   {loadingOsm ? (
                     <span className="inline-flex items-center gap-1 text-[#4B5563] font-normal">
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -596,7 +598,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   ) : (
                     'Chưa có tuyến đường đặt tên gần điểm này'
                   )}
-                </div>
+                </dd>
                 {ocrStreetName &&
                   nearestRoad?.roadName &&
                   ocrStreetName.trim().toLowerCase() !== nearestRoad.roadName.trim().toLowerCase() && (
@@ -606,9 +608,9 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   )}
               </div>
 
-              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                <div className="text-[11px] text-[#6B7280]">Khoảng cách tới tuyến đường gần nhất</div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">Khoảng cách tới tuyến đường gần nhất</dt>
+                <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
                   <span className="font-mono font-semibold text-[#1F2429]">
                     {loadingOsm
                       ? '...'
@@ -618,35 +620,35 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   </span>
                   {!loadingOsm && (
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      className={`text-[10px] font-semibold ${
                         proximityClass === 'on_road'
-                          ? 'bg-[#E8F5EE] text-[#0B5D3F]'
+                          ? 'text-[#0B5D3F]'
                           : proximityClass === 'near_road'
-                          ? 'bg-[#FEF3C7] text-[#92400E]'
-                          : 'bg-[#DCFCE7] text-[#09a463]'
+                          ? 'text-[#92400E]'
+                          : 'text-[#09a463]'
                       }`}
                     >
-                      {proximityLabel}
+                      ({proximityLabel})
                     </span>
                   )}
-                </div>
+                </dd>
               </div>
 
-              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                <div className="text-[11px] text-[#6B7280]">Địa chỉ</div>
-                <div className="mt-0.5 font-semibold text-[#1F2429]">
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">Địa chỉ</dt>
+                <dd className="mt-0.5 font-semibold text-[#1F2429]">
                   {adminAreaLabel || 'Chưa xác định đầy đủ địa chỉ'}
-                </div>
+                </dd>
                 {currentUnitName?.trim() && legacyAdminLabel && (
                   <div className="mt-0.5 text-[10px] text-[#6B7280]">
                     Trước 01/07/2025: {legacyAdminLabel}
                   </div>
                 )}
               </div>
-            </div>
+            </dl>
 
             {osmResult && !osmResult.available && osmResult.note && (
-              <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2 text-xs text-[#784A0A] flex items-start gap-2">
+              <div className="text-xs text-[#784A0A] flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
                 <span>{osmResult.note}</span>
               </div>
@@ -663,18 +665,18 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               googleMapsLng={longitude}
             />
 
-            <div className="text-[11px] text-[#4B5563] bg-[#F8F9FA] border border-[#E2E5E9] rounded px-3 py-2 flex items-start gap-2">
+            <p className="text-[11px] text-[#4B5563] pt-2 border-t border-[#E2E5E9] flex items-start gap-2">
               <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#6B7280]" />
               <span>
                 <strong>Lưu ý pháp lý &amp; độ tin cậy:</strong> Tọa độ GPS từ ảnh (EXIF/OCR) hoặc nhập tay chỉ phục vụ định vị tham khảo trên bản đồ, <strong>không phải bằng chứng pháp lý về ranh giới thửa đất</strong>. Tên đường trên ảnh OCR chỉ là gợi ý ban đầu, không dùng để tự kết luận vị trí giá đất.
               </span>
-            </div>
+            </p>
           </div>
         </section>
       )}
 
       {/* SECTION B: ĐỐI CHIẾU DỮ LIỆU */}
-      <section className="banking-card overflow-hidden">
+      <section>
         <div className="px-4 py-3 sm:px-5 border-b border-[#E2E5E9] flex flex-wrap items-center justify-between gap-2 bg-white">
           <div className="flex items-center gap-2">
             <Route className="h-4 w-4 text-[#0B5D3F] shrink-0" />
@@ -684,14 +686,14 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
           </div>
           {segmentMatch && (
             <span
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+              className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
                 selectionState.mode === 'auto_concluded_single' ||
                 selectionState.mode === 'user_selected_verified' ||
                 selectionState.mode === 'user_selected_suggested'
-                  ? 'bg-[#E8F5EE] text-[#0B5D3F]'
+                  ? 'text-[#0B5D3F]'
                   : selectionState.mode === 'awaiting_user_selection'
-                  ? 'bg-[#FEF3C7] text-[#92400E]'
-                  : 'bg-[#F3F4F6] text-[#4B5563]'
+                  ? 'text-[#92400E]'
+                  : 'text-[#4B5563]'
               }`}
             >
               {selectionState.mode === 'auto_concluded_single' ? (
@@ -717,7 +719,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
           )}
         </div>
 
-        <div className="p-4 sm:p-5 space-y-3.5">
+        <div className="p-4 sm:p-5 space-y-4">
           {loadingOsm && !segmentMatch && hasValidCoordinates ? (
             <div className="flex items-center gap-2 text-xs text-[#4B5563]">
               <Loader2 className="h-4 w-4 animate-spin text-[#0B5D3F]" />
@@ -727,18 +729,18 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
             <>
               {/* Case 1: Ambiguous multiple verified candidates — require explicit user selection */}
               {segmentMatch?.status === 'ambiguous_multiple_segments' && (
-                <div className="space-y-2.5">
-                  <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2.5 text-xs text-[#784A0A] flex items-start gap-2">
+                <div className="space-y-2.5 pb-3 border-b border-[#E2E5E9]">
+                  <div className="text-xs text-[#784A0A] flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
-                    <div className="space-y-1">
+                    <div className="space-y-0.5">
                       <div className="font-semibold">
                         Hệ thống gợi ý {segmentMatch.verifiedCandidates.length} đoạn đường phù hợp — vui lòng chọn đoạn đường tương ứng với vị trí thực tế
                       </div>
-                      <div>{segmentMatch.reasonDetail}</div>
+                      <div className="text-[#4B5563]">{segmentMatch.reasonDetail}</div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2">
+                  <div className="divide-y divide-[#E2E5E9] border-t border-b border-[#E2E5E9]">
                     {segmentMatch.verifiedCandidates.map((cand) => {
                       const selected =
                         effectiveSelectedKey === cand.segment.segmentKey;
@@ -747,10 +749,10 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                           key={cand.segment.segmentKey}
                           type="button"
                           onClick={() => handleChooseSegment(cand.segment)}
-                          className={`w-full text-left rounded-md border p-3 transition-colors cursor-pointer ${
+                          className={`w-full text-left py-2.5 px-2 transition-colors cursor-pointer ${
                             selected
-                              ? 'border-[#0B5D3F] bg-[#F2F8F5]'
-                              : 'border-[#E2E5E9] bg-white hover:bg-[#F8F9FA]'
+                              ? 'bg-[#F2F8F5]'
+                              : 'bg-white hover:bg-[#F8F9FA]'
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -761,7 +763,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                               Cách tim đoạn: {formatDistanceVi(cand.perpendicularDistanceMeters)}
                             </span>
                           </div>
-                          <div className="mt-1 text-[11px] text-[#4B5563]">
+                          <div className="mt-0.5 text-[11px] text-[#4B5563]">
                             Vị trí tương đối: cách điểm đầu {Math.round(cand.distanceFromStartMeters)} m / {Math.round(cand.segmentLengthMeters)} m ({cand.relativePercent}%)
                           </div>
                         </button>
@@ -782,6 +784,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   selectedLandPosition={effectiveSelectedPosition}
                   onSelectLandPosition={handleChooseLandPosition}
                   marketSearchResult={marketSearchResult}
+                  loadingMarketSources={loadingMarketSources}
                   marketWebSearchPlan={marketWebSearchPlan}
                 />
               )}
@@ -789,17 +792,17 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               {/* Case 3: Coordinate-based suggested segments or manual address / insufficient basis */}
               {!activeDisplayCandidate &&
                 segmentMatch?.status !== 'ambiguous_multiple_segments' && (
-                  <div className="space-y-3.5">
+                  <div className="space-y-4">
                     {segmentMatch && !activeSuggestedSegment && (
-                      <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#05633B] flex items-start gap-2.5">
+                      <div className="pb-3 border-b border-[#E2E5E9] text-xs text-[#05633B] flex items-start gap-2">
                         <Info className="h-4 w-4 shrink-0 mt-0.5 text-[#09a463]" />
-                        <div className="space-y-1">
-                          <div className="font-bold text-[13px]">
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-[13px] text-[#1F2429]">
                             {segmentMatch.unverifiedStreetSegments.length > 0
                               ? 'Chọn đoạn đường phù hợp từ danh sách gợi ý'
                               : UNMATCHED_SEGMENT_MESSAGE}
                           </div>
-                          <div className="leading-relaxed">
+                          <div className="leading-relaxed text-[#4B5563]">
                             {segmentMatch.reasonDetail}
                           </div>
                         </div>
@@ -808,7 +811,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
 
                     {/* Manual address summary when looking up without GPS coordinates */}
                     {!segmentMatch && (streetName.trim() || adminAreaLabel) && (
-                      <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-3 text-xs">
+                      <div className="pb-3 border-b border-[#E2E5E9] text-xs">
                         <div className="text-[11px] text-[#6B7280]">Thông tin vị trí / tuyến đường đang tra cứu</div>
                         <div className="mt-0.5 font-semibold text-[#1F2429]">
                           {streetName.trim() || 'Tất cả tuyến đường thuộc địa bàn'}
@@ -821,11 +824,11 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
 
                     {/* User-selectable list of suggested road segments matching the current coordinate/street */}
                     {segmentMatch && segmentMatch.unverifiedStreetSegments.length > 0 && (
-                      <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3 space-y-2">
+                      <div className="space-y-2 pb-3 border-b border-[#E2E5E9]">
                         <div className="text-xs font-semibold text-[#374151]">
                           Đoạn đường gợi ý theo vị trí ({segmentMatch.unverifiedStreetSegments.length} đoạn) — bấm chọn đoạn đường phù hợp để tra cứu:
                         </div>
-                        <div className="grid grid-cols-1 gap-2">
+                        <div className="divide-y divide-[#E2E5E9] border-t border-b border-[#E2E5E9]">
                           {segmentMatch.unverifiedStreetSegments.map((seg) => {
                             const isSelected = effectiveSelectedKey === seg.segmentKey;
                             return (
@@ -833,10 +836,10 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                                 key={seg.segmentKey}
                                 type="button"
                                 onClick={() => handleChooseSegment(seg)}
-                                className={`w-full text-left rounded-md border p-3 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 transition-colors cursor-pointer ${
+                                className={`w-full text-left py-2.5 px-2 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 transition-colors cursor-pointer ${
                                   isSelected
-                                    ? 'border-[#0B5D3F] bg-[#F2F8F5]'
-                                    : 'border-[#E2E5E9] bg-white hover:bg-[#F8F9FA]'
+                                    ? 'bg-[#F2F8F5]'
+                                    : 'bg-white hover:bg-[#F8F9FA]'
                                 }`}
                               >
                                 <div className="min-w-0 space-y-0.5">
@@ -881,6 +884,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                         selectedLandPosition={effectiveSelectedPosition}
                         onSelectLandPosition={handleChooseLandPosition}
                         marketSearchResult={marketSearchResult}
+                        loadingMarketSources={loadingMarketSources}
                         marketWebSearchPlan={marketWebSearchPlan}
                       />
                     ) : (
@@ -893,6 +897,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                         selectedLandPosition={effectiveSelectedPosition}
                         onSelectLandPosition={handleChooseLandPosition}
                         marketSearchResult={marketSearchResult}
+                        loadingMarketSources={loadingMarketSources}
                         marketWebSearchPlan={marketWebSearchPlan}
                       />
                     )}
@@ -910,6 +915,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                     selectedLandPosition={effectiveSelectedPosition}
                     onSelectLandPosition={handleChooseLandPosition}
                     marketSearchResult={marketSearchResult}
+                    loadingMarketSources={loadingMarketSources}
                     marketWebSearchPlan={marketWebSearchPlan}
                   />
                 )}
@@ -928,6 +934,7 @@ const VerifiedSegmentDetails: React.FC<{
   selectedLandPosition: LandPositionOption | null;
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
+  loadingMarketSources?: boolean;
   marketWebSearchPlan: LocationMarketWebSearchPlan;
 }> = ({
   candidate,
@@ -936,58 +943,61 @@ const VerifiedSegmentDetails: React.FC<{
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
+  loadingMarketSources = false,
   marketWebSearchPlan,
 }) => {
   const { segment } = candidate;
 
   return (
-    <div className="space-y-3.5">
-      <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-3.5 py-2.5 text-xs text-[#174632] flex items-start gap-2">
-        <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
-        <div>
-          <span className="font-semibold">
-            {userConfirmedFromAmbiguous
-              ? 'Đoạn đường người dùng đã chọn: '
-              : 'Đã xác định đoạn đường khớp tọa độ GPS: '}
-          </span>
-          <span>
-            {segment.streetName} ({segment.roadSegment})
-          </span>
-        </div>
-      </div>
-
-      {/* 1. Thông tin vị trí / đoạn đường đang chọn */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-        <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-          <div className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</div>
-          <div className="mt-0.5 font-semibold text-[#1F2429]">{segment.streetName}</div>
-          <div className="text-[11px] text-[#4B5563]">
-            {[segment.canonicalWard || segment.wardCommune, segment.canonicalDistrict || segment.districtCity]
-              .filter(Boolean)
-              .join(', ')}
+    <div className="space-y-4">
+      <div className="pb-3 border-b border-[#E2E5E9] space-y-2.5">
+        <div className="text-xs text-[#174632] flex items-start gap-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
+          <div>
+            <span className="font-semibold">
+              {userConfirmedFromAmbiguous
+                ? 'Đoạn đường người dùng đã chọn: '
+                : 'Đã xác định đoạn đường khớp tọa độ GPS: '}
+            </span>
+            <span>
+              {segment.streetName} ({segment.roadSegment})
+            </span>
           </div>
         </div>
 
-        <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-          <div className="text-[11px] text-[#6B7280]">Điểm đầu – Điểm cuối</div>
-          <div className="mt-0.5 font-medium text-[#1F2429]">
-            <span className="text-[#0B5D3F] font-semibold">A:</span> {segment.startPoint || '—'}
+        {/* 1. Thông tin vị trí / đoạn đường đang chọn */}
+        <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs pt-1">
+          <div>
+            <dt className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</dt>
+            <dd className="mt-0.5 font-semibold text-[#1F2429]">{segment.streetName}</dd>
+            <dd className="text-[11px] text-[#4B5563]">
+              {[segment.canonicalWard || segment.wardCommune, segment.canonicalDistrict || segment.districtCity]
+                .filter(Boolean)
+                .join(', ')}
+            </dd>
           </div>
-          <div className="font-medium text-[#1F2429]">
-            <span className="text-[#B45309] font-semibold">B:</span> {segment.endPoint || '—'}
-          </div>
-        </div>
 
-        <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-          <div className="text-[11px] text-[#6B7280]">Vị trí tương đối trên đoạn</div>
-          <div className="mt-0.5 font-semibold text-[#1F2429]">
-            Cách điểm đầu {Math.round(candidate.distanceFromStartMeters)} m /{' '}
-            {Math.round(candidate.segmentLengthMeters)} m ({candidate.relativePercent}%)
+          <div>
+            <dt className="text-[11px] text-[#6B7280]">Điểm đầu – Điểm cuối</dt>
+            <dd className="mt-0.5 font-medium text-[#1F2429]">
+              <span className="text-[#0B5D3F] font-semibold">A:</span> {segment.startPoint || '—'}
+            </dd>
+            <dd className="font-medium text-[#1F2429]">
+              <span className="text-[#B45309] font-semibold">B:</span> {segment.endPoint || '—'}
+            </dd>
           </div>
-          <div className="text-[11px] text-[#4B5563]">
-            Cách tim đoạn: {formatDistanceVi(candidate.perpendicularDistanceMeters)} ({candidate.proximityLabel})
+
+          <div>
+            <dt className="text-[11px] text-[#6B7280]">Vị trí tương đối trên đoạn</dt>
+            <dd className="mt-0.5 font-semibold text-[#1F2429]">
+              Cách điểm đầu {Math.round(candidate.distanceFromStartMeters)} m /{' '}
+              {Math.round(candidate.segmentLengthMeters)} m ({candidate.relativePercent}%)
+            </dd>
+            <dd className="text-[11px] text-[#4B5563]">
+              Cách tim đoạn: {formatDistanceVi(candidate.perpendicularDistanceMeters)} ({candidate.proximityLabel})
+            </dd>
           </div>
-        </div>
+        </dl>
       </div>
 
       <SegmentPriceTables
@@ -998,6 +1008,7 @@ const VerifiedSegmentDetails: React.FC<{
         selectedLandPosition={selectedLandPosition}
         onSelectLandPosition={onSelectLandPosition}
         marketSearchResult={marketSearchResult}
+        loadingMarketSources={loadingMarketSources}
         marketWebSearchPlan={marketWebSearchPlan}
       />
     </div>
@@ -1013,6 +1024,7 @@ const SuggestedSegmentDetails: React.FC<{
   selectedLandPosition: LandPositionOption | null;
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
+  loadingMarketSources?: boolean;
   marketWebSearchPlan: LocationMarketWebSearchPlan;
 }> = ({
   segment,
@@ -1023,41 +1035,44 @@ const SuggestedSegmentDetails: React.FC<{
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
+  loadingMarketSources = false,
   marketWebSearchPlan,
 }) => {
   return (
-    <div className="space-y-3.5">
-      <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-3.5 py-2.5 text-xs text-[#174632] flex items-start gap-2">
-        <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
-        <div>
-          <span className="font-semibold">Đoạn đường người dùng đã chọn: </span>
-          <span>
-            {segment.streetName} ({segment.roadSegment || 'Toàn tuyến'})
-          </span>
-        </div>
-      </div>
-
-      {/* 1. Thông tin vị trí / đoạn đường đang chọn */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-        <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-          <div className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</div>
-          <div className="mt-0.5 font-semibold text-[#1F2429]">{segment.streetName}</div>
-          <div className="text-[11px] text-[#4B5563]">
-            {[segment.canonicalWard || segment.wardCommune, segment.canonicalDistrict || segment.districtCity]
-              .filter(Boolean)
-              .join(', ')}
+    <div className="space-y-4">
+      <div className="pb-3 border-b border-[#E2E5E9] space-y-2.5">
+        <div className="text-xs text-[#174632] flex items-start gap-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
+          <div>
+            <span className="font-semibold">Đoạn đường người dùng đã chọn: </span>
+            <span>
+              {segment.streetName} ({segment.roadSegment || 'Toàn tuyến'})
+            </span>
           </div>
         </div>
 
-        <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-          <div className="text-[11px] text-[#6B7280]">Điểm đầu – Điểm cuối</div>
-          <div className="mt-0.5 font-medium text-[#1F2429]">
-            <span className="text-[#0B5D3F] font-semibold">A:</span> {segment.startPoint || '—'}
+        {/* 1. Thông tin vị trí / đoạn đường đang chọn */}
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
+          <div>
+            <dt className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</dt>
+            <dd className="mt-0.5 font-semibold text-[#1F2429]">{segment.streetName}</dd>
+            <dd className="text-[11px] text-[#4B5563]">
+              {[segment.canonicalWard || segment.wardCommune, segment.canonicalDistrict || segment.districtCity]
+                .filter(Boolean)
+                .join(', ')}
+            </dd>
           </div>
-          <div className="font-medium text-[#1F2429]">
-            <span className="text-[#B45309] font-semibold">B:</span> {segment.endPoint || '—'}
+
+          <div>
+            <dt className="text-[11px] text-[#6B7280]">Điểm đầu – Điểm cuối</dt>
+            <dd className="mt-0.5 font-medium text-[#1F2429]">
+              <span className="text-[#0B5D3F] font-semibold">A:</span> {segment.startPoint || '—'}
+            </dd>
+            <dd className="font-medium text-[#1F2429]">
+              <span className="text-[#B45309] font-semibold">B:</span> {segment.endPoint || '—'}
+            </dd>
           </div>
-        </div>
+        </dl>
       </div>
 
       <SegmentPriceTables
@@ -1068,6 +1083,7 @@ const SuggestedSegmentDetails: React.FC<{
         selectedLandPosition={selectedLandPosition}
         onSelectLandPosition={onSelectLandPosition}
         marketSearchResult={marketSearchResult}
+        loadingMarketSources={loadingMarketSources}
         marketWebSearchPlan={marketWebSearchPlan}
       />
     </div>
@@ -1082,6 +1098,7 @@ const SegmentPriceTables: React.FC<{
   selectedLandPosition: LandPositionOption | null;
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
+  loadingMarketSources?: boolean;
   marketWebSearchPlan: LocationMarketWebSearchPlan;
 }> = ({
   matchedStateRecords,
@@ -1091,6 +1108,7 @@ const SegmentPriceTables: React.FC<{
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
+  loadingMarketSources = false,
   marketWebSearchPlan,
 }) => {
   const [showPositionExplanation, setShowPositionExplanation] = useState(false);
@@ -1130,14 +1148,16 @@ const SegmentPriceTables: React.FC<{
     [matchedEcovisRecords, selectedLandPosition]
   );
 
+  const configuredSources = marketSearchResult?.configuredSourceStatuses ?? [];
+
   return (
-    <div className="space-y-3.5">
+    <div className="divide-y divide-[#E2E5E9]">
       {/* 2. LỰA CHỌN VỊ TRÍ ĐẤT (Vị trí 1, Vị trí 2, Vị trí 3) + THUYẾT MINH NGUYÊN TẮC XÁC ĐỊNH */}
-      <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3 space-y-2.5">
+      <div className="pb-4 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-[#1F2429]">Vị trí đất:</span>
-            <span className="inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium bg-white border border-[#E2E5E9] text-[#0B5D3F]">
+            <span className="text-[11px] font-medium text-[#0B5D3F]">
               {selectedLandPosition
                 ? `Đang chọn: ${selectedLandPosition}`
                 : 'Hiển thị tất cả vị trí (chưa chọn vị trí cụ thể)'}
@@ -1192,21 +1212,21 @@ const SegmentPriceTables: React.FC<{
         </div>
 
         {showPositionExplanation && (
-          <div className="rounded border border-[#D4E4DC] bg-white p-3 text-xs text-[#374151] space-y-2">
+          <div className="pt-2 border-t border-[#E2E5E9] text-xs text-[#374151] space-y-2">
             <div className="font-semibold text-[#1F2429]">
               {LAND_POSITION_EXPLANATION.title}
             </div>
             <p className="text-[11px] text-[#4B5563] leading-relaxed">
               {LAND_POSITION_EXPLANATION.generalPrinciple}
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
               {LAND_POSITION_EXPLANATION.positions.map((item) => (
                 <div
                   key={item.position}
-                  className={`rounded border p-2.5 space-y-1 ${
+                  className={`border-l-2 pl-2.5 space-y-0.5 ${
                     selectedLandPosition === item.position
-                      ? 'border-[#0B5D3F] bg-[#F2F8F5]'
-                      : 'border-[#E2E5E9] bg-[#F8F9FA]'
+                      ? 'border-[#0B5D3F]'
+                      : 'border-[#E2E5E9]'
                   }`}
                 >
                   <div className="font-semibold text-[#0B5D3F]">{item.position}</div>
@@ -1216,38 +1236,38 @@ const SegmentPriceTables: React.FC<{
                 </div>
               ))}
             </div>
-            <div className="text-[11px] text-[#6B7280] pt-1 border-t border-[#E2E5E9]">
+            <div className="text-[11px] text-[#6B7280] pt-1">
               {LAND_POSITION_EXPLANATION.legalVerificationNote}
             </div>
           </div>
         )}
+
+        {showingAllLandTypes && matchedLandTypes.length > 0 && (
+          <div className="text-[11px] text-[#4B5563]">
+            Đang chọn <strong>"Tất cả loại đất"</strong> — hiển thị đầy đủ các loại đất khớp trên đoạn đường này ({matchedLandTypes.join('; ')}), không tự động chọn một loại đất duy nhất.
+          </div>
+        )}
       </div>
 
-      {showingAllLandTypes && matchedLandTypes.length > 0 && (
-        <div className="text-[11px] text-[#4B5563] bg-[#F8F9FA] border border-[#E2E5E9] rounded px-3 py-1.5">
-          Đang chọn <strong>"Tất cả loại đất"</strong> — hiển thị đầy đủ các loại đất khớp trên đoạn đường này ({matchedLandTypes.join('; ')}), không tự động chọn một loại đất duy nhất.
-        </div>
-      )}
-
       {/* 3. BẢNG GIÁ ĐẤT NHÀ NƯỚC */}
-      <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
-        <div className="px-3.5 py-2.5 bg-[#ECFDF5] border-b border-[#A7F3D0] text-xs font-semibold text-[#09a463] flex items-center justify-between gap-2">
+      <div className="py-4">
+        <div className="pb-2 text-xs font-semibold text-[#09a463] flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5">
             <Landmark className="h-3.5 w-3.5 shrink-0" />
             <span>BẢNG GIÁ ĐẤT NHÀ NƯỚC</span>
           </span>
-          <span className="text-[10px] font-normal">
+          <span className="text-[10px] font-normal text-[#6B7280]">
             {selectedLandPosition ? `Đang lọc: ${selectedLandPosition}` : 'Độc lập theo vị trí'}
           </span>
         </div>
         {filteredStateRecords.length === 0 ? (
-          <div className="p-3.5 text-xs text-[#6B7280]">
+          <div className="py-2 text-xs text-[#6B7280]">
             {selectedLandPosition
               ? `Không có bản ghi Bảng giá đất Nhà nước cho ${selectedLandPosition} trên phạm vi đang chọn.`
               : 'Không có dòng giá Nhà nước khớp bộ lọc loại đất trên đoạn này.'}
           </div>
         ) : (
-          <div className="divide-y divide-[#E2E5E9]">
+          <div className="divide-y divide-[#E2E5E9] border-t border-[#E2E5E9]">
             {filteredStateRecords.map((r) => {
               const isHighlighted =
                 Boolean(selectedLandPosition) &&
@@ -1255,8 +1275,8 @@ const SegmentPriceTables: React.FC<{
               return (
                 <div
                   key={r.id}
-                  className={`p-3 flex items-start justify-between gap-2 text-xs ${
-                    isHighlighted ? 'bg-[#F2F8F5]' : 'bg-white'
+                  className={`py-2.5 px-1 flex items-start justify-between gap-2 text-xs ${
+                    isHighlighted ? 'bg-[#F2F8F5]' : ''
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5">
@@ -1284,24 +1304,24 @@ const SegmentPriceTables: React.FC<{
       </div>
 
       {/* 4. KHẢO SÁT ECOVIS */}
-      <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
-        <div className="px-3.5 py-2.5 bg-[#F2F8F5] border-b border-[#D4E4DC] text-xs font-semibold text-[#0B5D3F] flex items-center justify-between gap-2">
+      <div className="py-4">
+        <div className="pb-2 text-xs font-semibold text-[#0B5D3F] flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5">
             <Building2 className="h-3.5 w-3.5 shrink-0" />
             <span>KHẢO SÁT ECOVIS</span>
           </span>
-          <span className="text-[10px] font-normal">
+          <span className="text-[10px] font-normal text-[#6B7280]">
             {selectedLandPosition ? `Đang lọc: ${selectedLandPosition}` : 'Độc lập theo vị trí'}
           </span>
         </div>
         {filteredEcovisRecords.length === 0 ? (
-          <div className="p-3.5 text-xs text-[#6B7280]">
+          <div className="py-2 text-xs text-[#6B7280]">
             {selectedLandPosition
               ? `Không có bản ghi Khảo sát ECOVIS cho ${selectedLandPosition} trên phạm vi đang chọn.`
               : 'Không có dòng khảo sát ECOVIS khớp bộ lọc loại đất trên đoạn này.'}
           </div>
         ) : (
-          <div className="divide-y divide-[#E2E5E9]">
+          <div className="divide-y divide-[#E2E5E9] border-t border-[#E2E5E9]">
             {filteredEcovisRecords.map((r) => {
               const isHighlighted =
                 Boolean(selectedLandPosition) &&
@@ -1309,8 +1329,8 @@ const SegmentPriceTables: React.FC<{
               return (
                 <div
                   key={r.id}
-                  className={`p-3 flex items-start justify-between gap-2 text-xs ${
-                    isHighlighted ? 'bg-[#F2F8F5]' : 'bg-white'
+                  className={`py-2.5 px-1 flex items-start justify-between gap-2 text-xs ${
+                    isHighlighted ? 'bg-[#F2F8F5]' : ''
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5">
@@ -1338,10 +1358,11 @@ const SegmentPriceTables: React.FC<{
       </div>
 
       {/* 5. GIÁ THỊ TRƯỜNG (THAM KHẢO) — Ngay phía dưới KHẢO SÁT ECOVIS */}
-      <div className="rounded-md border border-[#E2E5E9] overflow-hidden bg-white">
-        <div className="px-3.5 py-2.5 bg-[#F8F9FA] border-b border-[#E2E5E9] text-xs font-semibold text-[#374151] flex flex-wrap items-center justify-between gap-2">
+      <div className="pt-4 space-y-3.5">
+        {/* 5.1 Tiêu đề GIÁ THỊ TRƯỜNG (THAM KHẢO) */}
+        <div className="text-xs font-semibold text-[#374151] flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5">
-            <Store className="h-3.5 w-3.5 shrink-0" />
+            <Store className="h-3.5 w-3.5 shrink-0 text-[#09a463]" />
             <span>GIÁ THỊ TRƯỜNG (THAM KHẢO)</span>
           </span>
           <span className="text-[10px] font-normal text-[#6B7280]">
@@ -1350,254 +1371,275 @@ const SegmentPriceTables: React.FC<{
           </span>
         </div>
 
-        <div className="p-3.5 space-y-3.5">
-          {/* A. Dữ liệu tin rao thực tế đã lưu trong hệ thống & thống kê đồng nhất */}
-          {marketSearchResult &&
-          marketSearchResult.hasMatches &&
-          marketSearchResult.summary ? (
-            <div className="space-y-2.5">
-              {marketSearchResult.summary.lowSampleWarning && (
-                <div className="rounded border border-[#E5D3A8] bg-[#FFFBEB] px-3 py-2 text-[11px] text-[#784A0A] flex items-start gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
-                  <span>{marketSearchResult.summary.lowSampleWarning}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                  <div className="text-[11px] text-[#6B7280]">Khoảng đơn giá rao bán (Min – Max)</div>
-                  <div className="mt-0.5 font-mono font-bold text-sm text-[#1F2429]">
-                    {marketSearchResult.summary.minUnitPrice !== null &&
-                    marketSearchResult.summary.maxUnitPrice !== null
-                      ? `${formatPriceRange(
-                          marketSearchResult.summary.minUnitPrice,
-                          marketSearchResult.summary.maxUnitPrice
-                        )} /m²`
-                      : formatPriceRange(
-                          marketSearchResult.summary.minAskingPrice,
-                          marketSearchResult.summary.maxAskingPrice
-                        )}
-                  </div>
-                </div>
-
-                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                  <div className="text-[11px] text-[#6B7280]">
-                    Đơn giá trung vị/m² ({marketSearchResult.summary.unitPriceSampleCount} mẫu)
-                  </div>
-                  <div className="mt-0.5 font-mono font-bold text-sm text-[#0B5D3F]">
-                    {marketSearchResult.summary.medianUnitPrice !== null
-                      ? `${formatCurrencyVnd(marketSearchResult.summary.medianUnitPrice)} /m²`
-                      : 'Chưa đủ dữ liệu quy đổi m²'}
-                  </div>
-                </div>
-
-                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                  <div className="text-[11px] text-[#6B7280]">Khoảng giá phổ biến (P25–P75)</div>
-                  <div className="mt-0.5 font-mono font-semibold text-[#1F2429]">
-                    {marketSearchResult.summary.commonPriceRangeMin !== null &&
-                    marketSearchResult.summary.commonPriceRangeMax !== null
-                      ? `${formatPriceRange(
-                          marketSearchResult.summary.commonPriceRangeMin,
-                          marketSearchResult.summary.commonPriceRangeMax
-                        )} /m²`
-                      : 'Cần tối thiểu 4 mẫu hợp lệ'}
-                  </div>
-                </div>
-
-                <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5">
-                  <div className="text-[11px] text-[#6B7280]">Số tin &amp; phạm vi thống kê</div>
-                  <div className="mt-0.5 font-semibold text-[#1F2429]">
-                    {marketSearchResult.summary.sampleCount} tin cùng nhóm
-                    {marketSearchResult.summary.totalMatchedCount >
-                      marketSearchResult.summary.sampleCount && (
-                      <span className="font-normal text-[#6B7280]">
-                        {' '}
-                        / {marketSearchResult.summary.totalMatchedCount} tin khớp
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-[#4B5563]">
-                    {marketSearchResult.summary.comparisonScopeLabel}
-                  </div>
-                </div>
-              </div>
-
-              {marketSearchResult.summary.excludedIncompatibleLandTypeCount > 0 && (
-                <div className="text-[11px] text-[#4B5563] flex items-center gap-1.5">
-                  <Info className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
-                  <span>
-                    Đã tách riêng {marketSearchResult.summary.excludedIncompatibleLandTypeCount} tin
-                    khác loại đất khỏi tập thống kê để tránh sai lệch đơn giá.
-                  </span>
-                </div>
-              )}
-
-              <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9]">
-                {marketSearchResult.items.slice(0, 15).map((item) => (
-                  <MarketComparableRow key={item.record.id} item={item} />
-                ))}
-              </div>
+        {/* 5.2 Nguồn dữ liệu thị trường Admin đã cấu hình + Danh sách nguồn & trạng thái (luôn hiển thị độc lập với số tin rao) */}
+        <div className="py-2.5 border-t border-b border-[#E2E5E9] space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-[#1F2429]">
+              Nguồn dữ liệu thị trường Admin đã cấu hình ({configuredSources.length})
             </div>
-          ) : (
-            <div className="text-xs font-medium text-[#4B5563]">
-              {EMPTY_MARKET_REFERENCE_TEXT}
-            </div>
-          )}
+            {loadingMarketSources && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-[#6B7280]">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Đang đồng bộ nguồn...
+              </span>
+            )}
+          </div>
 
-          {/* B. Tìm kiếm giá thị trường trên web theo vị trí đang tra cứu */}
-          {marketWebSearchPlan.location.hasLocation && (
-            <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1F2429]">
-                  <Globe className="h-3.5 w-3.5 text-[#09a463] shrink-0" />
-                  <span>Tìm kiếm giá thị trường trên web</span>
-                </div>
-                <span className="text-[11px] text-[#4B5563]">
-                  Vị trí: <strong className="text-[#1F2429]">{marketWebSearchPlan.location.primaryLocationLabel}</strong>
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Nhóm truy vấn tìm kiếm giá thị trường">
-                {marketWebSearchPlan.byStreet.length > 0 && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeWebSearchTab === 'street'}
-                    onClick={() => setWebSearchCategory('street')}
-                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      activeWebSearchTab === 'street'
-                        ? 'border-[#09a463] bg-[#09a463] text-white'
-                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
-                    }`}
+          {configuredSources.length > 0 ? (
+            <div className="divide-y divide-[#E2E5E9]">
+              {configuredSources.map((src) => {
+                const safeSourceUrl = sanitizeExternalUrl(src.sourceUrl);
+                return (
+                  <div
+                    key={src.sourceUrl}
+                    className="py-2 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 text-[11px]"
                   >
-                    Tìm theo tên đường ({marketWebSearchPlan.byStreet.length})
-                  </button>
-                )}
-                {marketWebSearchPlan.byWardDistrict.length > 0 && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeWebSearchTab === 'ward_district'}
-                    onClick={() => setWebSearchCategory('ward_district')}
-                    className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      activeWebSearchTab === 'ward_district'
-                        ? 'border-[#09a463] bg-[#09a463] text-white'
-                        : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
-                    }`}
-                  >
-                    Tìm theo xã/huyện ({marketWebSearchPlan.byWardDistrict.length})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeWebSearchTab === 'area'}
-                  onClick={() => setWebSearchCategory('area')}
-                  className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    activeWebSearchTab === 'area'
-                      ? 'border-[#09a463] bg-[#09a463] text-white'
-                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
-                  }`}
-                >
-                  Tìm theo khu vực ({marketWebSearchPlan.byArea.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeWebSearchTab === 'source'}
-                  onClick={() => setWebSearchCategory('source')}
-                  className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    activeWebSearchTab === 'source'
-                      ? 'border-[#09a463] bg-[#09a463] text-white'
-                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
-                  }`}
-                >
-                  Tìm theo từng nguồn ({marketWebSearchPlan.bySource.length})
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {activeWebSearchQueries.map((item) => {
-                  const safeSearchUrl = sanitizeExternalUrl(item.searchUrl);
-                  if (!safeSearchUrl) return null;
-                  return (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 rounded border border-[#E2E5E9] bg-white px-2.5 py-2 text-[11px]"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[#1F2429] truncate flex items-center gap-1">
-                          <Search className="h-3 w-3 text-[#6B7280] shrink-0" />
-                          <span className="truncate">{item.label}</span>
-                        </div>
-                        <div className="text-[10px] text-[#6B7280] truncate" title={item.query}>
-                          {item.query}
-                        </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#1F2429]">{src.sourceLabel}</span>
+                        <span
+                          className={`text-[10px] font-medium ${
+                            src.status === 'has_matching_data'
+                              ? 'text-[#05633B]'
+                              : src.status === 'no_matching_data_in_dataset'
+                              ? 'text-[#0B5D3F]'
+                              : 'text-[#B45309]'
+                          }`}
+                        >
+                          · {src.statusLabel}
+                        </span>
                       </div>
+                      <div className="text-[10px] text-[#6B7280] leading-relaxed">
+                        {src.reason}
+                      </div>
+                    </div>
+                    {safeSourceUrl && (
                       <a
-                        href={safeSearchUrl}
+                        href={safeSourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="shrink-0 inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-1 text-[11px] font-medium text-[#05633B] hover:bg-[#D1FAE5] transition-colors whitespace-nowrap"
+                        className="shrink-0 inline-flex items-center gap-1 text-[11px] font-medium text-[#09a463] hover:underline whitespace-nowrap"
                       >
-                        Mở kết quả tìm kiếm
+                        Mở nguồn
                         <ExternalLink className="h-3 w-3" />
                       </a>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="text-[10px] text-[#6B7280] flex items-start gap-1.5 leading-relaxed">
-                <Info className="h-3 w-3 shrink-0 mt-0.5 text-[#6B7280]" />
-                <span>{marketWebSearchPlan.transparencyNotice}</span>
-              </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-[11px] text-[#6B7280]">
+              {loadingMarketSources
+                ? 'Đang tải danh sách nguồn dữ liệu thị trường từ cấu hình hệ thống...'
+                : 'Chưa có nguồn dữ liệu thị trường nào được Admin cấu hình.'}
             </div>
           )}
+        </div>
 
-          {/* C. Trạng thái các nguồn Admin đã cấu hình (hiển thị minh bạch, không báo đã lấy dữ liệu nếu bị chặn) */}
-          {marketSearchResult &&
-            marketSearchResult.configuredSourceStatuses.length > 0 && (
-              <div className="rounded border border-[#E2E5E9] bg-[#F8F9FA] p-2.5 space-y-1.5 text-[11px]">
-                <div className="font-semibold text-[#374151]">
-                  Nguồn dữ liệu thị trường Admin đã cấu hình (
-                  {marketSearchResult.configuredSourceStatuses.length})
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {marketSearchResult.configuredSourceStatuses.map((src) => {
-                    const safeSourceUrl = sanitizeExternalUrl(src.sourceUrl);
-                    return (
-                      <div
-                        key={src.sourceUrl}
-                        className="flex items-center justify-between gap-2 rounded border border-[#E2E5E9] bg-white px-2.5 py-1.5"
-                        title={src.reason}
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-[#1F2429] truncate">
-                            {src.sourceLabel}
-                          </div>
-                          <div className="text-[10px] text-[#6B7280] truncate">
-                            {src.statusLabel}
-                          </div>
-                        </div>
-                        {safeSourceUrl && (
-                          <a
-                            href={safeSourceUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="shrink-0 inline-flex items-center gap-0.5 text-[11px] font-medium text-[#09a463] hover:underline"
-                          >
-                            Mở nguồn
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+        {/* 5.3 Danh sách tin rao phù hợp nếu có HOẶC 5.4 Empty state nếu không có tin rao phù hợp */}
+        {marketSearchResult &&
+        marketSearchResult.hasMatches &&
+        marketSearchResult.summary ? (
+          <div className="space-y-3">
+            {marketSearchResult.summary.lowSampleWarning && (
+              <div className="text-[11px] text-[#784A0A] flex items-start gap-2">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#B45309]" />
+                <span>{marketSearchResult.summary.lowSampleWarning}</span>
               </div>
             )}
-        </div>
+
+            <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pb-2.5 border-b border-[#E2E5E9]">
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">Khoảng đơn giá rao bán (Min – Max)</dt>
+                <dd className="mt-0.5 font-mono font-bold text-sm text-[#1F2429]">
+                  {marketSearchResult.summary.minUnitPrice !== null &&
+                  marketSearchResult.summary.maxUnitPrice !== null
+                    ? `${formatPriceRange(
+                        marketSearchResult.summary.minUnitPrice,
+                        marketSearchResult.summary.maxUnitPrice
+                      )} /m²`
+                    : formatPriceRange(
+                        marketSearchResult.summary.minAskingPrice,
+                        marketSearchResult.summary.maxAskingPrice
+                      )}
+                </dd>
+              </div>
+
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">
+                  Đơn giá trung vị/m² ({marketSearchResult.summary.unitPriceSampleCount} mẫu)
+                </dt>
+                <dd className="mt-0.5 font-mono font-bold text-sm text-[#0B5D3F]">
+                  {marketSearchResult.summary.medianUnitPrice !== null
+                    ? `${formatCurrencyVnd(marketSearchResult.summary.medianUnitPrice)} /m²`
+                    : 'Chưa đủ dữ liệu quy đổi m²'}
+                </dd>
+              </div>
+
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">Khoảng giá phổ biến (P25–P75)</dt>
+                <dd className="mt-0.5 font-mono font-semibold text-[#1F2429]">
+                  {marketSearchResult.summary.commonPriceRangeMin !== null &&
+                  marketSearchResult.summary.commonPriceRangeMax !== null
+                    ? `${formatPriceRange(
+                        marketSearchResult.summary.commonPriceRangeMin,
+                        marketSearchResult.summary.commonPriceRangeMax
+                      )} /m²`
+                    : 'Cần tối thiểu 4 mẫu hợp lệ'}
+                </dd>
+              </div>
+
+              <div>
+                <dt className="text-[11px] text-[#6B7280]">Số tin &amp; phạm vi thống kê</dt>
+                <dd className="mt-0.5 font-semibold text-[#1F2429]">
+                  {marketSearchResult.summary.sampleCount} tin cùng nhóm
+                  {marketSearchResult.summary.totalMatchedCount >
+                    marketSearchResult.summary.sampleCount && (
+                    <span className="font-normal text-[#6B7280]">
+                      {' '}
+                      / {marketSearchResult.summary.totalMatchedCount} tin khớp
+                    </span>
+                  )}
+                </dd>
+                <dd className="text-[11px] text-[#4B5563]">
+                  {marketSearchResult.summary.comparisonScopeLabel}
+                </dd>
+              </div>
+            </dl>
+
+            {marketSearchResult.summary.excludedIncompatibleLandTypeCount > 0 && (
+              <div className="text-[11px] text-[#4B5563] flex items-center gap-1.5">
+                <Info className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
+                <span>
+                  Đã tách riêng {marketSearchResult.summary.excludedIncompatibleLandTypeCount} tin
+                  khác loại đất khỏi tập thống kê để tránh sai lệch đơn giá.
+                </span>
+              </div>
+            )}
+
+            <div className="divide-y divide-[#E2E5E9]">
+              {marketSearchResult.items.slice(0, 15).map((item) => (
+                <MarketComparableRow key={item.record.id} item={item} />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="text-xs font-medium text-[#4B5563]">
+            {EMPTY_MARKET_REFERENCE_TEXT}
+          </div>
+        )}
+
+        {/* 5.5 Tìm kiếm giá thị trường trên web theo vị trí đang tra cứu */}
+        {marketWebSearchPlan.location.hasLocation && (
+          <div className="pt-3 border-t border-[#E2E5E9] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1F2429]">
+                <Globe className="h-3.5 w-3.5 text-[#09a463] shrink-0" />
+                <span>Tìm kiếm giá thị trường trên web</span>
+              </div>
+              <span className="text-[11px] text-[#4B5563]">
+                Vị trí: <strong className="text-[#1F2429]">{marketWebSearchPlan.location.primaryLocationLabel}</strong>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Nhóm truy vấn tìm kiếm giá thị trường">
+              {marketWebSearchPlan.byStreet.length > 0 && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeWebSearchTab === 'street'}
+                  onClick={() => setWebSearchCategory('street')}
+                  className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    activeWebSearchTab === 'street'
+                      ? 'border-[#09a463] bg-[#09a463] text-white'
+                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                  }`}
+                >
+                  Tìm theo tên đường ({marketWebSearchPlan.byStreet.length})
+                </button>
+              )}
+              {marketWebSearchPlan.byWardDistrict.length > 0 && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeWebSearchTab === 'ward_district'}
+                  onClick={() => setWebSearchCategory('ward_district')}
+                  className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    activeWebSearchTab === 'ward_district'
+                      ? 'border-[#09a463] bg-[#09a463] text-white'
+                      : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                  }`}
+                >
+                  Tìm theo xã/huyện ({marketWebSearchPlan.byWardDistrict.length})
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeWebSearchTab === 'area'}
+                onClick={() => setWebSearchCategory('area')}
+                className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  activeWebSearchTab === 'area'
+                    ? 'border-[#09a463] bg-[#09a463] text-white'
+                    : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                }`}
+              >
+                Tìm theo khu vực ({marketWebSearchPlan.byArea.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeWebSearchTab === 'source'}
+                onClick={() => setWebSearchCategory('source')}
+                className={`rounded border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  activeWebSearchTab === 'source'
+                    ? 'border-[#09a463] bg-[#09a463] text-white'
+                    : 'border-[#D1D5DB] bg-white text-[#374151] hover:border-[#09a463]'
+                }`}
+              >
+                Tìm theo từng nguồn ({marketWebSearchPlan.bySource.length})
+              </button>
+            </div>
+
+            <div className="divide-y divide-[#E2E5E9] border-t border-b border-[#E2E5E9]">
+              {activeWebSearchQueries.map((item) => {
+                const safeSearchUrl = sanitizeExternalUrl(item.searchUrl);
+                if (!safeSearchUrl) return null;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 py-2 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#1F2429] truncate flex items-center gap-1">
+                        <Search className="h-3 w-3 text-[#6B7280] shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </div>
+                      <div className="text-[10px] text-[#6B7280] truncate" title={item.query}>
+                        {item.query}
+                      </div>
+                    </div>
+                    <a
+                      href={safeSearchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="shrink-0 inline-flex items-center gap-1 text-[11px] font-medium text-[#05633B] hover:underline whitespace-nowrap"
+                    >
+                      Mở kết quả tìm kiếm
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="text-[10px] text-[#6B7280] flex items-start gap-1.5 leading-relaxed">
+              <Info className="h-3 w-3 shrink-0 mt-0.5 text-[#6B7280]" />
+              <span>{marketWebSearchPlan.transparencyNotice}</span>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

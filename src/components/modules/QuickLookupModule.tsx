@@ -56,6 +56,7 @@ import {
   fetchMarketSurveySourceUrls,
   MARKET_SOURCES_UPDATED_EVENT,
   queryTargetedRecordsFromFirestore,
+  readCachedMarketSurveySourceUrls,
 } from '../../services/firestoreDatasetStore';
 import { SearchableSelect } from '../ui/SearchableSelect';
 import {
@@ -296,6 +297,11 @@ function matchesLocationLabel(query: string, candidate: string): boolean {
 export const NO_GPS_INFO_MESSAGE =
   'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.';
 
+export const PHOTO_SELECT_BUTTON_LABEL = 'Chọn ảnh chụp vị trí đất';
+
+export const PHOTO_DEVICE_CAMERA_INSTRUCTION =
+  'Vui lòng dùng ứng dụng Camera của thiết bị để chụp ảnh vị trí đất, bật quyền truy cập vị trí cho Camera và lưu ảnh vào thiết bị trước khi tải lên.';
+
 function parseExifCoordinateValue(rawCoord: unknown): number | null {
   if (typeof rawCoord === 'number' && Number.isFinite(rawCoord)) {
     return rawCoord;
@@ -441,7 +447,10 @@ export const QuickLookupModule: React.FC = () => {
   const [reverseGeoCoords, setReverseGeoCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Optional Admin-configured Market Survey source website URLs
-  const [marketSurveySourceUrls, setMarketSurveySourceUrls] = useState<string[]>([]);
+  const [marketSurveySourceUrls, setMarketSurveySourceUrls] = useState<string[]>(() =>
+    readCachedMarketSurveySourceUrls()
+  );
+  const [loadingMarketSources, setLoadingMarketSources] = useState<boolean>(true);
 
   // Admin-verified road segment anchors (loaded from Cloud Firestore without mutating 423 price rows)
   const [verifiedSegmentAnchors, setVerifiedSegmentAnchors] = useState<VerifiedSegmentAnchor[]>([]);
@@ -485,14 +494,22 @@ export const QuickLookupModule: React.FC = () => {
   useEffect(() => {
     let active = true;
     const refreshConfiguredMarketSources = () => {
-      void fetchMarketSurveySourceUrls().then((urls) => {
-        if (active) setMarketSurveySourceUrls(urls);
-      });
+      setLoadingMarketSources(true);
+      void fetchMarketSurveySourceUrls()
+        .then((urls) => {
+          if (active) setMarketSurveySourceUrls(urls);
+        })
+        .finally(() => {
+          if (active) setLoadingMarketSources(false);
+        });
     };
     const handleMarketSourcesEvent = (event: Event) => {
       const customEvent = event as CustomEvent<string[]>;
       if (Array.isArray(customEvent.detail)) {
-        if (active) setMarketSurveySourceUrls(customEvent.detail);
+        if (active) {
+          setMarketSurveySourceUrls(customEvent.detail);
+          setLoadingMarketSources(false);
+        }
       } else {
         refreshConfiguredMarketSources();
       }
@@ -1408,29 +1425,35 @@ export const QuickLookupModule: React.FC = () => {
             className="hidden"
           />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <button
-              type="button"
-              disabled={readingPhoto}
-              onClick={() => fileInputRef.current?.click()}
-              className="banking-btn-primary w-full !min-h-[48px]"
-            >
-              {readingPhoto ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Upload className="h-4 w-4" />
-              )}
-              <span>{photo ? 'Chọn ảnh chụp vị trí đất khác' : 'Chọn ảnh chụp vị trí đất'}</span>
-            </button>
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={readingPhoto}
+                onClick={() => fileInputRef.current?.click()}
+                className="banking-btn-primary w-full !min-h-[48px]"
+              >
+                {readingPhoto ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                <span>{PHOTO_SELECT_BUTTON_LABEL}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setShowAdvancedFilters((prev) => !prev)}
-              className="banking-btn-secondary w-full !min-h-[48px]"
-            >
-              <Search className="h-4 w-4" />
-              <span>{showAdvancedFilters ? 'Đóng nhập thủ công' : 'Nhập thủ công'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedFilters((prev) => !prev)}
+                className="banking-btn-secondary w-full !min-h-[48px]"
+              >
+                <Search className="h-4 w-4" />
+                <span>{showAdvancedFilters ? 'Đóng nhập thủ công' : 'Nhập thủ công'}</span>
+              </button>
+            </div>
+
+            <p className="text-xs text-[#4B5563] leading-relaxed">
+              {PHOTO_DEVICE_CAMERA_INSTRUCTION}
+            </p>
           </div>
 
           {/* Photo Preview + EXIF GPS + Browser OCR Readout */}
@@ -1829,14 +1852,11 @@ export const QuickLookupModule: React.FC = () => {
                     </div>
                   )}
 
-                {!ocrRunning &&
-                  !ocrErrorMessage &&
-                  photo.latitude === null &&
-                  (!ocrResult || (!ocrResult.hasCoordinates && !ocrResult.hasAddress)) && (
-                    <div className="text-xs text-[#4B5563] leading-relaxed">
-                      {NO_GPS_INFO_MESSAGE}
-                    </div>
-                  )}
+                {photo.latitude === null && !ocrConfirmed && (
+                  <div className="text-xs font-medium text-[#4B5563] leading-relaxed">
+                    {NO_GPS_INFO_MESSAGE}
+                  </div>
+                )}
 
                 {photo.latitude !== null && photo.longitude !== null && (
                   <div className="text-[11px] text-[#4B5563]">
@@ -2130,6 +2150,7 @@ export const QuickLookupModule: React.FC = () => {
             fallbackStateRecords={lookupResult.statePrice.exactMatches.map((m) => m.record)}
             fallbackEcovisRecords={lookupResult.ecovis.exactMatches.map((m) => m.record)}
             marketSearchResult={marketSearchResult}
+            loadingMarketSources={loadingMarketSources}
             selectedLandPosition={selectedLandPosition}
             onSelectLandPosition={setSelectedLandPosition}
           />

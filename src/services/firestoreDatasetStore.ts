@@ -49,6 +49,14 @@ import {
   getGeohashNeighbors,
   normalizeAdminKey,
 } from '../utils/geohash';
+import {
+  buildRegionalDatasetMergePlan,
+  detectSupportedRegionFromText,
+  doesRecordBelongToSupportedRegion,
+  getRegionalConfig,
+  SUPPORTED_IMPORT_REGIONS,
+  type SupportedRegionId,
+} from '../utils/regionalExcelImport';
 
 export const FIRESTORE_COLLECTIONS = {
   datasetCategories: 'dataset_categories',
@@ -95,6 +103,12 @@ export interface FirestoreDatasetVersionSummary extends DatasetVersionMetadata {
   payloadChecksum: string;
   importedByUid: string;
   committedAt: string | null;
+  /** True when `/active_versions/{datasetKind}.activeVersionId === versionId` (physical Firestore active pointer). */
+  isPointerActive?: boolean;
+  /** Resolved locality identifier (`van_ninh`, `khanh_son`, etc.) or null for global/non-regional versions. */
+  regionId?: SupportedRegionId | null;
+  /** Canonical version scope key (`${datasetKind}::region::${regionId}` or `${datasetKind}::global`). */
+  scopeKey?: string;
 }
 
 export interface ActivationHistoryRecord {
@@ -1598,6 +1612,43 @@ async function readMarketSurveyCategoryDoc() {
 }
 
 export const MARKET_SOURCES_UPDATED_EVENT = 'giadat:market-sources-updated';
+export const MARKET_SOURCES_LOCAL_CACHE_KEY = 'khanh_hoa_market_source_urls_cache_v1';
+
+/**
+ * Reads any locally cached Admin-configured Market Survey source URLs for immediate
+ * initial rendering before async Firestore read completes (never returns fabricated URLs).
+ */
+export function readCachedMarketSurveySourceUrls(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(MARKET_SOURCES_LOCAL_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const urls: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const safe = sanitizeExternalUrl(item);
+      if (safe && !seen.has(safe)) {
+        seen.add(safe);
+        urls.push(safe);
+      }
+    }
+    return urls;
+  } catch {
+    return [];
+  }
+}
+
+export function writeCachedMarketSurveySourceUrls(urls: readonly string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(MARKET_SOURCES_LOCAL_CACHE_KEY, JSON.stringify(urls));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 /**
  * Public read-only fetch of all Admin-configured Market Survey source website URLs
@@ -1606,10 +1657,14 @@ export const MARKET_SOURCES_UPDATED_EVENT = 'giadat:market-sources-updated';
 export async function fetchMarketSurveySourceUrls(): Promise<string[]> {
   try {
     const snap = await readMarketSurveyCategoryDoc();
-    if (!snap.exists()) return [];
-    return extractMarketSurveySourceUrls(snap.data()?.description);
+    if (!snap.exists()) {
+      return readCachedMarketSurveySourceUrls();
+    }
+    const urls = extractMarketSurveySourceUrls(snap.data()?.description);
+    writeCachedMarketSurveySourceUrls(urls);
+    return urls;
   } catch {
-    return [];
+    return readCachedMarketSurveySourceUrls();
   }
 }
 
@@ -1672,6 +1727,7 @@ export async function saveMarketSurveySourceUrls(rawUrls: string[]): Promise<str
         updatedAt: serverTimestamp(),
       });
     }
+    writeCachedMarketSurveySourceUrls(normalizedUrls);
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(
         new CustomEvent<string[]>(MARKET_SOURCES_UPDATED_EVENT, { detail: normalizedUrls })
@@ -1795,12 +1851,9 @@ export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
         commitState,
         payloadChecksum: String(d.payloadChecksum ?? ''),
         committedAt: d.committedAt ? timestampToIso(d.committedAt) : null,
+        isPointerActive: isActive,
       });
     });
-
-    for (const kind of ALL_DATASET_KINDS) {
-      versions[kind].sort((a, b) => b.importedAt.localeCompare(a.importedAt));
-    }
 
     const activationHistory: ActivationHistoryRecord[] = historySnap.docs
       .map((docSnap) => {
@@ -1818,6 +1871,15 @@ export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
         };
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    for (const kind of ALL_DATASET_KINDS) {
+      versions[kind] = resolveScopedVersionStatuses({
+        datasetKind: kind,
+        versions: versions[kind],
+        activePointer: activePointers[kind],
+        activationHistory,
+      });
+    }
 
     return {
       databaseId: firestoreDatabaseId,
@@ -2317,13 +2379,61 @@ export interface RegionalImportNoteSummary {
   preservedOtherRegionsCount: number;
   stateCount?: number;
   ecovisCount?: number;
+  activeRegionVersionMap?: Partial<Record<SupportedRegionId, string>>;
 }
 
 export interface ParsedVersionMetadataDetails {
+  regionId: SupportedRegionId | null;
   regionLabel: string;
+  scopeKey: string;
   modeLabel: string | null;
   summaryBadge: string | null;
   customNotes: string;
+  activeRegionVersionMap: Partial<Record<SupportedRegionId, string>>;
+}
+
+/**
+ * Encodes a compact per-locality active version map tag `[ActiveMap: vn=ver1,ks=ver2]`
+ * so `/active_versions/{datasetKind}.notes` and `/dataset_versions/{versionId}.notes`
+ * can track which specific versionId is active for each locality without altering Firestore schema.
+ */
+export function encodeActiveRegionMapTag(
+  map: Partial<Record<SupportedRegionId, string>> | undefined
+): string {
+  if (!map) return '';
+  const entries: string[] = [];
+  for (const cfg of SUPPORTED_IMPORT_REGIONS) {
+    const verId = map[cfg.id]?.trim();
+    if (verId && /^[a-zA-Z0-9_-]{3,80}$/.test(verId)) {
+      entries.push(`${cfg.id}=${verId}`);
+    }
+  }
+  if (entries.length === 0) return '';
+  return `[ActiveMap: ${entries.join(',')}]`;
+}
+
+/**
+ * Parses an embedded `[ActiveMap: ...]` tag from a `notes` string.
+ */
+export function parseActiveRegionMapFromNotes(
+  notes: string | null | undefined
+): Partial<Record<SupportedRegionId, string>> {
+  const result: Partial<Record<SupportedRegionId, string>> = {};
+  if (!notes) return result;
+  const match = notes.match(/\[ActiveMap:\s*([^\]]+)\]/i);
+  if (!match) return result;
+  const pairs = match[1].split(',').map((s) => s.trim());
+  const validRegionIds = new Set<string>(SUPPORTED_IMPORT_REGIONS.map((r) => r.id));
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const regKey = pair.slice(0, eqIdx).trim();
+    const verId = pair.slice(eqIdx + 1).trim();
+    if (validRegionIds.has(regKey) && /^[a-zA-Z0-9_-]{3,80}$/.test(verId)) {
+      result[regKey as SupportedRegionId] = verId;
+    }
+  }
+  return result;
 }
 
 export function formatRegionalImportNotes(
@@ -2342,20 +2452,29 @@ export function formatRegionalImportNotes(
     parts.push(`File: NN ${summary.stateCount} / ECOVIS ${summary.ecovisCount}`);
   }
   const tag = `[${parts.join(' | ')}]`;
-  const trimmedCustom = (customNotes || '').trim();
-  const combined = trimmedCustom ? `${tag} ${trimmedCustom}` : tag;
+  const activeMapTag = encodeActiveRegionMapTag(summary.activeRegionVersionMap);
+  const cleanCustom = (customNotes || '').replace(/\[ActiveMap:\s*[^\]]+\]/gi, '').trim();
+  const suffixParts = [cleanCustom, activeMapTag].filter(Boolean);
+  const combined = suffixParts.length > 0 ? `${tag} ${suffixParts.join(' ')}` : tag;
   return trimTo(combined, 600);
 }
 
 export function parseVersionMetadataDetails(
-  ver: Pick<FirestoreDatasetVersionSummary, 'versionLabel' | 'sourceFileName' | 'notes'>
+  ver: Pick<FirestoreDatasetVersionSummary, 'versionLabel' | 'sourceFileName' | 'notes'> & {
+    datasetKind?: DatasetKind;
+    sourceDocumentName?: string;
+    rowCount?: number;
+  }
 ): ParsedVersionMetadataDetails {
   const rawNotes = (ver.notes || '').trim();
-  const tagMatch = rawNotes.match(/^\[([^\]]+)\]\s*(.*)$/);
+  const activeRegionVersionMap = parseActiveRegionMapFromNotes(rawNotes);
+  const notesWithoutActiveMap = rawNotes.replace(/\[ActiveMap:\s*[^\]]+\]/gi, '').trim();
+
+  const tagMatch = notesWithoutActiveMap.match(/^\[([^\]]+)\]\s*(.*)$/);
   let regionLabel = '';
   let modeLabel: string | null = null;
   let summaryBadge: string | null = null;
-  let customNotes = rawNotes;
+  let customNotes = notesWithoutActiveMap;
 
   if (tagMatch) {
     const inside = tagMatch[1];
@@ -2376,26 +2495,697 @@ export function parseVersionMetadataDetails(
     }
   }
 
-  if (!regionLabel) {
-    const haystack = normalizeVietnameseText(
-      `${ver.versionLabel} ${ver.sourceFileName} ${ver.notes}`
+  let regionId: SupportedRegionId | null = regionLabel
+    ? detectSupportedRegionFromText(regionLabel)
+    : null;
+
+  if (!regionId) {
+    regionId = detectSupportedRegionFromText(
+      `${ver.versionLabel || ''} ${ver.sourceFileName || ''} ${notesWithoutActiveMap} ${ver.sourceDocumentName || ''}`
     );
-    if (haystack.includes('dien khanh')) regionLabel = 'Huyện Diên Khánh';
-    else if (haystack.includes('nha trang')) regionLabel = 'Thành phố Nha Trang';
-    else if (haystack.includes('cam lam')) regionLabel = 'Huyện Cam Lâm';
-    else if (haystack.includes('cam ranh')) regionLabel = 'Thành phố Cam Ranh';
-    else if (haystack.includes('khanh son')) regionLabel = 'Huyện Khánh Sơn';
-    else if (haystack.includes('van ninh')) regionLabel = 'Huyện Vạn Ninh';
-    else if (haystack.includes('ninh hoa')) regionLabel = 'Thị xã Ninh Hòa';
-    else if (haystack.includes('khanh vinh')) regionLabel = 'Huyện Khánh Vĩnh';
-    else regionLabel = 'Toàn tỉnh / Đa địa bàn';
   }
 
+  // Fallback for canonical Khánh Sơn baseline (214 State / 209 ECOVIS / Tô Hạp) when no other region is named
+  if (!regionId) {
+    const haystack = normalizeVietnameseText(
+      `${ver.versionLabel || ''} ${ver.sourceFileName || ''} ${notesWithoutActiveMap} ${ver.sourceDocumentName || ''}`
+    );
+    if (
+      haystack.includes('to hap') ||
+      haystack.includes('son binh') ||
+      haystack.includes('son hiep') ||
+      haystack.includes('thanh son')
+    ) {
+      regionId = 'khanh_son';
+    }
+  }
+
+  if (regionId) {
+    const cfg = getRegionalConfig(regionId);
+    if (!regionLabel) {
+      regionLabel = cfg.displayLabel;
+    }
+  } else if (!regionLabel) {
+    regionLabel = 'Toàn tỉnh / Đa địa bàn';
+  }
+
+  const kindPrefix = ver.datasetKind || 'state_price';
+  const scopeKey = regionId ? `${kindPrefix}::region::${regionId}` : `${kindPrefix}::global`;
+
   return {
+    regionId,
     regionLabel,
+    scopeKey,
     modeLabel,
     summaryBadge,
     customNotes,
+    activeRegionVersionMap,
+  };
+}
+
+/**
+ * Resolves the canonical `(datasetKind, regionId, regionLabel, scopeKey)` scope for any dataset version.
+ */
+export function resolveVersionLocalityScope(
+  ver: Pick<
+    FirestoreDatasetVersionSummary,
+    'datasetKind' | 'versionId' | 'versionLabel' | 'sourceFileName' | 'notes'
+  > & {
+    sourceDocumentName?: string;
+    rowCount?: number;
+  }
+): {
+  datasetKind: DatasetKind;
+  versionId: string;
+  regionId: SupportedRegionId | null;
+  regionLabel: string;
+  scopeKey: string;
+} {
+  const details = parseVersionMetadataDetails(ver);
+  return {
+    datasetKind: ver.datasetKind,
+    versionId: ver.versionId,
+    regionId: details.regionId,
+    regionLabel: details.regionLabel,
+    scopeKey: details.scopeKey,
+  };
+}
+
+/**
+ * Pure, deterministic resolver for version active status (`isActive`) and restore eligibility
+ * scoped strictly by `(datasetKind, locality)` (Gate 2.2.7 Task 1.3):
+ * 1. `state_price` and `ecovis` have completely independent version states.
+ * 2. Each locality (`van_ninh`, `khanh_son`, `nha_trang`, `dien_khanh`, `cam_lam`, `cam_ranh`,
+ *    `ninh_hoa`, `khanh_vinh`) has its own independent active version within its `datasetKind`.
+ * 3. Updating or activating `van_ninh` (e.g. `2026-11-30`) never deactivates or alters the active
+ *    status of other localities.
+ * 4. Does NOT rely on a global timestamp across the system: honors explicit `activePointer.activeVersionId`,
+ *    embedded `[ActiveMap: ...]`, and scoped `activationHistory` rollback/activate events first.
+ * 5. Within each `(datasetKind, locality)` scope:
+ *    - The active version has `isActive = true` (displays "Đang kích hoạt", no self-restore button).
+ *    - Any other committed version in that scope has `isActive = false` (displays "Khôi phục phiên bản này",
+ *      including non-active Vạn Ninh versions).
+ */
+export function resolveScopedVersionStatuses(params: {
+  datasetKind: DatasetKind;
+  versions: readonly FirestoreDatasetVersionSummary[];
+  activePointer: ActiveVersionPointerDoc | null;
+  activationHistory?: readonly ActivationHistoryRecord[];
+}): FirestoreDatasetVersionSummary[] {
+  const { datasetKind, versions, activePointer, activationHistory = [] } = params;
+
+  // Keep only versions matching this datasetKind and sort newest-first for consistent display
+  const kindVersions = versions
+    .filter((v) => v.datasetKind === datasetKind)
+    .map((v) => {
+      const details = parseVersionMetadataDetails(v);
+      const isPointerActive = Boolean(
+        activePointer && activePointer.activeVersionId === v.versionId
+      );
+      return {
+        ...v,
+        isPointerActive,
+        regionId: details.regionId,
+        scopeKey: details.scopeKey,
+      };
+    })
+    .sort((a, b) => (b.importedAt || '').localeCompare(a.importedAt || ''));
+
+  if (!activePointer) {
+    return kindVersions.map((v) => ({
+      ...v,
+      isActive: false,
+      isPointerActive: false,
+    }));
+  }
+
+  // Group committed versions by their independent scopeKey (`${datasetKind}::region::${regionId}` or `${datasetKind}::global`)
+  const committedByScope = new Map<string, FirestoreDatasetVersionSummary[]>();
+  const versionById = new Map<string, FirestoreDatasetVersionSummary>();
+  for (const ver of kindVersions) {
+    versionById.set(ver.versionId, ver);
+    if (ver.commitState !== 'committed') continue;
+    const key = ver.scopeKey || `${datasetKind}::global`;
+    const bucket = committedByScope.get(key) ?? [];
+    bucket.push(ver);
+    committedByScope.set(key, bucket);
+  }
+
+  // Extract explicit ActiveMap from activePointer.notes AND from the pointer's version doc notes
+  const pointerVer = versionById.get(activePointer.activeVersionId);
+  const explicitActiveMap: Partial<Record<SupportedRegionId, string>> = {
+    ...parseActiveRegionMapFromNotes(pointerVer?.notes),
+    ...parseActiveRegionMapFromNotes(activePointer.notes),
+  };
+
+  // Determine the single active versionId for each independent scopeKey
+  const activeVersionIdByScope = new Map<string, string>();
+
+  // Priority 1: Explicit per-locality mapping in `[ActiveMap: ...]` (records exact active versionId per locality across regional imports & locality-scoped rollbacks)
+  for (const [regId, mappedVerId] of Object.entries(explicitActiveMap) as Array<
+    [SupportedRegionId, string | undefined]
+  >) {
+    if (!mappedVerId) continue;
+    const scopeKey = `${datasetKind}::region::${regId}`;
+    const candidate = versionById.get(mappedVerId);
+    if (
+      candidate &&
+      candidate.commitState === 'committed' &&
+      candidate.scopeKey === scopeKey
+    ) {
+      activeVersionIdByScope.set(scopeKey, candidate.versionId);
+    }
+  }
+
+  // Priority 2: The version explicitly pointed to by `/active_versions/{datasetKind}.activeVersionId`
+  // is active for its own locality scope unless `[ActiveMap: ...]` explicitly mapped that locality to a restored versionId.
+  if (pointerVer && pointerVer.commitState === 'committed') {
+    const ptrScope = pointerVer.scopeKey || `${datasetKind}::global`;
+    if (!activeVersionIdByScope.has(ptrScope)) {
+      activeVersionIdByScope.set(ptrScope, pointerVer.versionId);
+    }
+  }
+
+  // Priority 3: Scoped activation / rollback audit history (honors rollbacks to older versions within a locality)
+  const sortedKindHistory = activationHistory
+    .filter((h) => h.datasetKind === datasetKind)
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  for (const evt of sortedKindHistory) {
+    const targetCandidate = versionById.get(evt.toVersionId);
+    if (!targetCandidate || targetCandidate.commitState !== 'committed') continue;
+    const targetScope = targetCandidate.scopeKey || `${datasetKind}::global`;
+    if (!activeVersionIdByScope.has(targetScope)) {
+      activeVersionIdByScope.set(targetScope, targetCandidate.versionId);
+    }
+  }
+
+  // Priority 4: For each remaining independent regional scope that has committed versions merged in the active dataset,
+  // its active version is its latest committed version in that locality scope (never deactivated by another locality's update).
+  for (const [scopeKey, bucket] of committedByScope.entries()) {
+    if (activeVersionIdByScope.has(scopeKey)) continue;
+    if (scopeKey.includes('::region::') && bucket.length > 0) {
+      activeVersionIdByScope.set(scopeKey, bucket[0].versionId);
+    } else if (
+      scopeKey === `${datasetKind}::global` &&
+      committedByScope.size === 1 &&
+      bucket.length > 0
+    ) {
+      activeVersionIdByScope.set(scopeKey, bucket[0].versionId);
+    }
+  }
+
+  return kindVersions.map((ver) => {
+    const scopeKey = ver.scopeKey || `${datasetKind}::global`;
+    const isScopedActive =
+      ver.commitState === 'committed' &&
+      activeVersionIdByScope.get(scopeKey) === ver.versionId;
+    return {
+      ...ver,
+      isActive: isScopedActive,
+    };
+  });
+}
+
+/**
+ * Extracts the current map of `{ [regionId]: activeVersionId }` from a resolved list of scoped versions.
+ */
+export function buildActiveRegionVersionMap(
+  scopedVersions: readonly FirestoreDatasetVersionSummary[]
+): Partial<Record<SupportedRegionId, string>> {
+  const map: Partial<Record<SupportedRegionId, string>> = {};
+  for (const ver of scopedVersions) {
+    if (ver.isActive && ver.commitState === 'committed' && ver.regionId) {
+      map[ver.regionId] = ver.versionId;
+    }
+  }
+  return map;
+}
+
+export interface ScopedRestoreResult {
+  datasetKind: DatasetKind;
+  restoredVersionId: string;
+  effectivePointerVersionId: string;
+  regionId: SupportedRegionId | null;
+  regionLabel: string;
+  scopeKey: string;
+  mode: 'direct_pointer_switch' | 'locality_isolated_merge';
+  restoredLocalityRecordCount: number;
+  preservedOtherLocalitiesRecordCount: number;
+  totalActiveRecordCount: number;
+  activeRegionVersionMap: Partial<Record<SupportedRegionId, string>>;
+  eventId: string;
+}
+
+export interface FirestoreScopedRestoreAdapter {
+  assertAdmin: () => { uid: string; email: string };
+  listKindVersions: (datasetKind: DatasetKind) => Promise<FirestoreDatasetVersionSummary[]>;
+  getActivePointer: (datasetKind: DatasetKind) => Promise<ActiveVersionPointerDoc | null>;
+  listActivationHistory: (datasetKind: DatasetKind) => Promise<ActivationHistoryRecord[]>;
+  loadVersionRecords: <
+    T extends StateLandPriceRecord | EcovisRecord | KFactorRuleRecord | MarketListingRecord,
+  >(
+    datasetKind: DatasetKind,
+    versionId: string
+  ) => Promise<T[]>;
+  switchPointerWithNotes: (params: {
+    datasetKind: DatasetKind;
+    targetVersion: FirestoreDatasetVersionSummary;
+    notes: string;
+    action: 'activate' | 'rollback';
+    reason: string;
+  }) => Promise<{ eventId: string; fromVersionId: string; toVersionId: string }>;
+  commitMergedLocalityRestore: (params: {
+    datasetKind: 'state_price' | 'ecovis';
+    targetVersion: FirestoreDatasetVersionSummary;
+    mergedRecords: Array<StateLandPriceRecord | EcovisRecord>;
+    notes: string;
+    reason: string;
+  }) => Promise<{ eventId: string; newPointerVersionId: string }>;
+}
+
+function serializeRecordSignature(
+  datasetKind: 'state_price' | 'ecovis',
+  rec: StateLandPriceRecord | EcovisRecord
+): string {
+  const price =
+    datasetKind === 'state_price'
+      ? (rec as StateLandPriceRecord).unitPrice
+      : (rec as EcovisRecord).surveyUnitPrice;
+  return [
+    (rec.recordCode || '').trim().toUpperCase(),
+    normalizeVietnameseText(rec.districtCity || ''),
+    normalizeVietnameseText(rec.wardCommune || ''),
+    normalizeVietnameseText(rec.streetName || ''),
+    normalizeVietnameseText(rec.roadSegment || ''),
+    normalizeVietnameseText(rec.position || ''),
+    String(price),
+  ].join('|');
+}
+
+function areOtherLocalityRecordsIdentical(
+  datasetKind: 'state_price' | 'ecovis',
+  currentOther: ReadonlyArray<StateLandPriceRecord | EcovisRecord>,
+  targetOther: ReadonlyArray<StateLandPriceRecord | EcovisRecord>
+): boolean {
+  if (currentOther.length !== targetOther.length) return false;
+  if (currentOther.length === 0) return true;
+  const currentSigs = new Set(currentOther.map((r) => serializeRecordSignature(datasetKind, r)));
+  if (currentSigs.size !== currentOther.length) return false;
+  for (const rec of targetOther) {
+    if (!currentSigs.has(serializeRecordSignature(datasetKind, rec))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const defaultFirestoreScopedRestoreAdapter: FirestoreScopedRestoreAdapter = {
+  assertAdmin: assertAuthenticatedAdmin,
+  async listKindVersions(datasetKind) {
+    const snap = await getDocs(
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.datasetVersions),
+        where('datasetKind', '==', datasetKind),
+        limit(ADMIN_LIST_QUERY_LIMIT)
+      )
+    );
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      const versionId = String(d.versionId ?? docSnap.id);
+      const commitState: DatasetCommitState =
+        d.commitState === 'committed' || d.commitState === 'aborted' ? d.commitState : 'staging';
+      return {
+        versionId,
+        datasetKind,
+        versionLabel: String(d.versionLabel ?? versionId),
+        sourceDocumentName: String(d.sourceDocumentName ?? ''),
+        sourceFileName: String(d.sourceFileName ?? ''),
+        effectiveDate: String(d.effectiveDate ?? ''),
+        importedAt: String(d.importedAt ?? timestampToIso(d.createdAt)),
+        rowCount: Number(d.verifiedRowCount ?? d.expectedRowCount ?? 0),
+        expectedRowCount: Number(d.expectedRowCount ?? 0),
+        verifiedRowCount: Number(d.verifiedRowCount ?? 0),
+        spatialRecordsCount: Number(d.spatialRecordsCount ?? 0),
+        notes: String(d.notes ?? ''),
+        isActive: false,
+        importedByEmail: String(d.importedByEmail ?? FIXED_ADMIN_EMAIL),
+        importedByUid: String(d.importedByUid ?? ''),
+        commitState,
+        payloadChecksum: String(d.payloadChecksum ?? ''),
+        committedAt: d.committedAt ? timestampToIso(d.committedAt) : null,
+      };
+    });
+  },
+  async getActivePointer(datasetKind) {
+    const pointers = await fetchActiveVersionPointers();
+    return pointers[datasetKind] ?? null;
+  },
+  async listActivationHistory(datasetKind) {
+    const snap = await getDocs(
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.activationHistory),
+        where('datasetKind', '==', datasetKind),
+        limit(ADMIN_LIST_QUERY_LIMIT)
+      )
+    );
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        eventId: String(d.eventId ?? docSnap.id),
+        datasetKind,
+        action: d.action === 'rollback' ? ('rollback' as const) : ('activate' as const),
+        fromVersionId: String(d.fromVersionId ?? ''),
+        toVersionId: String(d.toVersionId ?? ''),
+        reason: String(d.reason ?? ''),
+        actorUid: String(d.actorUid ?? ''),
+        actorEmail: String(d.actorEmail ?? ''),
+        createdAt: timestampToIso(d.createdAt),
+      };
+    });
+  },
+  async loadVersionRecords<
+    T extends StateLandPriceRecord | EcovisRecord | KFactorRuleRecord | MarketListingRecord,
+  >(datasetKind: DatasetKind, versionId: string): Promise<T[]> {
+    const records = await fetchAdminVersionRecords(datasetKind, versionId);
+    return records as unknown as T[];
+  },
+  async switchPointerWithNotes({ datasetKind, targetVersion, notes, action, reason }) {
+    const admin = assertAuthenticatedAdmin();
+    const activeRef = doc(db, FIRESTORE_COLLECTIONS.activeVersions, datasetKind);
+    const activeSnap = await getDoc(activeRef);
+    const fromVersionId = activeSnap.exists()
+      ? String(activeSnap.data().activeVersionId ?? '')
+      : '';
+    const effectiveAction: 'activate' | 'rollback' =
+      action === 'rollback' && fromVersionId ? 'rollback' : 'activate';
+    const eventId = generateEventId(effectiveAction, datasetKind);
+    const historyRef = doc(db, FIRESTORE_COLLECTIONS.activationHistory, eventId);
+    const safeNotes = trimTo(notes, 600);
+
+    const batch = writeBatch(db);
+    if (!activeSnap.exists()) {
+      batch.set(activeRef, {
+        datasetKind,
+        activeVersionId: targetVersion.versionId,
+        versionLabel: targetVersion.versionLabel,
+        sourceDocumentName: targetVersion.sourceDocumentName,
+        sourceFileName: targetVersion.sourceFileName,
+        effectiveDate: targetVersion.effectiveDate,
+        importedAt: targetVersion.importedAt,
+        rowCount: targetVersion.verifiedRowCount,
+        spatialRecordsCount: targetVersion.spatialRecordsCount,
+        notes: safeNotes,
+        lastEventId: eventId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(activeRef, {
+        activeVersionId: targetVersion.versionId,
+        versionLabel: targetVersion.versionLabel,
+        sourceDocumentName: targetVersion.sourceDocumentName,
+        sourceFileName: targetVersion.sourceFileName,
+        effectiveDate: targetVersion.effectiveDate,
+        importedAt: targetVersion.importedAt,
+        rowCount: targetVersion.verifiedRowCount,
+        spatialRecordsCount: targetVersion.spatialRecordsCount,
+        notes: safeNotes,
+        lastEventId: eventId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(historyRef, {
+      eventId,
+      datasetKind,
+      action: effectiveAction,
+      fromVersionId,
+      toVersionId: targetVersion.versionId,
+      reason: trimTo(reason, 400),
+      actorUid: admin.uid,
+      actorEmail: admin.email,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return { eventId, fromVersionId, toVersionId: targetVersion.versionId };
+  },
+  async commitMergedLocalityRestore({ datasetKind, targetVersion, mergedRecords, notes }) {
+    const res = await importAndStageDatasetVersion({
+      datasetKind,
+      versionLabel: targetVersion.versionLabel,
+      sourceDocumentName: targetVersion.sourceDocumentName,
+      sourceFileName: targetVersion.sourceFileName,
+      effectiveDate: targetVersion.effectiveDate,
+      notes: trimTo(notes, 600),
+      records: mergedRecords,
+      activate: true,
+    });
+    return {
+      eventId: `evt_${res.versionId}`,
+      newPointerVersionId: res.versionId,
+    };
+  },
+};
+
+/**
+ * Restores or activates a dataset version strictly within its `(datasetKind, locality, versionId)` scope
+ * (Gate 2.2.7 Task 1.3):
+ * - Validates `datasetKind` and `targetVersionId` belong together and `commitState === 'committed'`.
+ * - Never touches or modifies records/versions of another `datasetKind` (`state_price` vs `ecovis`).
+ * - For regional versions (`regionId !== null`), loads the currently active records and the target
+ *   version's records:
+ *   - Replaces ONLY the target locality's records with `targetVersion`'s records for that locality.
+ *   - Preserves 100% of all other localities' active records untouched.
+ *   - Updates the per-locality `[ActiveMap: ...]` so only the target locality's active version changes
+ *     to `targetVersionId`, while all other localities keep their existing active version statuses.
+ */
+export async function restoreDatasetVersionByScope(
+  params: {
+    datasetKind: DatasetKind;
+    targetVersionId: string;
+    action: 'activate' | 'rollback';
+    reason?: string;
+  },
+  options?: { adapter?: FirestoreScopedRestoreAdapter }
+): Promise<ScopedRestoreResult> {
+  const adapter = options?.adapter ?? defaultFirestoreScopedRestoreAdapter;
+  adapter.assertAdmin();
+
+  const { datasetKind, targetVersionId, action, reason } = params;
+  if (!ALL_DATASET_KINDS.includes(datasetKind)) {
+    throw new Error(`Nhóm dữ liệu không hợp lệ: "${String(datasetKind)}".`);
+  }
+
+  const [rawVersions, activePointer, activationHistory] = await Promise.all([
+    adapter.listKindVersions(datasetKind),
+    adapter.getActivePointer(datasetKind),
+    adapter.listActivationHistory(datasetKind),
+  ]);
+
+  const targetRaw = rawVersions.find((v) => v.versionId === targetVersionId);
+  if (!targetRaw) {
+    throw new Error(
+      `Không tìm thấy phiên bản "${targetVersionId}" trong nhóm dữ liệu "${datasetKind}".`
+    );
+  }
+  if (targetRaw.datasetKind !== datasetKind) {
+    throw new Error(
+      `Phiên bản "${targetVersionId}" không thuộc nhóm dữ liệu "${datasetKind}". Đã chặn thao tác để bảo vệ dữ liệu.`
+    );
+  }
+  if (targetRaw.commitState !== 'committed') {
+    throw new Error(
+      `Không thể khôi phục phiên bản đang ở trạng thái "${targetRaw.commitState}" (chỉ cho phép phiên bản đã commit đầy đủ).`
+    );
+  }
+
+  const scopedVersions = resolveScopedVersionStatuses({
+    datasetKind,
+    versions: rawVersions,
+    activePointer,
+    activationHistory,
+  });
+
+  const targetScoped = scopedVersions.find((v) => v.versionId === targetVersionId)!;
+  const targetDetails = parseVersionMetadataDetails(targetScoped);
+
+  if (targetScoped.isActive) {
+    throw new Error(
+      `Phiên bản "${targetVersionId}" hiện đã là phiên bản đang kích hoạt cho phạm vi ${targetDetails.regionLabel}.`
+    );
+  }
+
+  const currentActiveMap: Partial<Record<SupportedRegionId, string>> = {
+    ...parseActiveRegionMapFromNotes(activePointer?.notes),
+    ...buildActiveRegionVersionMap(scopedVersions),
+  };
+  const nextActiveMap: Partial<Record<SupportedRegionId, string>> = {
+    ...currentActiveMap,
+  };
+  if (targetDetails.regionId) {
+    nextActiveMap[targetDetails.regionId] = targetVersionId;
+  }
+
+  const baseTargetNotes = (targetScoped.notes || '')
+    .replace(/\[ActiveMap:\s*[^\]]+\]/gi, '')
+    .trim();
+  const activeMapTag = encodeActiveRegionMapTag(nextActiveMap);
+  const nextNotesWithMap = trimTo(
+    [baseTargetNotes, activeMapTag].filter(Boolean).join(' '),
+    600
+  );
+
+  const auditReason =
+    reason ||
+    `Khôi phục phiên bản ${targetScoped.versionLabel} (${targetVersionId}) cho phạm vi ${targetDetails.regionLabel}`;
+
+  // Case 1: Regional version (`state_price` or `ecovis`) when an active dataset already exists
+  if (
+    (datasetKind === 'state_price' || datasetKind === 'ecovis') &&
+    targetDetails.regionId !== null &&
+    activePointer !== null
+  ) {
+    const regionId = targetDetails.regionId;
+    const [currentActiveRecords, targetVersionRecords] = await Promise.all([
+      adapter.loadVersionRecords<StateLandPriceRecord | EcovisRecord>(
+        datasetKind,
+        activePointer.activeVersionId
+      ),
+      adapter.loadVersionRecords<StateLandPriceRecord | EcovisRecord>(
+        datasetKind,
+        targetVersionId
+      ),
+    ]);
+
+    const targetLocalityRecords = targetVersionRecords.filter((r) =>
+      doesRecordBelongToSupportedRegion(r, regionId)
+    );
+    const otherLocalitiesInTarget = targetVersionRecords.filter(
+      (r) => !doesRecordBelongToSupportedRegion(r, regionId)
+    );
+    const otherLocalitiesInCurrent = currentActiveRecords.filter(
+      (r) => !doesRecordBelongToSupportedRegion(r, regionId)
+    );
+
+    if (targetLocalityRecords.length === 0) {
+      throw new Error(
+        `Phiên bản "${targetVersionId}" không chứa bản ghi hợp lệ nào thuộc địa bàn ${targetDetails.regionLabel}. Đã chặn khôi phục để bảo toàn dữ liệu.`
+      );
+    }
+
+    const canDirectSwitchWithoutAffectingOtherRegions = areOtherLocalityRecordsIdentical(
+      datasetKind,
+      otherLocalitiesInCurrent,
+      otherLocalitiesInTarget
+    );
+
+    if (
+      canDirectSwitchWithoutAffectingOtherRegions &&
+      activePointer.activeVersionId !== targetVersionId
+    ) {
+      const sw = await adapter.switchPointerWithNotes({
+        datasetKind,
+        targetVersion: targetScoped,
+        notes: nextNotesWithMap,
+        action,
+        reason: auditReason,
+      });
+      return {
+        datasetKind,
+        restoredVersionId: targetVersionId,
+        effectivePointerVersionId: sw.toVersionId,
+        regionId,
+        regionLabel: targetDetails.regionLabel,
+        scopeKey: targetDetails.scopeKey,
+        mode: 'direct_pointer_switch',
+        restoredLocalityRecordCount: targetLocalityRecords.length,
+        preservedOtherLocalitiesRecordCount: otherLocalitiesInCurrent.length,
+        totalActiveRecordCount: targetLocalityRecords.length + otherLocalitiesInCurrent.length,
+        activeRegionVersionMap: nextActiveMap,
+        eventId: sw.eventId,
+      };
+    }
+
+    // Other localities have records in the active dataset that differ from (or are absent in) targetVersionId:
+    // Perform a locality-isolated merge so 100% of other localities' active records are preserved untouched!
+    const mergePlan =
+      datasetKind === 'state_price'
+        ? buildRegionalDatasetMergePlan<StateLandPriceRecord>({
+            datasetKind: 'state_price',
+            regionId,
+            mode: 'replace_region',
+            existingRecords: currentActiveRecords as StateLandPriceRecord[],
+            incomingRecords: targetLocalityRecords as StateLandPriceRecord[],
+          })
+        : buildRegionalDatasetMergePlan<EcovisRecord>({
+            datasetKind: 'ecovis',
+            regionId,
+            mode: 'replace_region',
+            existingRecords: currentActiveRecords as EcovisRecord[],
+            incomingRecords: targetLocalityRecords as EcovisRecord[],
+          });
+
+    const mergedNotes = formatRegionalImportNotes(
+      {
+        regionLabel: targetDetails.regionLabel,
+        modeLabel: 'Khôi phục địa bàn',
+        newCount: mergePlan.newCount,
+        updatedCount: mergePlan.updatedCount,
+        unchangedCount: mergePlan.unchangedCount,
+        preservedOtherRegionsCount: mergePlan.otherRegionsPreservedCount,
+        activeRegionVersionMap: nextActiveMap,
+      },
+      `Khôi phục từ ${targetVersionId}`
+    );
+
+    const committed = await adapter.commitMergedLocalityRestore({
+      datasetKind,
+      targetVersion: targetScoped,
+      mergedRecords: mergePlan.finalRecords,
+      notes: mergedNotes,
+      reason: auditReason,
+    });
+
+    return {
+      datasetKind,
+      restoredVersionId: targetVersionId,
+      effectivePointerVersionId: committed.newPointerVersionId,
+      regionId,
+      regionLabel: targetDetails.regionLabel,
+      scopeKey: targetDetails.scopeKey,
+      mode: 'locality_isolated_merge',
+      restoredLocalityRecordCount: targetLocalityRecords.length,
+      preservedOtherLocalitiesRecordCount: mergePlan.otherRegionsPreservedCount,
+      totalActiveRecordCount: mergePlan.finalRecords.length,
+      activeRegionVersionMap: nextActiveMap,
+      eventId: committed.eventId,
+    };
+  }
+
+  // Case 2: Global / non-regional version (`k_factor_rules`, `market_survey`, or initial activation with no active pointer)
+  const sw = await adapter.switchPointerWithNotes({
+    datasetKind,
+    targetVersion: targetScoped,
+    notes: nextNotesWithMap,
+    action,
+    reason: auditReason,
+  });
+
+  return {
+    datasetKind,
+    restoredVersionId: targetVersionId,
+    effectivePointerVersionId: sw.toVersionId,
+    regionId: targetDetails.regionId,
+    regionLabel: targetDetails.regionLabel,
+    scopeKey: targetDetails.scopeKey,
+    mode: 'direct_pointer_switch',
+    restoredLocalityRecordCount: targetScoped.verifiedRowCount,
+    preservedOtherLocalitiesRecordCount: 0,
+    totalActiveRecordCount: targetScoped.verifiedRowCount,
+    activeRegionVersionMap: nextActiveMap,
+    eventId: sw.eventId,
   };
 }
 

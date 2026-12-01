@@ -23,9 +23,9 @@ import {
 import { firestoreDatabaseId } from '../../firebase';
 import {
   abortStagingDatasetVersion,
-  activateOrRollbackDatasetVersion,
   addMarketSurveySourceUrl,
   ALL_DATASET_KINDS,
+  buildActiveRegionVersionMap,
   createPdfReferenceDocument,
   deleteDatasetVersionSafely,
   deletePdfReferenceDocument,
@@ -38,6 +38,7 @@ import {
   normalizeMarketSurveyUrlInput,
   parseVersionMetadataDetails,
   removeMarketSurveySourceUrl,
+  restoreDatasetVersionByScope,
   type AdminOverviewSnapshot,
   type FirestoreDatasetVersionSummary,
   type ImportProgressUpdate,
@@ -331,6 +332,9 @@ export const DataManagementModule: React.FC = () => {
         setRegionalProgressLabel(
           `Đang nạp Bảng giá đất Nhà nước — ${regionCfg.displayLabel} (${regionalStateMergePlan.finalRecords.length.toLocaleString('vi-VN')} tổng bản ghi)...`
         );
+        const existingStateActiveMap = buildActiveRegionVersionMap(
+          overview?.versions.state_price ?? []
+        );
         const stateNotes = formatRegionalImportNotes(
           {
             regionLabel: regionCfg.displayLabel,
@@ -341,6 +345,7 @@ export const DataManagementModule: React.FC = () => {
             preservedOtherRegionsCount: regionalStateMergePlan.otherRegionsPreservedCount,
             stateCount: regionalParsed.statePrice.validRecords.length,
             ecovisCount: regionalParsed.ecovis.validRecords.length,
+            activeRegionVersionMap: existingStateActiveMap,
           },
           regionalCustomNotes
         );
@@ -366,6 +371,9 @@ export const DataManagementModule: React.FC = () => {
         setRegionalProgressLabel(
           `Đang nạp Dữ liệu khảo sát ECOVIS — ${regionCfg.displayLabel} (${regionalEcovisMergePlan.finalRecords.length.toLocaleString('vi-VN')} tổng bản ghi)...`
         );
+        const existingEcovisActiveMap = buildActiveRegionVersionMap(
+          overview?.versions.ecovis ?? []
+        );
         const ecovisNotes = formatRegionalImportNotes(
           {
             regionLabel: regionCfg.displayLabel,
@@ -376,6 +384,7 @@ export const DataManagementModule: React.FC = () => {
             preservedOtherRegionsCount: regionalEcovisMergePlan.otherRegionsPreservedCount,
             stateCount: regionalParsed.statePrice.validRecords.length,
             ecovisCount: regionalParsed.ecovis.validRecords.length,
+            activeRegionVersionMap: existingEcovisActiveMap,
           },
           regionalCustomNotes
         );
@@ -519,7 +528,7 @@ export const DataManagementModule: React.FC = () => {
     setBusyVersionId(ver.versionId);
     setActionBanner(null);
     try {
-      const res = await activateOrRollbackDatasetVersion({
+      const res = await restoreDatasetVersionByScope({
         datasetKind: ver.datasetKind,
         targetVersionId: ver.versionId,
         action,
@@ -527,9 +536,11 @@ export const DataManagementModule: React.FC = () => {
       setActionBanner({
         type: 'success',
         message:
-          action === 'rollback'
-            ? `Đã khôi phục phiên bản ${res.toVersionId} cho nhóm ${getKindLabel(ver.datasetKind)} (mã kiểm toán ${res.eventId}).`
-            : `Đã kích hoạt phiên bản ${res.toVersionId} cho nhóm ${getKindLabel(ver.datasetKind)}.`,
+          res.mode === 'locality_isolated_merge'
+            ? `Đã khôi phục phiên bản ${res.restoredVersionId} cho địa bàn ${res.regionLabel} (${getKindLabel(ver.datasetKind)} · ${res.restoredLocalityRecordCount.toLocaleString('vi-VN')} dòng địa bàn, bảo toàn nguyên vẹn ${res.preservedOtherLocalitiesRecordCount.toLocaleString('vi-VN')} dòng của các địa bàn khác · mã kiểm toán ${res.eventId}).`
+            : action === 'rollback'
+            ? `Đã khôi phục phiên bản ${res.restoredVersionId} cho phạm vi ${res.regionLabel} — nhóm ${getKindLabel(ver.datasetKind)} (mã kiểm toán ${res.eventId}).`
+            : `Đã kích hoạt phiên bản ${res.restoredVersionId} cho phạm vi ${res.regionLabel} — nhóm ${getKindLabel(ver.datasetKind)}.`,
       });
       await loadOverview();
     } catch (err) {
@@ -563,12 +574,19 @@ export const DataManagementModule: React.FC = () => {
     }
   };
 
+  const isVersionPhysicalPointer = (ver: FirestoreDatasetVersionSummary | null): boolean => {
+    if (!ver) return false;
+    if (typeof ver.isPointerActive === 'boolean') return ver.isPointerActive;
+    return overview?.activePointers[ver.datasetKind]?.activeVersionId === ver.versionId;
+  };
+
   const openDeleteConfirmation = (ver: FirestoreDatasetVersionSummary) => {
     const alternativeCommitted = (overview?.versions[ver.datasetKind] ?? []).filter(
       (candidate) =>
         candidate.versionId !== ver.versionId && candidate.commitState === 'committed'
     );
-    setDeleteFallbackVersionId(ver.isActive ? alternativeCommitted[0]?.versionId ?? '' : '');
+    const requiresFallback = isVersionPhysicalPointer(ver);
+    setDeleteFallbackVersionId(requiresFallback ? alternativeCommitted[0]?.versionId ?? '' : '');
     setDeleteTarget(ver);
   };
 
@@ -584,10 +602,11 @@ export const DataManagementModule: React.FC = () => {
     setBusyVersionId(deleteTarget.versionId);
     setActionBanner(null);
     try {
+      const requiresFallback = isVersionPhysicalPointer(deleteTarget);
       const res = await deleteDatasetVersionSafely({
         datasetKind: deleteTarget.datasetKind,
         versionId: deleteTarget.versionId,
-        fallbackVersionId: deleteTarget.isActive ? deleteFallbackVersionId : null,
+        fallbackVersionId: requiresFallback ? deleteFallbackVersionId : null,
       });
 
       setActionBanner({
@@ -797,6 +816,7 @@ export const DataManagementModule: React.FC = () => {
   const selectedRegionConfig = getRegionalConfig(selectedRegionId);
 
   const deleteTargetDetails = deleteTarget ? parseVersionMetadataDetails(deleteTarget) : null;
+  const deleteTargetRequiresPointerFallback = isVersionPhysicalPointer(deleteTarget);
   const deleteFallbackCandidates = deleteTarget
     ? (overview?.versions[deleteTarget.datasetKind] ?? []).filter(
         (candidate) =>
@@ -804,7 +824,7 @@ export const DataManagementModule: React.FC = () => {
       )
     : [];
   const deleteBlockedNoFallback =
-    Boolean(deleteTarget?.isActive) && deleteFallbackCandidates.length === 0;
+    deleteTargetRequiresPointerFallback && deleteFallbackCandidates.length === 0;
 
   return (
     <div className="space-y-6">
@@ -1869,7 +1889,7 @@ export const DataManagementModule: React.FC = () => {
             Phiên bản
           </h2>
           <p className="text-xs text-[#6B7280] mt-0.5">
-            Quản lý lịch sử phiên bản đã nạp, khôi phục dữ liệu, xuất sao lưu JSON hoặc xóa dữ liệu từng phiên bản riêng lẻ.
+            Mỗi phiên bản được quản lý độc lập theo từng nhóm dữ liệu (Giá Nhà nước / ECOVIS) và từng địa bàn. Cập nhật hoặc khôi phục một địa bàn không ghi đè dữ liệu của các địa bàn khác.
           </p>
         </div>
 
@@ -2259,7 +2279,7 @@ export const DataManagementModule: React.FC = () => {
                 </div>
               </div>
 
-              {deleteTarget.isActive && (
+              {deleteTargetRequiresPointerFallback && (
                 <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] p-3.5 space-y-2.5 text-[#92400E]">
                   <div className="font-semibold flex items-center gap-1.5">
                     <ShieldAlert className="h-4 w-4 shrink-0" />
@@ -2306,7 +2326,7 @@ export const DataManagementModule: React.FC = () => {
                   disabled={
                     deletingVersion ||
                     deleteBlockedNoFallback ||
-                    (deleteTarget.isActive && !deleteFallbackVersionId)
+                    (deleteTargetRequiresPointerFallback && !deleteFallbackVersionId)
                   }
                   onClick={() => void handleConfirmDeleteVersion()}
                   className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#DC2626] px-4 min-h-[38px] text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer transition-colors"
