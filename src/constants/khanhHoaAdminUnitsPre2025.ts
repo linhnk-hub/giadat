@@ -292,6 +292,10 @@ export function getKhanhHoaWardsForDistrictPre2025(districtInput: string): strin
 /**
  * Resolve a ward/commune/township string to its canonical pre-01/07/2025 name
  * (optionally constrained to a selected district).
+ * Supports compound parenthetical ward strings from Excel sheets such as:
+ * - "TT. Tô Hạp (Xã Khánh Sơn)" -> "Thị trấn Tô Hạp"
+ * - "P. Lộc Thọ (Phường Nha Trang)" -> "Phường Lộc Thọ"
+ * - "P. Nha Trang (cũ Lộc Thọ)" -> "Phường Lộc Thọ"
  */
 export function resolveCanonicalWardPre2025(
   wardInput: string,
@@ -307,32 +311,61 @@ export function resolveCanonicalWardPre2025(
       })()
     : KHANH_HOA_ADMIN_UNITS_PRE_2025;
 
-  // 1. Exact full normalized match (preserves Phường vs Xã vs Thị trấn distinction,
-  // e.g. "Phường Vạn Thạnh" in Nha Trang vs "Xã Vạn Thạnh" in Vạn Ninh).
-  for (const d of scopedDistricts) {
-    for (const w of d.wards) {
-      if (normalizeExactAdmin(w) === exactWard) {
-        return { district: d.name, ward: w };
+  const matchSingleCandidate = (candidateRaw: string): { district: string; ward: string } | null => {
+    const exactCand = normalizeExactAdmin(candidateRaw);
+    if (!exactCand) return null;
+
+    // 1. Exact full normalized match (preserves Phường vs Xã vs Thị trấn distinction,
+    // e.g. "Phường Vạn Thạnh" in Nha Trang vs "Xã Vạn Thạnh" in Vạn Ninh).
+    for (const d of scopedDistricts) {
+      for (const w of d.wards) {
+        if (normalizeExactAdmin(w) === exactCand) {
+          return { district: d.name, ward: w };
+        }
       }
+    }
+
+    // 2. Core name match only when unambiguous within the scoped districts.
+    const coreCand = normalizeWardCore(candidateRaw);
+    if (!coreCand) return null;
+
+    const matches: Array<{ district: string; ward: string }> = [];
+    for (const d of scopedDistricts) {
+      for (const w of d.wards) {
+        if (normalizeWardCore(w) === coreCand) {
+          matches.push({ district: d.name, ward: w });
+        }
+      }
+    }
+
+    if (matches.length === 1) {
+      return matches[0];
+    }
+    return null;
+  };
+
+  const direct = matchSingleCandidate(wardInput);
+  if (direct) return direct;
+
+  // 3. If input has parenthetical annotation like "TT. Tô Hạp (Xã Khánh Sơn)" or "P. Nha Trang (cũ Lộc Thọ)",
+  // try matching the outer part first, then the inner part stripped of legacy qualifiers ("cũ", "mới", "địa bàn cũ").
+  const parenMatch = wardInput.match(/^([^(]+)\(([^)]+)\)/);
+  if (parenMatch) {
+    const outerPart = parenMatch[1].trim();
+    const innerPart = parenMatch[2]
+      .replace(/^(?:cũ|cu|mới|moi|địa bàn cũ|dia ban cu|địa giới mới|dia gioi moi)\s*[:.-]?\s*/i, '')
+      .trim();
+
+    if (outerPart) {
+      const outerMatch = matchSingleCandidate(outerPart);
+      if (outerMatch) return outerMatch;
+    }
+    if (innerPart) {
+      const innerMatch = matchSingleCandidate(innerPart);
+      if (innerMatch) return innerMatch;
     }
   }
 
-  // 2. Core name match only when unambiguous within the scoped districts.
-  const coreWard = normalizeWardCore(wardInput);
-  if (!coreWard) return null;
-
-  const matches: Array<{ district: string; ward: string }> = [];
-  for (const d of scopedDistricts) {
-    for (const w of d.wards) {
-      if (normalizeWardCore(w) === coreWard) {
-        matches.push({ district: d.name, ward: w });
-      }
-    }
-  }
-
-  if (matches.length === 1) {
-    return matches[0];
-  }
   return null;
 }
 
@@ -353,8 +386,14 @@ export function isWardInKhanhHoaDistrictPre2025(
     return true;
   }
 
-  // Support compound ward labels in source tables like "TT Tô Hạp / Ba Cụm Bắc"
-  const segments = wardInput
+  const resolved = resolveCanonicalWardPre2025(wardInput, district.name);
+  if (resolved && resolved.district === district.name) {
+    return true;
+  }
+
+  // Support compound ward labels in source tables like "TT Tô Hạp / Ba Cụm Bắc" or "Xã Vĩnh Hiệp / Vĩnh Ngọc (Phường Nam Nha Trang)"
+  const strippedParen = wardInput.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+  const segments = strippedParen
     .split(/[\/,;]+/)
     .map((s) => normalizeWardCore(s))
     .filter((s) => s.length >= 3);

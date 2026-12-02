@@ -158,8 +158,8 @@ check('7. Rules Dirty Dozen: isDemo == false & HTTP(S)-only market URL', () => {
   return 'DEMO poisoning, XSS URL schemes, and geohash mismatch blocked';
 });
 
-// 8. Gate 2.2.10 — Strict delete protection on core/audit collections & scoped Admin inactive-only delete on versions/records
-check('8. Gate 2.2.10 Rules: Strict no-delete on active_versions/activation_history/categories + Admin inactive-only delete on versions/records', () => {
+// 8. Gate 2.2.10 — Strict delete protection on audit/category collections, Admin delete on active_versions, & scoped Admin inactive-only delete on versions/records
+check('8. Gate 2.2.10 Rules: Strict no-delete on activation_history/categories + Admin delete on active_versions + Admin inactive-only delete on versions/records', () => {
   const getMatchBlock = (col: string): string => {
     const matchStart = rulesText.indexOf(`match /${col}/`);
     assert.ok(matchStart >= 0, `Missing match block for ${col}`);
@@ -167,10 +167,17 @@ check('8. Gate 2.2.10 Rules: Strict no-delete on active_versions/activation_hist
     return nextMatch > 0 ? rulesText.slice(matchStart, nextMatch) : rulesText.slice(matchStart);
   };
 
-  for (const col of ['dataset_categories', 'active_versions', 'activation_history']) {
+  for (const col of ['dataset_categories', 'activation_history']) {
     const block = getMatchBlock(col);
     assert.match(block, /allow delete:\s*if false;/, `${col} MUST strictly forbid delete`);
   }
+
+  const activeVersionsBlock = getMatchBlock('active_versions');
+  assert.match(
+    activeVersionsBlock,
+    /allow delete:\s*if isAdmin\(\)\s*&&\s*isValidDatasetKind\(datasetKind\);/,
+    'active_versions MUST allow Admin delete for valid datasetKind'
+  );
 
   // Helper isVersionNotActive must fail closed on invalid datasetKind/versionId and check active_versions
   assert.match(
@@ -303,8 +310,10 @@ check('13. Gate 2.2.10 Delete Policy Allow/Deny Matrix (offline rule logic verif
     existing.versionId === versionId &&
     isVersionNotActive(existing.datasetKind, versionId);
 
-  const canDeleteProtectedCollection = (_collection: 'active_versions' | 'activation_history' | 'dataset_categories') =>
+  const canDeleteProtectedCollection = (_collection: 'activation_history' | 'dataset_categories') =>
     false;
+  const canDeleteActivePointer = (auth: AuthCtx | null, datasetKind: unknown): boolean =>
+    isAdmin(auth) && isValidDatasetKind(datasetKind);
 
   const adminAuth: AuthCtx = { uid: 'admin_uid_01', email: 'linhnk2013@gmail.com', email_verified: true };
   const unverifiedAdminAuth: AuthCtx = { uid: 'admin_uid_01', email: 'linhnk2013@gmail.com', email_verified: false };
@@ -365,8 +374,9 @@ check('13. Gate 2.2.10 Delete Policy Allow/Deny Matrix (offline rule logic verif
     }),
     false
   );
-  // 6. Admin delete active_versions -> DENY
-  assert.equal(canDeleteProtectedCollection('active_versions'), false);
+  // 6. Admin delete active_versions -> ALLOW for Admin + valid datasetKind, DENY for non-admin
+  assert.equal(canDeleteActivePointer(adminAuth, 'ecovis'), true);
+  assert.equal(canDeleteActivePointer(normalUserAuth, 'ecovis'), false);
   // 7. Admin delete activation_history -> DENY
   assert.equal(canDeleteProtectedCollection('activation_history'), false);
   // 8. Invalid datasetKind / missing datasetKind / missing versionId / mismatched versionId -> DENY

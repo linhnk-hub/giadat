@@ -325,10 +325,48 @@ function resolveCanonicalAdminForRecord(record: {
   }
 
   const resolvedDist = rawDist ? findKhanhHoaDistrictPre2025(rawDist) : null;
+  // Strip trailing parenthetical new-ward annotations (e.g. "Xã Vĩnh Hiệp / Vĩnh Ngọc (Phường Nam Nha Trang)")
+  // so multi-ward or special-area records still unify across State Price and ECOVIS sheets.
+  const fallbackWard = rawWard.replace(/\s*\([^)]*\)\s*$/, '').trim() || rawWard;
   return {
     canonicalDistrict: resolvedDist?.name || rawDist,
-    canonicalWard: rawWard,
+    canonicalWard: fallbackWard,
   };
+}
+
+function canonicalizeLandTypeComparisonKey(label: string): string {
+  const norm = normalizeVietnameseText(label)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return '';
+  if (norm === 'dat o do thi' || norm === 'dat o tai do thi' || norm === 'odt') {
+    return 'dat_o_do_thi';
+  }
+  if (norm === 'dat o nong thon' || norm === 'dat o tai nong thon' || norm === 'ont') {
+    return 'dat_o_nong_thon';
+  }
+  if (
+    norm === 'dat o ven truc chinh' ||
+    norm === 'dat o ven truc chinh giao thong' ||
+    norm === 'dat o ven truc chinh giao thong nong thon'
+  ) {
+    return 'dat_o_ven_truc_chinh';
+  }
+  return norm;
+}
+
+function addUniqueLandTypeLabel(existingList: string[], candidateRaw: string): void {
+  const candidate = candidateRaw.trim();
+  if (!candidate) return;
+  const candKey = canonicalizeLandTypeComparisonKey(candidate);
+  if (!candKey) return;
+  const alreadyExists = existingList.some(
+    (item) => canonicalizeLandTypeComparisonKey(item) === candKey
+  );
+  if (!alreadyExists) {
+    existingList.push(candidate);
+  }
 }
 
 /**
@@ -443,9 +481,7 @@ export function extractUniquePriceSegments(
   for (const r of stateRecords) {
     const g = ensureGroup(r);
     g.stateRecords.push(r);
-    if (r.landType.trim() && !g.landTypes.includes(r.landType.trim())) {
-      g.landTypes.push(r.landType.trim());
-    }
+    addUniqueLandTypeLabel(g.landTypes, r.landType);
     if (r.position.trim() && !g.positions.includes(r.position.trim())) {
       g.positions.push(r.position.trim());
     }
@@ -454,9 +490,7 @@ export function extractUniquePriceSegments(
   for (const r of ecovisRecords) {
     const g = ensureGroup(r);
     g.ecovisRecords.push(r);
-    if (r.landType.trim() && !g.landTypes.includes(r.landType.trim())) {
-      g.landTypes.push(r.landType.trim());
-    }
+    addUniqueLandTypeLabel(g.landTypes, r.landType);
     if (r.position.trim() && !g.positions.includes(r.position.trim())) {
       g.positions.push(r.position.trim());
     }

@@ -3277,6 +3277,7 @@ export interface FirestoreVersionDeleteAdapter {
   assertAdmin: () => { uid: string; email: string };
   getVersionDoc: (versionId: string) => Promise<{ exists: boolean; data: DocumentData | null }>;
   getActivePointerDoc: (kind: DatasetKind) => Promise<{ exists: boolean; data: DocumentData | null }>;
+  deleteActivePointerDoc?: (kind: DatasetKind) => Promise<void>;
   switchActivePointerToFallback: (params: {
     datasetKind: DatasetKind;
     fallbackVersionId: string;
@@ -3299,6 +3300,9 @@ export const defaultFirestoreVersionDeleteAdapter: FirestoreVersionDeleteAdapter
     // Always read directly from server to verify live activeVersionId before deletion
     const snap = await getDocFromServer(doc(db, FIRESTORE_COLLECTIONS.activeVersions, kind));
     return { exists: snap.exists(), data: snap.exists() ? snap.data() : null };
+  },
+  async deleteActivePointerDoc(kind) {
+    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.activeVersions, kind));
   },
   async switchActivePointerToFallback({ datasetKind, fallbackVersionId, reason }) {
     return activateOrRollbackDatasetVersion({
@@ -3355,8 +3359,13 @@ export const defaultFirestoreVersionDeleteAdapter: FirestoreVersionDeleteAdapter
 export interface DeleteDatasetVersionParams {
   datasetKind: DatasetKind;
   versionId: string;
-  /** Required ONLY when deleting the currently active version so public lookup switches safely first. */
+  /** Optional fallback version when deleting the currently active version. */
   fallbackVersionId?: string | null;
+  /**
+   * When true, allows deleting the currently active version even without a fallback
+   * by first removing `/active_versions/{datasetKind}` so the dataset group becomes empty.
+   */
+  allowDeactivateIfNoFallback?: boolean;
 }
 
 export interface DeleteDatasetVersionResult {
@@ -3365,6 +3374,7 @@ export interface DeleteDatasetVersionResult {
   deletedRecordCount: number;
   switchedActiveToVersionId: string | null;
   activationEventId: string | null;
+  deactivatedActivePointer?: boolean;
 }
 
 /**
@@ -3374,9 +3384,9 @@ export interface DeleteDatasetVersionResult {
  * 2. Strictly validates `datasetKind` and `versionId` format before any Firestore read/write.
  * 3. Scoped strictly to ONE `(datasetKind, versionId)` — never bulk deletes or touches other versions.
  * 4. If the target version is currently active:
- *    - Requires an explicit `fallbackVersionId` (another committed version of the same kind).
- *    - Atomically switches `/active_versions/{datasetKind}` to `fallbackVersionId` BEFORE deleting.
- *    - Blocks deletion if no fallback version is provided (prevents dangling active pointer / broken lookup).
+ *    - If `fallbackVersionId` is provided, atomically switches `/active_versions/{datasetKind}` to `fallbackVersionId` BEFORE deleting.
+ *    - Else if `allowDeactivateIfNoFallback === true`, deletes `/active_versions/{datasetKind}` BEFORE deleting records & metadata.
+ *    - Else blocks deletion (prevents accidental dangling active pointer).
  * 5. Strict ordered deletion preventing orphan records or orphan metadata:
  *    - Deletes `/dataset_records` in chunks (<= 400 ops/batch); stops immediately if any batch fails.
  *    - Verifies remaining count == 0 AND re-checks active pointer BEFORE deleting `/dataset_versions/{versionId}`.
@@ -3389,7 +3399,7 @@ export async function deleteDatasetVersionSafely(
   const adapter = options?.adapter ?? defaultFirestoreVersionDeleteAdapter;
   adapter.assertAdmin();
 
-  const { datasetKind, versionId, fallbackVersionId } = params;
+  const { datasetKind, versionId, fallbackVersionId, allowDeactivateIfNoFallback } = params;
   if (!ALL_DATASET_KINDS.includes(datasetKind)) {
     throw new Error(`Nhóm dữ liệu không hợp lệ: "${String(datasetKind)}". Đã hủy thao tác xóa.`);
   }
@@ -3423,32 +3433,38 @@ export async function deleteDatasetVersionSafely(
 
   let switchedActiveToVersionId: string | null = null;
   let activationEventId: string | null = null;
+  let deactivatedActivePointer = false;
 
   if (isTargetActive) {
     const cleanFallback = (fallbackVersionId || '').trim();
-    if (!cleanFallback || cleanFallback === trimmedId || !VERSION_ID_REGEX.test(cleanFallback)) {
+    if (cleanFallback && cleanFallback !== trimmedId && VERSION_ID_REGEX.test(cleanFallback)) {
+      const fbSnap = await adapter.getVersionDoc(cleanFallback);
+      if (!fbSnap.exists || !fbSnap.data) {
+        throw new Error(`Không tìm thấy phiên bản thay thế "${cleanFallback}".`);
+      }
+      if (fbSnap.data.datasetKind !== datasetKind || fbSnap.data.commitState !== 'committed') {
+        throw new Error(
+          `Phiên bản thay thế "${cleanFallback}" phải cùng nhóm "${datasetKind}" và ở trạng thái đã xác nhận (committed).`
+        );
+      }
+
+      const switchRes = await adapter.switchActivePointerToFallback({
+        datasetKind,
+        fallbackVersionId: cleanFallback,
+        reason: `Chuyển dữ liệu hiện hành sang ${cleanFallback} trước khi xóa phiên bản ${trimmedId}`,
+      });
+      switchedActiveToVersionId = cleanFallback;
+      activationEventId = switchRes.eventId;
+    } else if (allowDeactivateIfNoFallback === true) {
+      if (adapter.deleteActivePointerDoc) {
+        await adapter.deleteActivePointerDoc(datasetKind);
+      }
+      deactivatedActivePointer = true;
+    } else {
       throw new Error(
         `Phiên bản "${trimmedId}" đang được kích hoạt làm dữ liệu tra cứu công khai. Vui lòng chọn một phiên bản đã xác nhận khác để chuyển đổi thay thế trước khi xóa (không được xóa phiên bản đang kích hoạt duy nhất).`
       );
     }
-
-    const fbSnap = await adapter.getVersionDoc(cleanFallback);
-    if (!fbSnap.exists || !fbSnap.data) {
-      throw new Error(`Không tìm thấy phiên bản thay thế "${cleanFallback}".`);
-    }
-    if (fbSnap.data.datasetKind !== datasetKind || fbSnap.data.commitState !== 'committed') {
-      throw new Error(
-        `Phiên bản thay thế "${cleanFallback}" phải cùng nhóm "${datasetKind}" và ở trạng thái đã xác nhận (committed).`
-      );
-    }
-
-    const switchRes = await adapter.switchActivePointerToFallback({
-      datasetKind,
-      fallbackVersionId: cleanFallback,
-      reason: `Chuyển dữ liệu hiện hành sang ${cleanFallback} trước khi xóa phiên bản ${trimmedId}`,
-    });
-    switchedActiveToVersionId = cleanFallback;
-    activationEventId = switchRes.eventId;
   }
 
   let deletedRecordCount = 0;
@@ -3504,6 +3520,7 @@ export async function deleteDatasetVersionSafely(
       deletedRecordCount,
       switchedActiveToVersionId,
       activationEventId,
+      deactivatedActivePointer,
     };
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error ?? '');
@@ -3537,6 +3554,88 @@ export async function deleteDatasetVersionSafely(
 
     throw new Error(mapFirestoreErrorMessage(error, `Xóa phiên bản "${trimmedId}" thất bại`));
   }
+}
+
+export interface PurgeDatasetVersionsResult {
+  purgedKinds: DatasetKind[];
+  deletedVersionsCount: number;
+  deletedRecordsCount: number;
+}
+
+/**
+ * Completely wipes all versions, active pointers, and dataset records for a given datasetKind
+ * (or all 4 dataset kinds when `datasetKind` is omitted or `'all'`).
+ * Also clears any remaining orphan records in `/dataset_records` for the purged kinds.
+ */
+export async function purgeAllDatasetVersionsSafely(params?: {
+  datasetKind?: DatasetKind | 'all';
+  onProgress?: (message: string) => void;
+}): Promise<PurgeDatasetVersionsResult> {
+  assertAuthenticatedAdmin();
+  const targetKinds: DatasetKind[] =
+    !params?.datasetKind || params.datasetKind === 'all'
+      ? [...ALL_DATASET_KINDS]
+      : [params.datasetKind];
+
+  let deletedVersionsCount = 0;
+  let deletedRecordsCount = 0;
+
+  for (const kind of targetKinds) {
+    params?.onProgress?.(`Đang kiểm tra và gỡ kích hoạt nhóm ${kind}...`);
+    const activeRef = doc(db, FIRESTORE_COLLECTIONS.activeVersions, kind);
+    const activeSnap = await getDocFromServer(activeRef);
+    if (activeSnap.exists()) {
+      await deleteDoc(activeRef);
+    }
+
+    // Fetch all version docs for this datasetKind
+    const versionsSnap = await getDocsFromServer(
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.datasetVersions),
+        where('datasetKind', '==', kind),
+        limit(200)
+      )
+    );
+
+    for (const vDoc of versionsSnap.docs) {
+      const vId = vDoc.id;
+      params?.onProgress?.(`Đang xóa phiên bản ${vId} (${kind})...`);
+      const res = await deleteDatasetVersionSafely({
+        datasetKind: kind,
+        versionId: vId,
+        allowDeactivateIfNoFallback: true,
+      });
+      deletedVersionsCount += 1;
+      deletedRecordsCount += res.deletedRecordCount;
+    }
+
+    // Clean up any remaining orphan records for this datasetKind in /dataset_records
+    const orphanSnap = await getDocsFromServer(
+      query(
+        collection(db, FIRESTORE_COLLECTIONS.datasetRecords),
+        where('datasetKind', '==', kind)
+      )
+    );
+    if (!orphanSnap.empty) {
+      const orphanIds = orphanSnap.docs
+        .filter((d) => d.data().datasetKind === kind)
+        .map((d) => d.id);
+      const batches = chunkArray(orphanIds, FIRESTORE_WRITE_BATCH_CHUNK_SIZE);
+      for (let i = 0; i < batches.length; i += 1) {
+        params?.onProgress?.(
+          `Đang dọn bản ghi tồn đọng nhóm ${kind} (batch ${i + 1}/${batches.length})...`
+        );
+        await defaultFirestoreVersionDeleteAdapter.deleteRecordBatch(batches[i]);
+        deletedRecordsCount += batches[i].length;
+      }
+    }
+  }
+
+  return {
+    purgedKinds: targetKinds,
+    deletedVersionsCount,
+    deletedRecordsCount,
+  };
 }
 
 /**

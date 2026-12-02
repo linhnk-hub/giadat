@@ -2728,6 +2728,9 @@ async function runGate22Verification(): Promise<void> {
       assertAdmin: () => ({ uid: 'admin_uid', email: 'linhnk2013@gmail.com' }),
       getVersionDoc: async (id) => ({ exists: versions.has(id), data: versions.get(id) ?? null }),
       getActivePointerDoc: async (kind) => ({ exists: active.has(kind), data: active.get(kind) ?? null }),
+      deleteActivePointerDoc: async (kind) => {
+        active.delete(kind);
+      },
       switchActivePointerToFallback: async ({ datasetKind, fallbackVersionId }) => {
         const fromId = String(active.get(datasetKind)?.activeVersionId ?? '');
         active.set(datasetKind, { datasetKind, activeVersionId: fallbackVersionId });
@@ -4725,6 +4728,40 @@ async function runGate22Verification(): Promise<void> {
       firestoreStoreSrc.includes('const existingActiveSnap = await getDocFromServer(activeRef);') &&
       firestoreStoreSrc.includes('const activationReason = buildActivationEventReason('),
     '2.2.9-Test 13.5 Regional Import Firestore Rules Compliance: notes <= 600 giữ nguyên ActiveMap, activation_history.reason <= 400 ký tự và đọc active_versions từ server để tránh lỗi permission-denied'
+  );
+
+  // 13.6 No duplicated road segments between State Price & ECOVIS (e.g. Lê Duẩn in Khánh Sơn) + Sole active version deletion
+  const ksWorkbook = parsedByRegion.get('khanh_son')!;
+  const ksUnifiedSegments = extractUniquePriceSegments(
+    ksWorkbook.statePrice.validRecords,
+    ksWorkbook.ecovis.validRecords,
+    []
+  );
+  const leDuanSegments = ksUnifiedSegments.filter((s) => s.streetName === 'Lê Duẩn');
+  const hF = makeMockDeleteHarness();
+  const delSoleActiveRes = await deleteDatasetVersionSafely(
+    {
+      datasetKind: 'ecovis',
+      versionId: 'eco_v1',
+      allowDeactivateIfNoFallback: true,
+    },
+    { adapter: hF.adapter }
+  );
+  assert(
+    leDuanSegments.length === 2 &&
+      leDuanSegments.every(
+        (seg) =>
+          seg.stateRecords.length === 3 &&
+          seg.ecovisRecords.length === 3 &&
+          seg.landTypes.length === 1
+      ) &&
+      delSoleActiveRes.deactivatedActivePointer === true &&
+      delSoleActiveRes.deletedRecordCount === 1 &&
+      !hF.active.has('ecovis') &&
+      !hF.versions.has('eco_v1') &&
+      !hF.records.has('eco_v1_r1') &&
+      dataMgmtSource229.includes('Xóa sạch tất cả phiên bản'),
+    '2.2.9-Test 13.6 Không nhân đôi đoạn đường giữa Giá Nhà nước & ECOVIS (Lê Duẩn gom chuẩn 2 đoạn, mỗi đoạn đủ 3 dòng NQ15 + 3 dòng ECOVIS, 1 nhãn loại đất) và cho phép xóa sạch phiên bản đang kích hoạt duy nhất'
   );
 
   console.log('\n==================================================================');

@@ -20,6 +20,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { useAppData } from '../../context/AppDataContext';
 import { firestoreDatabaseId } from '../../firebase';
 import {
   abortStagingDatasetVersion,
@@ -37,6 +38,7 @@ import {
   MAX_RECORDS_PER_VERSION,
   normalizeMarketSurveyUrlInput,
   parseVersionMetadataDetails,
+  purgeAllDatasetVersionsSafely,
   removeMarketSurveySourceUrl,
   restoreDatasetVersionByScope,
   type AdminOverviewSnapshot,
@@ -136,7 +138,11 @@ export function formatShortLocalityLabel(label: string | null | undefined): stri
 
 type ImportPanelTab = 'regional_excel' | 'single_dataset';
 
+const DEACTIVATE_NO_FALLBACK_VALUE = '__DEACTIVATE_NO_FALLBACK__';
+
 export const DataManagementModule: React.FC = () => {
+  const { refreshServerDatasets } = useAppData();
+
   // Firestore Admin Overview State
   const [overview, setOverview] = useState<AdminOverviewSnapshot | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
@@ -178,6 +184,11 @@ export const DataManagementModule: React.FC = () => {
   const [deleteFallbackVersionId, setDeleteFallbackVersionId] = useState<string>('');
   const [deletingVersion, setDeletingVersion] = useState(false);
 
+  // Purge all versions state
+  const [purgeTargetKind, setPurgeTargetKind] = useState<DatasetKind | 'all' | null>(null);
+  const [purgingAll, setPurgingAll] = useState(false);
+  const [purgeProgressMsg, setPurgeProgressMsg] = useState<string | null>(null);
+
   // PDF Archive Form State
   const [pdfTitle, setPdfTitle] = useState('');
   const [pdfFileName, setPdfFileName] = useState('');
@@ -206,6 +217,7 @@ export const DataManagementModule: React.FC = () => {
       const data = await fetchAdminOverview();
       setOverview(data);
       setSavedMarketSourceUrls(data.marketSurveySourceUrls ?? []);
+      void refreshServerDatasets();
     } catch (err) {
       setOverviewError(
         err instanceof Error
@@ -215,7 +227,7 @@ export const DataManagementModule: React.FC = () => {
     } finally {
       setLoadingOverview(false);
     }
-  }, []);
+  }, [refreshServerDatasets]);
 
   useEffect(() => {
     void loadOverview();
@@ -504,7 +516,11 @@ export const DataManagementModule: React.FC = () => {
         candidate.versionId !== ver.versionId && candidate.commitState === 'committed'
     );
     const requiresFallback = isVersionPhysicalPointer(ver);
-    setDeleteFallbackVersionId(requiresFallback ? alternativeCommitted[0]?.versionId ?? '' : '');
+    setDeleteFallbackVersionId(
+      requiresFallback
+        ? alternativeCommitted[0]?.versionId ?? DEACTIVATE_NO_FALLBACK_VALUE
+        : ''
+    );
     setDeleteTarget(ver);
   };
 
@@ -521,20 +537,30 @@ export const DataManagementModule: React.FC = () => {
     setActionBanner(null);
     try {
       const requiresFallback = isVersionPhysicalPointer(deleteTarget);
+      const shouldDeactivateWithoutFallback =
+        requiresFallback &&
+        (!deleteFallbackVersionId || deleteFallbackVersionId === DEACTIVATE_NO_FALLBACK_VALUE);
       const res = await deleteDatasetVersionSafely({
         datasetKind: deleteTarget.datasetKind,
         versionId: deleteTarget.versionId,
-        fallbackVersionId: requiresFallback ? deleteFallbackVersionId : null,
+        fallbackVersionId:
+          requiresFallback && !shouldDeactivateWithoutFallback ? deleteFallbackVersionId : null,
+        allowDeactivateIfNoFallback: shouldDeactivateWithoutFallback,
       });
 
       setActionBanner({
         type: 'success',
         message: res.switchedActiveToVersionId
           ? `Đã chuyển dữ liệu hiện hành sang phiên bản ${res.switchedActiveToVersionId} và xóa hoàn toàn phiên bản "${deleteTarget.versionLabel}" (${res.deletedRecordCount.toLocaleString('vi-VN')} bản ghi).`
+          : res.deactivatedActivePointer
+          ? `Đã gỡ kích hoạt nhóm ${getKindLabel(deleteTarget.datasetKind)} và xóa sạch phiên bản "${deleteTarget.versionLabel}" (${res.versionId}) cùng ${res.deletedRecordCount.toLocaleString('vi-VN')} bản ghi dữ liệu.`
           : `Đã xóa hoàn toàn phiên bản "${deleteTarget.versionLabel}" (${res.versionId}) cùng ${res.deletedRecordCount.toLocaleString('vi-VN')} bản ghi dữ liệu liên quan.`,
       });
       setDeleteTarget(null);
       setDeleteFallbackVersionId('');
+      setRegionalParsed(null);
+      setRegionalExistingState([]);
+      setRegionalExistingEcovis([]);
       await loadOverview();
     } catch (err) {
       setActionBanner({
@@ -549,6 +575,45 @@ export const DataManagementModule: React.FC = () => {
     } finally {
       setDeletingVersion(false);
       setBusyVersionId(null);
+    }
+  };
+
+  const handleConfirmPurgeVersions = async () => {
+    if (!purgeTargetKind) return;
+    setPurgingAll(true);
+    setPurgeProgressMsg('Đang khởi tạo tiến trình xóa sạch dữ liệu phiên bản...');
+    setActionBanner(null);
+    try {
+      const res = await purgeAllDatasetVersionsSafely({
+        datasetKind: purgeTargetKind,
+        onProgress: (msg) => setPurgeProgressMsg(msg),
+      });
+      const scopeLabel =
+        purgeTargetKind === 'all'
+          ? 'tất cả các nhóm dữ liệu'
+          : `nhóm ${getKindLabel(purgeTargetKind)}`;
+      setActionBanner({
+        type: 'success',
+        message: `Đã xóa sạch dữ liệu phiên bản của ${scopeLabel} (${res.deletedVersionsCount} phiên bản, ${res.deletedRecordsCount.toLocaleString('vi-VN')} bản ghi đã xóa). Hệ thống hiện trống hoàn toàn và sẵn sàng nạp dữ liệu mới.`,
+      });
+      setPurgeTargetKind(null);
+      setPurgeProgressMsg(null);
+      setRegionalParsed(null);
+      setRegionalExistingState([]);
+      setRegionalExistingEcovis([]);
+      await loadOverview();
+    } catch (err) {
+      setActionBanner({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Xóa sạch dữ liệu phiên bản thất bại.',
+      });
+      setPurgeTargetKind(null);
+      setPurgeProgressMsg(null);
+    } finally {
+      setPurgingAll(false);
     }
   };
 
@@ -740,8 +805,13 @@ export const DataManagementModule: React.FC = () => {
           candidate.versionId !== deleteTarget.versionId && candidate.commitState === 'committed'
       )
     : [];
-  const deleteBlockedNoFallback =
-    deleteTargetRequiresPointerFallback && deleteFallbackCandidates.length === 0;
+  const totalStoredVersionsCount = ALL_DATASET_KINDS.reduce(
+    (sum, kind) => sum + (overview?.versions[kind]?.length ?? 0),
+    0
+  );
+  const hasAnyActivePointer = ALL_DATASET_KINDS.some(
+    (kind) => Boolean(overview?.activePointers[kind])
+  );
 
   return (
     <div className="space-y-6">
@@ -1581,23 +1651,50 @@ export const DataManagementModule: React.FC = () => {
 
       {/* 3. Version History, Rollback, JSON Backup & Safe Version Deletion (TASK 1) */}
       <section className="banking-card p-5 space-y-4">
-        <div>
-          <h2 className="banking-section-title flex items-center gap-2">
-            <History className="h-4 w-4 text-[#09a463]" />
-            Phiên bản
-          </h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
-            Mỗi phiên bản được quản lý độc lập theo từng nhóm dữ liệu (Giá Nhà nước / ECOVIS) và từng địa bàn. Cập nhật hoặc khôi phục một địa bàn không ghi đè dữ liệu của các địa bàn khác.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="banking-section-title flex items-center gap-2">
+              <History className="h-4 w-4 text-[#09a463]" />
+              Phiên bản
+            </h2>
+            <p className="text-xs text-[#6B7280] mt-0.5">
+              Mỗi phiên bản được quản lý độc lập theo từng nhóm dữ liệu (Giá Nhà nước / ECOVIS) và từng địa bàn. Cập nhật hoặc khôi phục một địa bàn không ghi đè dữ liệu của các địa bàn khác.
+            </p>
+          </div>
+          {(totalStoredVersionsCount > 0 || hasAnyActivePointer) && (
+            <button
+              type="button"
+              disabled={purgingAll || deletingVersion}
+              onClick={() => setPurgeTargetKind('all')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3.5 min-h-[36px] text-xs font-semibold text-[#B91C1C] hover:bg-[#FEE2E2] disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Xóa sạch tất cả phiên bản
+            </button>
+          )}
         </div>
 
         <div className="space-y-4 max-h-[420px] sm:max-h-[480px] lg:max-h-[540px] overflow-y-auto pr-1.5">
           {ALL_DATASET_KINDS.map((kind) => {
             const list = overview?.versions[kind] ?? [];
+            const hasPointerForKind = Boolean(overview?.activePointers[kind]);
             return (
               <div key={kind} className="space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wide text-[#4B5563]">
-                  {getKindLabel(kind)} ({list.length})
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-[#4B5563]">
+                    {getKindLabel(kind)} ({list.length})
+                  </div>
+                  {(list.length > 0 || hasPointerForKind) && (
+                    <button
+                      type="button"
+                      disabled={purgingAll || deletingVersion}
+                      onClick={() => setPurgeTargetKind(kind)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B91C1C] hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Xóa sạch nhóm {getKindLabel(kind)}
+                    </button>
+                  )}
                 </div>
                 {list.length === 0 ? (
                   <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-3.5 py-2.5 text-xs text-[#6B7280]">
@@ -1988,7 +2085,7 @@ export const DataManagementModule: React.FC = () => {
                   {deleteFallbackCandidates.length > 0 ? (
                     <div className="space-y-1.5">
                       <p className="leading-relaxed">
-                        Để không làm gián đoạn trang tra cứu, hệ thống sẽ tự động chuyển dữ liệu hiện hành sang phiên bản thay thế bên dưới trước khi xóa:
+                        Chọn phiên bản thay thế để chuyển dữ liệu hiện hành trước khi xóa, hoặc chọn gỡ kích hoạt để xóa sạch:
                       </p>
                       <select
                         value={deleteFallbackVersionId}
@@ -2001,12 +2098,15 @@ export const DataManagementModule: React.FC = () => {
                             {cand.versionLabel} ({cand.verifiedRowCount} dòng · {cand.effectiveDate})
                           </option>
                         ))}
+                        <option value={DEACTIVATE_NO_FALLBACK_VALUE}>
+                          Không chuyển sang phiên bản khác (gỡ kích hoạt và xóa sạch phiên bản này)
+                        </option>
                       </select>
                     </div>
                   ) : (
                     <p className="leading-relaxed">
                       Đây là phiên bản đã xác nhận <strong>duy nhất</strong> đang kích hoạt cho nhóm{' '}
-                      <strong>{getKindLabel(deleteTarget.datasetKind)}</strong>. Không thể xóa khi chưa có phiên bản thay thế khác để tránh mất hoàn toàn dữ liệu tra cứu.
+                      <strong>{getKindLabel(deleteTarget.datasetKind)}</strong>. Khi xác nhận xóa, hệ thống sẽ gỡ kích hoạt nhóm dữ liệu này và xóa sạch toàn bộ bản ghi của phiên bản.
                     </p>
                   )}
                 </div>
@@ -2025,7 +2125,6 @@ export const DataManagementModule: React.FC = () => {
                   type="button"
                   disabled={
                     deletingVersion ||
-                    deleteBlockedNoFallback ||
                     (deleteTargetRequiresPointerFallback && !deleteFallbackVersionId)
                   }
                   onClick={() => void handleConfirmDeleteVersion()}
@@ -2037,6 +2136,90 @@ export const DataManagementModule: React.FC = () => {
                     <Trash2 className="h-3.5 w-3.5" />
                   )}
                   <span>{deletingVersion ? 'Đang xóa dữ liệu...' : 'Xác nhận xóa dữ liệu'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Purge All Versions Confirmation Modal */}
+      {purgeTargetKind && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="purge-versions-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-[#E2E5E9] bg-white shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between gap-3 border-b border-[#E2E5E9] px-5 py-3.5 bg-[#FEF2F2]">
+              <h3
+                id="purge-versions-modal-title"
+                className="text-sm font-bold text-[#991B1B] flex items-center gap-2"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                Xác nhận xóa sạch dữ liệu phiên bản
+              </h3>
+              <button
+                type="button"
+                disabled={purgingAll}
+                onClick={() => setPurgeTargetKind(null)}
+                className="rounded p-1 text-[#6B7280] hover:bg-white/70 hover:text-[#1F2429] cursor-pointer"
+                aria-label="Đóng hộp thoại xóa sạch"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-[#374151]">
+              <p className="leading-relaxed">
+                Bạn đang yêu cầu <strong>xóa sạch toàn bộ phiên bản và bản ghi giá đất</strong> của{' '}
+                <strong>
+                  {purgeTargetKind === 'all'
+                    ? 'tất cả các nhóm dữ liệu (Giá Nhà nước, ECOVIS, Thị trường, Hệ số K)'
+                    : `nhóm ${getKindLabel(purgeTargetKind)}`}
+                </strong>{' '}
+                trên Cloud Firestore ({firestoreDatabaseId}).
+              </p>
+
+              <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] p-3.5 space-y-1.5 text-[#92400E]">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                  Lưu ý quan trọng
+                </div>
+                <p className="leading-relaxed">
+                  Thao tác này sẽ gỡ kích hoạt dữ liệu tra cứu hiện hành, xóa toàn bộ metadata phiên bản và xóa sạch mọi bản ghi trong <code className="font-mono">/dataset_records</code> thuộc phạm vi đã chọn để bạn nạp lại dữ liệu Excel mới hoàn toàn từ đầu.
+                </p>
+              </div>
+
+              {purgeProgressMsg && (
+                <div className="rounded-md border border-[#D4E4DC] bg-[#F2F8F5] px-3.5 py-2.5 text-xs text-[#0B5D3F] flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  <span>{purgeProgressMsg}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E5E9]">
+                <button
+                  type="button"
+                  disabled={purgingAll}
+                  onClick={() => setPurgeTargetKind(null)}
+                  className="banking-btn-secondary !min-h-[38px] !px-4 !text-xs"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={purgingAll}
+                  onClick={() => void handleConfirmPurgeVersions()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#DC2626] px-4 min-h-[38px] text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer transition-colors"
+                >
+                  {purgingAll ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>{purgingAll ? 'Đang xóa sạch dữ liệu...' : 'Xác nhận xóa sạch'}</span>
                 </button>
               </div>
             </div>

@@ -487,7 +487,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/activation_history/$(incoming().lastEventId)).data.fromVersionId == existing().activeVersionId
         && getAfter(/databases/$(database)/documents/activation_history/$(incoming().lastEventId)).data.toVersionId == incoming().activeVersionId;
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidDatasetKind(datasetKind);
     }
 
     // 4.3 Dataset Version Ledger (/dataset_versions/{versionId}) — Admin-only (PII isolated), terminal-locked; deletable by Admin ONLY when inactive

@@ -346,6 +346,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         },
         pdfDocuments: snap.pdfDocuments,
       });
+      // Synchronize local storage buckets so deleted/purged server datasets never resurrect from stale localStorage
+      setRealDatasets((prev) => ({
+        ...prev,
+        statePrice: snap.activePointers.state_price ? prev.statePrice : { activeVersionId: null, versions: [] },
+        ecovis: snap.activePointers.ecovis ? prev.ecovis : { activeVersionId: null, versions: [] },
+        kFactorRules: snap.activePointers.k_factor_rules ? prev.kFactorRules : { activeVersionId: null, versions: [] },
+        marketSurvey: snap.activePointers.market_survey ? prev.marketSurvey : { activeVersionId: null, versions: [] },
+      }));
       setServerDatasetStatus('synced');
     } catch (error) {
       setServerSnapshot(null);
@@ -476,21 +484,23 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const activeLocalKRules = useMemo(() => getActiveBucketData(realDatasets.kFactorRules), [realDatasets.kFactorRules]);
   const activeLocalMarketImport = useMemo(() => getActiveBucketData(realDatasets.marketSurvey), [realDatasets.marketSurvey]);
 
-  // Prefer server-published official dataset when available; seamlessly fall back to localStorage so existing local data is never lost
+  // When synced with Cloud Firestore (serverSnapshot !== null), always use server data as authoritative
+  // (including when an Admin has deleted all active versions so meta is null and records is []).
+  // Only fall back to localStorage when serverSnapshot is null (offline fallback).
   const activeRealState = useMemo(
-    () => (serverSnapshot?.active.statePrice.meta ? serverSnapshot.active.statePrice : activeLocalState),
+    () => (serverSnapshot !== null ? serverSnapshot.active.statePrice : activeLocalState),
     [serverSnapshot, activeLocalState]
   );
   const activeRealEcovis = useMemo(
-    () => (serverSnapshot?.active.ecovis.meta ? serverSnapshot.active.ecovis : activeLocalEcovis),
+    () => (serverSnapshot !== null ? serverSnapshot.active.ecovis : activeLocalEcovis),
     [serverSnapshot, activeLocalEcovis]
   );
   const activeRealKRules = useMemo(
-    () => (serverSnapshot?.active.kFactorRules.meta ? serverSnapshot.active.kFactorRules : activeLocalKRules),
+    () => (serverSnapshot !== null ? serverSnapshot.active.kFactorRules : activeLocalKRules),
     [serverSnapshot, activeLocalKRules]
   );
   const activeRealMarketImport = useMemo(
-    () => (serverSnapshot?.active.marketSurvey.meta ? serverSnapshot.active.marketSurvey : activeLocalMarketImport),
+    () => (serverSnapshot !== null ? serverSnapshot.active.marketSurvey : activeLocalMarketImport),
     [serverSnapshot, activeLocalMarketImport]
   );
 

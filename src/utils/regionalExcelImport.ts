@@ -3,6 +3,7 @@ import {
   doesRecordMatchKhanhHoaDistrictPre2025,
   findKhanhHoaDistrictPre2025,
   KHANH_HOA_ADMIN_UNITS_PRE_2025,
+  resolveCanonicalWardPre2025,
 } from '../constants/khanhHoaAdminUnitsPre2025';
 import type {
   DatasetKind,
@@ -1683,19 +1684,47 @@ export function parseRegionalExcelWorkbook(
   };
 }
 
+function canonicalizeLandTypeForMerge(rawLandType: string): string {
+  const norm = normalizeToken(rawLandType);
+  if (norm === 'dat o do thi' || norm === 'dat o tai do thi' || norm === 'odt') {
+    return 'dat o do thi';
+  }
+  if (norm === 'dat o nong thon' || norm === 'dat o tai nong thon' || norm === 'ont') {
+    return 'dat o nong thon';
+  }
+  if (
+    norm === 'dat o ven truc chinh' ||
+    norm === 'dat o ven truc chinh giao thong' ||
+    norm === 'dat o ven truc chinh giao thong nong thon'
+  ) {
+    return 'dat o ven truc chinh';
+  }
+  return norm;
+}
+
+function normalizeWardForMerge(rawWard: string, rawDistrict?: string): string {
+  const resolved = rawWard ? resolveCanonicalWardPre2025(rawWard, rawDistrict) : null;
+  const baseWard = resolved
+    ? resolved.ward
+    : (rawWard || '').replace(/\s*\([^)]*\)\s*$/, '').trim() || rawWard || '';
+  return normalizeToken(baseWard)
+    .replace(/\b(phuong|xa|thi tran|tt|p)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function normalizeCompositeSegmentKey(
   record: Pick<
     StateLandPriceRecord | EcovisRecord,
     'wardCommune' | 'streetName' | 'roadSegment' | 'landType' | 'position'
-  >
+  > & { districtCity?: string }
 ): string {
-  const ward = normalizeToken(record.wardCommune || '')
-    .replace(/\b(phuong|xa|thi tran|tt|p)\b/g, ' ')
-    .replace(/\s+/g, ' ')
+  const ward = normalizeWardForMerge(record.wardCommune || '', record.districtCity);
+  const street = normalizeToken(record.streetName || '')
+    .replace(/^duong\s+/, '')
     .trim();
-  const street = normalizeToken(record.streetName || '');
   const seg = normalizeToken(record.roadSegment || '');
-  const land = normalizeToken(record.landType || '');
+  const land = canonicalizeLandTypeForMerge(record.landType || '');
   const pos = normalizeToken(normalizePositionLabel(record.position || ''));
   return [ward, street, seg, land, pos].join('|');
 }
@@ -1717,10 +1746,22 @@ function isSameRecordContent(
   if (getRecordPrice(datasetKind, existing) !== getRecordPrice(datasetKind, incoming)) {
     return false;
   }
-  if (normalizeToken(existing.wardCommune) !== normalizeToken(incoming.wardCommune)) return false;
-  if (normalizeToken(existing.streetName) !== normalizeToken(incoming.streetName)) return false;
+  if (
+    normalizeWardForMerge(existing.wardCommune, existing.districtCity) !==
+    normalizeWardForMerge(incoming.wardCommune, incoming.districtCity)
+  ) {
+    return false;
+  }
+  if (
+    normalizeToken(existing.streetName).replace(/^duong\s+/, '').trim() !==
+    normalizeToken(incoming.streetName).replace(/^duong\s+/, '').trim()
+  ) {
+    return false;
+  }
   if (normalizeToken(existing.roadSegment) !== normalizeToken(incoming.roadSegment)) return false;
-  if (normalizeToken(existing.landType) !== normalizeToken(incoming.landType)) return false;
+  if (canonicalizeLandTypeForMerge(existing.landType) !== canonicalizeLandTypeForMerge(incoming.landType)) {
+    return false;
+  }
   if (
     normalizeToken(normalizePositionLabel(existing.position)) !==
     normalizeToken(normalizePositionLabel(incoming.position))
