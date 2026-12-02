@@ -1667,7 +1667,7 @@ export const QuickLookupModule: React.FC = () => {
         <div className="rounded-md border border-[#E5D3A8] bg-[#FFFBEB] px-4 py-3 text-[13px] text-[#784A0A] flex items-start gap-2.5">
           <Info className="h-4 w-4 shrink-0 mt-0.5 text-[#B45309]" />
           <div>
-            Kho dữ liệu Cloud Firestore hiện chưa có phiên bản giá đất nào được kích hoạt.
+            Không có dữ liệu.
           </div>
         </div>
       )}
