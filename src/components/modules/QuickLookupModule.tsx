@@ -307,12 +307,15 @@ export const NO_GPS_INFO_MESSAGE =
 export const PHOTO_SELECT_BUTTON_LABEL = 'Chọn ảnh chụp vị trí đất';
 
 /**
- * Explicit saved-image extension & MIME accept list without `capture` and without wildcard `image/*`
- * so browsers select existing saved photos (JPG/PNG/HEIC/HEIF/WEBP) and never force direct camera capture.
- * Note: On iOS Safari, Apple's OS file sheet still controls native menu choices when Photo Library access is allowed.
+ * Standard `image/*` accept filter WITHOUT `capture`:
+ * - On Android Chrome (Android 13+), triggers the native Photo Picker (`ACTION_PICK_IMAGES`)
+ *   showing ONLY existing saved photos and hiding the camera option (multi-MIME/extension lists
+ *   break Photo Picker eligibility and fall back to the legacy chooser with Camera).
+ * - On Desktop, opens the OS file browser for existing images only.
+ * - On iOS (Safari/WKWebView), allows selecting existing photos from Photo Library (Apple's OS
+ *   hardcodes its 3-item action sheet whenever Photo Library access is enabled).
  */
-export const PHOTO_FILE_INPUT_ACCEPT =
-  '.jpg,.jpeg,.png,.heic,.heif,.webp,image/jpeg,image/png,image/heic,image/heif,image/webp';
+export const PHOTO_FILE_INPUT_ACCEPT = 'image/*';
 
 const SUPPORTED_PHOTO_EXTENSIONS = /\.(jpe?g|png|heic|heif|webp|tiff?|bmp)$/i;
 

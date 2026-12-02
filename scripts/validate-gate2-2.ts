@@ -1633,14 +1633,14 @@ async function runGate22Verification(): Promise<void> {
     '2.2.5-E1.2 Ảnh Take Photo không có EXIF GPS (hoặc tọa độ 0,0 / ngoài biên) không tự tạo tọa độ giả và hiển thị thông báo rõ ràng'
   );
 
-  // Verify <input type="file" accept={PHOTO_FILE_INPUT_ACCEPT} /> uses explicit saved-image extensions/MIMEs (no wildcard image/* and no capture attribute)
+  // Verify <input type="file" accept={PHOTO_FILE_INPUT_ACCEPT} /> uses image/* (for Android Photo Picker without camera) and never uses capture attribute
   const fileInputMatch = quickLookupSource.match(/<input[\s\S]*?ref=\{fileInputRef\}[\s\S]*?\/>/);
   assert(
     Boolean(fileInputMatch) &&
       fileInputMatch![0].includes('accept={PHOTO_FILE_INPUT_ACCEPT}') &&
-      !fileInputMatch![0].includes('accept="image/*"') &&
-      !fileInputMatch![0].includes('capture='),
-    '2.2.5-E1.3 Input chọn ảnh sử dụng PHOTO_FILE_INPUT_ACCEPT tường minh (không dùng wildcard image/* và không ép thuộc tính capture)'
+      PHOTO_FILE_INPUT_ACCEPT === 'image/*' &&
+      !fileInputMatch![0].includes('capture'),
+    '2.2.5-E1.3 Input chọn ảnh sử dụng PHOTO_FILE_INPUT_ACCEPT="image/*" (kích hoạt Photo Picker không có camera trên Android) và không có thuộc tính capture'
   );
 
   // E1.4 GeoSnapCamera standard 1-line and 2-line formats + trailing degree symbol (° / º / * / misread o/O)
@@ -3743,12 +3743,11 @@ async function runGate22Verification(): Promise<void> {
   // ---------------------------------------------------------------------------
   console.log('\n21. Gate 2.2.8 — Quick Lookup & Admin UI Refinement (Tasks 1–7):');
 
-  // 2.2.8-T1: iPhone / Mobile Photo Input Refinement & No Direct Camera / No Device GPS
-  const hasExplicitSavedPhotoAccept =
-    PHOTO_FILE_INPUT_ACCEPT ===
-      '.jpg,.jpeg,.png,.heic,.heif,.webp,image/jpeg,image/png,image/heic,image/heif,image/webp' &&
+  // 2.2.8-T1: Mobile Photo Input Refinement & No Direct Camera / No Device GPS
+  const hasSavedPhotoAccept =
+    PHOTO_FILE_INPUT_ACCEPT === 'image/*' &&
     quickLookupSrc227.includes('accept={PHOTO_FILE_INPUT_ACCEPT}') &&
-    !quickLookupSrc227.includes('accept="image/*"');
+    !quickLookupSrc227.includes('capture=');
   const hasNoNavigatorGeolocation = !quickLookupSrc227.includes('navigator.geolocation');
   const photoValidationWorks =
     isSupportedPhotoFile({ name: 'IMG_2026.HEIC', type: 'image/heic' }) &&
@@ -3758,14 +3757,14 @@ async function runGate22Verification(): Promise<void> {
     !isSupportedPhotoFile({ name: 'video.mp4', type: 'video/mp4' });
 
   assert(
-    hasExplicitSavedPhotoAccept &&
+    hasSavedPhotoAccept &&
       hasNoCaptureAttr &&
       hasNoGetUserMedia &&
       hasNoNavigatorGeolocation &&
       photoValidationWorks &&
       NO_GPS_INFO_MESSAGE ===
         'Ảnh chưa có thông tin GPS. Vui lòng xác nhận vị trí hoặc nhập địa chỉ đất.',
-    '2.2.8-1 Luồng chọn ảnh: sử dụng PHOTO_FILE_INPUT_ACCEPT tường minh, kiểm tra định dạng file ảnh hợp lệ (isSupportedPhotoFile), không có capture/getUserMedia/navigator.geolocation, giữ nguyên EXIF GPS + OCR + thông báo NO_GPS_INFO_MESSAGE'
+    '2.2.8-1 Luồng chọn ảnh: sử dụng PHOTO_FILE_INPUT_ACCEPT="image/*" không có capture (mở Photo Picker chọn ảnh có sẵn trên Android/Desktop), kiểm tra định dạng file ảnh hợp lệ (isSupportedPhotoFile), không có capture/getUserMedia/navigator.geolocation, giữ nguyên EXIF GPS + OCR + thông báo NO_GPS_INFO_MESSAGE'
   );
 
   // 2.2.8-T2: Manual Address Forward Geocoding -> Map Display, Failure Guard, & Race-Condition Safety
