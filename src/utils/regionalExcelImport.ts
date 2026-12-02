@@ -299,7 +299,7 @@ export function doesRecordBelongToSupportedRegion(
  * Classifies every worksheet in a regional Excel workbook without hardcoding sheet names or indices.
  */
 function detectHeaderRowIndexInSheet(rows: string[][]): number {
-  const maxScan = Math.min(rows.length, 10);
+  const maxScan = Math.min(rows.length, 15);
   let bestIdx = 0;
   let bestScore = -1;
 
@@ -307,6 +307,10 @@ function detectHeaderRowIndexInSheet(rows: string[][]): number {
     'ma du lieu',
     'ma dinh danh',
     'ma dl',
+    'record id',
+    'ma ban ghi',
+    'ma tuyen',
+    'ma doan',
     'ten duong',
     'ten tuyen duong',
     'tuyen duong',
@@ -315,13 +319,23 @@ function detectHeaderRowIndexInSheet(rows: string[][]): number {
     'xa thi tran',
     'dia ban',
     'doan tuyen',
+    'doan duong',
     'diem dau',
     'diem cuoi',
     'don gia',
     'gia dat o',
+    'gia dat',
+    'gia nq 15',
+    'gia nq15',
     'gia ecovis',
     'gia thi truong ecovis',
     'vi tri',
+    'vt1',
+    'vt2',
+    'vt3',
+    'vt 1',
+    'vt 2',
+    'vt 3',
     'loai dat',
     'phan loai dat',
     'nhom dat',
@@ -349,6 +363,148 @@ function detectHeaderRowIndexInSheet(rows: string[][]): number {
   return bestScore >= 6 ? bestIdx : 0;
 }
 
+function extractWidePositionFromHeader(
+  normHeader: string
+): { num: string; posCode: string; positionLabel: string } | null {
+  const mNum = normHeader.match(/\bvt\s*([1-5])\b|\bvi\s*tri\s*([1-5])\b|\bv([1-5])\b/);
+  if (mNum) {
+    const num = mNum[1] || mNum[2] || mNum[3];
+    return { num, posCode: `VT${num}`, positionLabel: `Vị trí ${num}` };
+  }
+  const mRoman = normHeader.match(/\bvi\s*tri\s+(i{1,3}|iv|v)\b/);
+  if (mRoman) {
+    const romanMap: Record<string, string> = { i: '1', ii: '2', iii: '3', iv: '4', v: '5' };
+    const num = romanMap[mRoman[1]];
+    if (num) {
+      return { num, posCode: `VT${num}`, positionLabel: `Vị trí ${num}` };
+    }
+  }
+  return null;
+}
+
+interface ResolvedSheetHeaderLayout {
+  headerRowIdx: number;
+  dataStartRowIdx: number;
+  headers: string[];
+  bannerTextNorm: string;
+}
+
+/**
+ * Resolves single-row AND 2-row merged Excel headers cleanly:
+ * - Supports a parent group-header row directly above `headerRowIdx` (e.g. "Giá đất ở NQ 15" / "Giá TMDV 80%" above "VT1 | VT2 | VT3").
+ * - Supports a sub-header row directly below `headerRowIdx` (e.g. "VT1 | VT2 | VT3" below merged group headers).
+ * - Preserves single-row headers identically to avoid any regression.
+ */
+function resolveSheetHeaderLayout(rows: string[][]): ResolvedSheetHeaderLayout {
+  const headerRowIdx = detectHeaderRowIndexInSheet(rows);
+  const baseRow = (rows[headerRowIdx] || []).map((c) => c.trim());
+  const nextRow = (rows[headerRowIdx + 1] || []).map((c) => c.trim());
+  const prevRow = headerRowIdx > 0 ? (rows[headerRowIdx - 1] || []).map((c) => c.trim()) : [];
+
+  const bannerTextNorm = normalizeHeaderCell(
+    rows
+      .slice(0, Math.max(1, headerRowIdx))
+      .map((r) => r.join(' '))
+      .join(' ')
+  );
+
+  const isPositionSubHeaderCell = (cell: string): boolean => {
+    const norm = normalizeHeaderCell(cell);
+    if (!norm || norm.length > 40) return false;
+    return extractWidePositionFromHeader(norm) !== null;
+  };
+
+  // Case A: `rows[headerRowIdx + 1]` is a VT1..VT5 sub-header row beneath merged group headers
+  const nextRowPosCount = nextRow.filter(isPositionSubHeaderCell).length;
+  const nextRowHasLargePrice = nextRow.some((cell) => {
+    const parsed = parsePriceCellStrictly(cell);
+    return parsed.kind === 'positive' && (parsed.value ?? 0) >= 1000;
+  });
+  if (nextRowPosCount >= 2 && !nextRowHasLargePrice) {
+    const maxLen = Math.max(baseRow.length, nextRow.length);
+    const merged: string[] = [];
+    let activeParent = '';
+    for (let i = 0; i < maxLen; i++) {
+      const parent = baseRow[i] || '';
+      const child = nextRow[i] || '';
+      if (parent) {
+        activeParent = parent;
+      }
+      if (child) {
+        const effectiveParent = parent || activeParent;
+        if (
+          effectiveParent &&
+          !normalizeHeaderCell(child).includes(normalizeHeaderCell(effectiveParent))
+        ) {
+          merged.push(`${effectiveParent} ${child}`.trim());
+        } else {
+          merged.push(child);
+        }
+      } else {
+        merged.push(parent);
+        if (parent) activeParent = parent;
+      }
+    }
+    return {
+      headerRowIdx,
+      dataStartRowIdx: headerRowIdx + 2,
+      headers: merged,
+      bannerTextNorm,
+    };
+  }
+
+  // Case B: `rows[headerRowIdx - 1]` is a merged group-header row directly above `rows[headerRowIdx]`
+  const prevNonEmpty = prevRow.filter(Boolean);
+  const basePosCount = baseRow.filter(isPositionSubHeaderCell).length;
+  const prevJoinedNorm = normalizeHeaderCell(prevNonEmpty.join(' '));
+  const prevLooksLikeGroupHeader =
+    prevNonEmpty.length >= 2 &&
+    basePosCount >= 2 &&
+    (prevJoinedNorm.includes('gia') ||
+      prevJoinedNorm.includes('nq 15') ||
+      prevJoinedNorm.includes('nq15') ||
+      prevJoinedNorm.includes('ecovis') ||
+      prevJoinedNorm.includes('tmdv') ||
+      prevJoinedNorm.includes('sxkd') ||
+      prevJoinedNorm.includes('dat o'));
+
+  if (prevLooksLikeGroupHeader) {
+    const maxLen = Math.max(baseRow.length, prevRow.length);
+    const merged: string[] = [];
+    let activeGroup = '';
+    for (let i = 0; i < maxLen; i++) {
+      const group = prevRow[i] || '';
+      const child = baseRow[i] || '';
+      if (group) {
+        activeGroup = group;
+      }
+      if (child && isPositionSubHeaderCell(child) && activeGroup) {
+        const childNorm = normalizeHeaderCell(child);
+        const groupNorm = normalizeHeaderCell(activeGroup);
+        merged.push(childNorm.includes(groupNorm) ? child : `${activeGroup} ${child}`.trim());
+      } else {
+        merged.push(child || group);
+        if (!isPositionSubHeaderCell(child) && !group) {
+          activeGroup = '';
+        }
+      }
+    }
+    return {
+      headerRowIdx,
+      dataStartRowIdx: headerRowIdx + 1,
+      headers: merged,
+      bannerTextNorm,
+    };
+  }
+
+  return {
+    headerRowIdx,
+    dataStartRowIdx: headerRowIdx + 1,
+    headers: baseRow,
+    bannerTextNorm,
+  };
+}
+
 interface DetectedPriceColumns {
   layout: 'long_single_position' | 'wide_multi_position' | 'none';
   singlePriceCol: number;
@@ -361,54 +517,135 @@ function isExcludedHistoricalOrDerivedPriceHeader(normHeader: string): boolean {
     normHeader.includes('qd 04') ||
     normHeader.includes('qd04') ||
     normHeader.includes('qd cu') ||
-    normHeader.includes('gia cu') ||
+    normHeader.includes('bang gia cu') ||
+    (normHeader.includes('gia cu') && !normHeader.includes('gia cu the')) ||
+    normHeader.includes('2020 2024') ||
     normHeader.includes('tmdv') ||
     normHeader.includes('sxkd') ||
+    normHeader.includes('thuong mai dich vu') ||
+    normHeader.includes('san xuat kinh doanh') ||
     normHeader.includes('chenh lech') ||
     normHeader.includes('ty le') ||
     normHeader.includes('muc tang') ||
-    normHeader.includes('he so')
+    normHeader.includes('bien dong') ||
+    normHeader.includes('so sanh')
   ) {
     return true;
+  }
+  if (normHeader.includes('he so')) {
+    const looksLikePrimaryPriceCol =
+      extractWidePositionFromHeader(normHeader) !== null &&
+      (normHeader.includes('d m2') ||
+        normHeader.includes('vnd') ||
+        normHeader.includes('gia dat o') ||
+        normHeader.includes('don gia'));
+    if (!looksLikePrimaryPriceCol) {
+      return true;
+    }
   }
   return false;
 }
 
+function columnHasPositiveNumericValues(colIndex: number, sampleRows?: string[][]): boolean {
+  if (!sampleRows || sampleRows.length === 0) return true;
+  let checked = 0;
+  for (const row of sampleRows) {
+    const raw = (row[colIndex] || '').trim();
+    if (!raw || /^[-–—]+$/.test(raw)) continue;
+    checked += 1;
+    const parsed = parsePriceCellStrictly(raw);
+    if (parsed.kind === 'positive') {
+      return true;
+    }
+    if (checked >= 15) break;
+  }
+  return checked === 0;
+}
+
 function detectPriceColumnsForKind(
   headers: string[],
-  kind: 'state_price' | 'ecovis'
+  kind: 'state_price' | 'ecovis',
+  sampleDataRows?: string[][]
 ): DetectedPriceColumns {
   const normHeaders = headers.map(normalizeHeaderCell);
-  const wideCols: Array<{ colIndex: number; positionLabel: string; posCode: string }> = [];
 
-  for (let i = 0; i < normHeaders.length; i++) {
-    const h = normHeaders[i];
-    if (isExcludedHistoricalOrDerivedPriceHeader(h)) continue;
-    if (!h.includes('gia')) continue;
+  type WideCandidate = {
+    colIndex: number;
+    positionLabel: string;
+    posCode: string;
+    priority: number;
+  };
 
-    // Check if header explicitly targets another dataset kind
-    if (kind === 'state_price' && h.includes('ecovis')) continue;
-    if (kind === 'ecovis' && (h.includes('nq 15') || h.includes('nq15'))) continue;
+  const collectWideCandidates = (allowWithoutGiaWord: boolean, allowEcovisWithoutKeyword: boolean): WideCandidate[] => {
+    const bestByPos = new Map<string, WideCandidate>();
+    for (let i = 0; i < normHeaders.length; i++) {
+      const h = normHeaders[i];
+      if (isExcludedHistoricalOrDerivedPriceHeader(h)) continue;
+      if (kind === 'state_price' && h.includes('ecovis')) continue;
+      if (kind === 'ecovis' && (h.includes('nq 15') || h.includes('nq15'))) continue;
 
-    const vtMatch = h.match(/\bvt\s*([1-5])\b|\bvi\s*tri\s*([1-5])\b/);
-    if (vtMatch) {
-      const num = vtMatch[1] || vtMatch[2];
-      // For ECOVIS wide columns, prefer columns explicitly mentioning ecovis
-      if (kind === 'ecovis' && !h.includes('ecovis')) continue;
-      wideCols.push({
-        colIndex: i,
-        positionLabel: `Vị trí ${num}`,
-        posCode: `VT${num}`,
-      });
+      const pos = extractWidePositionFromHeader(h);
+      if (!pos) continue;
+
+      const hasGia = h.includes('gia');
+      if (!allowWithoutGiaWord && !hasGia) continue;
+      if (kind === 'ecovis' && !allowEcovisWithoutKeyword && !h.includes('ecovis')) continue;
+
+      if (allowWithoutGiaWord && !hasGia && !columnHasPositiveNumericValues(i, sampleDataRows)) {
+        continue;
+      }
+
+      let priority = 10;
+      if (hasGia) priority += 30;
+      if (kind === 'state_price') {
+        if (h.includes('nq 15') || h.includes('nq15')) priority += 25;
+        if (h.includes('dat o') || h.includes('don gia')) priority += 15;
+        if (h.includes('d m2') || h.includes('vnd')) priority += 5;
+      } else {
+        if (h.includes('ecovis')) priority += 30;
+        if (h.includes('dat o') || h.includes('don gia')) priority += 15;
+        if (h.includes('d m2') || h.includes('vnd')) priority += 5;
+      }
+
+      const existing = bestByPos.get(pos.posCode);
+      if (!existing || priority > existing.priority) {
+        bestByPos.set(pos.posCode, {
+          colIndex: i,
+          positionLabel: pos.positionLabel,
+          posCode: pos.posCode,
+          priority,
+        });
+      }
+    }
+    return Array.from(bestByPos.values()).sort((a, b) => a.posCode.localeCompare(b.posCode));
+  };
+
+  // Pass 1: Strict wide columns (with 'gia', and 'ecovis' for ECOVIS sheets)
+  let wideCols = collectWideCandidates(false, false);
+
+  // Pass 2: Flexible wide columns (supports "VT1 (đ/m²)", "Vị trí 1", "NQ 15 VT1", "Đất ở VT1", or mixed "Giá đất ở VT1" + "VT2" + "VT3")
+  if (wideCols.length < 2) {
+    const flexibleWide = collectWideCandidates(true, true);
+    if (flexibleWide.length >= 2) {
+      wideCols = flexibleWide;
+    }
+  } else {
+    // Also merge any missing VT positions (e.g., col 1 is "Giá đất ở VT1", col 2 is "VT2", col 3 is "VT3")
+    const flexibleWide = collectWideCandidates(true, kind === 'ecovis' ? false : true);
+    if (flexibleWide.length > wideCols.length) {
+      wideCols = flexibleWide;
     }
   }
 
   if (wideCols.length >= 2) {
-    wideCols.sort((a, b) => a.posCode.localeCompare(b.posCode));
     return {
       layout: 'wide_multi_position',
       singlePriceCol: -1,
-      widePositionCols: wideCols,
+      widePositionCols: wideCols.map(({ colIndex, positionLabel, posCode }) => ({
+        colIndex,
+        positionLabel,
+        posCode,
+      })),
     };
   }
 
@@ -418,22 +655,28 @@ function detectPriceColumnsForKind(
   for (let i = 0; i < normHeaders.length; i++) {
     const h = normHeaders[i];
     if (isExcludedHistoricalOrDerivedPriceHeader(h)) continue;
-    if (!h.includes('gia')) continue;
     if (kind === 'state_price' && h.includes('ecovis')) continue;
     if (kind === 'ecovis' && (h.includes('nq 15') || h.includes('nq15'))) continue;
 
+    const hasGia = h.includes('gia');
+    const isExplicitUnitCol =
+      (h.includes('nq 15') || h.includes('nq15') || h.includes('ecovis') || h.includes('dat o')) &&
+      (h.includes('d m2') || h.includes('vnd') || h.includes('dong'));
+    if (!hasGia && !isExplicitUnitCol) continue;
+
     let score = 0;
     if (kind === 'state_price') {
-      if (h.includes('don gia dat o nq 15') || h.includes('don gia nq 15')) score = 100;
+      if (h.includes('don gia dat o nq 15') || h.includes('don gia nq 15') || h.includes('gia dat o nq15') || h.includes('gia dat o nq 15')) score = 100;
       else if (h === 'don gia' || h.includes('don gia dat o')) score = 90;
       else if (h.includes('gia dat o') && !h.includes('ecovis')) score = 80;
-      else if (h.includes('don gia')) score = 70;
+      else if (h.includes('don gia') || h.includes('gia nq 15') || h.includes('gia nq15')) score = 75;
+      else if (h.includes('gia dat') || isExplicitUnitCol) score = 60;
     } else {
       if (h.includes('gia dat o ecovis') || h.includes('don gia ecovis') || h.includes('gia ecovis')) {
         score = 100;
       } else if (h === 'don gia' || h.includes('don gia khao sat')) {
         score = 90;
-      } else if (h.includes('don gia')) {
+      } else if (h.includes('don gia') || isExplicitUnitCol) {
         score = 70;
       }
     }
@@ -463,8 +706,10 @@ export function classifyRegionalWorkbookSheets(
   ecovisSheet: WorkbookSheetInput | null;
 } {
   const classified: ClassifiedWorkbookSheet[] = [];
-  let bestState: { sheet: WorkbookSheetInput; score: number } | null = null;
-  let bestEcovis: { sheet: WorkbookSheetInput; score: number } | null = null;
+  const best: {
+    state: { sheet: WorkbookSheetInput; score: number } | null;
+    ecovis: { sheet: WorkbookSheetInput; score: number } | null;
+  } = { state: null, ecovis: null };
 
   for (const ws of sheets) {
     const nonEmptyRows = ws.rows.filter((r) => r.some((c) => c.trim().length > 0));
@@ -545,47 +790,67 @@ export function classifyRegionalWorkbookSheets(
       continue;
     }
 
-    const headerIdx = detectHeaderRowIndexInSheet(ws.rows);
-    const headers = (ws.rows[headerIdx] || []).map((c) => c.trim());
+    const headerLayout = resolveSheetHeaderLayout(ws.rows);
+    const headerIdx = headerLayout.headerRowIdx;
+    const headers = headerLayout.headers;
     const headersJoined = normalizeHeaderCell(headers.join(' '));
+    const bannerNorm = headerLayout.bannerTextNorm || firstRowNorm;
     const dataRows = ws.rows
-      .slice(headerIdx + 1)
+      .slice(headerLayout.dataStartRowIdx)
       .filter((r) => {
         const nonEmptyCount = r.reduce((acc, c) => (c.trim().length > 0 ? acc + 1 : acc), 0);
         return nonEmptyCount >= 2;
       });
+    const sampleDataRows = dataRows.slice(0, 30);
 
     let stateScore = 0;
     let ecovisScore = 0;
 
-    if (nameNorm.includes('nq 15') || nameNorm.includes('nq15') || nameNorm.includes('nha nuoc')) {
+    if (
+      (nameNorm.includes('nq 15') || nameNorm.includes('nq15') || nameNorm.includes('nha nuoc')) &&
+      !nameNorm.includes('ecovis')
+    ) {
+      stateScore += 70;
+    } else if (nameNorm.includes('nq 15') || nameNorm.includes('nq15') || nameNorm.includes('nha nuoc')) {
       stateScore += 50;
     }
     if (
-      firstRowNorm.includes('nghi quyet 15') ||
-      firstRowNorm.includes('nghi quyet so 15') ||
-      firstRowNorm.includes('nq 15') ||
-      firstRowNorm.includes('nq15')
+      bannerNorm.includes('nghi quyet 15') ||
+      bannerNorm.includes('nghi quyet so 15') ||
+      bannerNorm.includes('nq 15') ||
+      bannerNorm.includes('nq15') ||
+      bannerNorm.includes('bang gia dat nha nuoc')
     ) {
       stateScore += 30;
     }
     if (
       headersJoined.includes('gia dat o nq 15') ||
       headersJoined.includes('gia dat o nq15') ||
+      headersJoined.includes('gia nq 15') ||
+      headersJoined.includes('gia nq15') ||
       headersJoined.includes('trang nq 15') ||
       headersJoined.includes('so trang nq 15') ||
-      headersJoined.includes('so trang nq15')
+      headersJoined.includes('so trang nq15') ||
+      headersJoined.includes('nq 15') ||
+      headersJoined.includes('nq15')
     ) {
       stateScore += 35;
     }
-    if (headersJoined.includes('gia dat o vt1') && !headersJoined.includes('ecovis')) {
+    if (
+      (headersJoined.includes('gia dat o vt1') ||
+        headersJoined.includes('gia dat vt1') ||
+        headersJoined.includes('vi tri 1')) &&
+      !headersJoined.includes('ecovis')
+    ) {
       stateScore += 30;
     }
 
-    if (nameNorm.includes('ecovis')) {
+    if (nameNorm.includes('ecovis') && !nameNorm.includes('nq 15') && !nameNorm.includes('nq15')) {
+      ecovisScore += 70;
+    } else if (nameNorm.includes('ecovis')) {
       ecovisScore += 60;
     }
-    if (firstRowNorm.includes('ecovis') || firstRowNorm.includes('khao sat thi truong')) {
+    if (bannerNorm.includes('ecovis') || bannerNorm.includes('khao sat thi truong')) {
       ecovisScore += 30;
     }
     if (
@@ -598,49 +863,55 @@ export function classifyRegionalWorkbookSheets(
       ecovisScore += 40;
     }
 
-    // Disambiguate cleanly
-    if (ecovisScore > stateScore && ecovisScore >= 40) {
-      const priceInfo = detectPriceColumnsForKind(headers, 'ecovis');
-      if (priceInfo.layout !== 'none') {
-        classified.push({
-          sheetName: ws.sheet,
-          role: 'ecovis',
-          layout: priceInfo.layout,
-          headerRowNumber: headerIdx + 1,
-          dataRowCount: dataRows.length,
-          detectedColumns: headers.filter(Boolean),
-          reason:
-            priceInfo.layout === 'wide_multi_position'
-              ? `Nhận diện sheet Giá ECOVIS dạng bảng nhiều vị trí (${priceInfo.widePositionCols.map((c) => c.posCode).join(', ')}).`
-              : 'Nhận diện sheet Giá ECOVIS dạng từng dòng theo vị trí.',
-        });
-        if (!bestEcovis || ecovisScore > bestEcovis.score) {
-          bestEcovis = { sheet: ws, score: ecovisScore };
-        }
-        continue;
+    // Disambiguate cleanly; try preferred role first and allow fallback if preferred layout is none
+    const tryClassifyAsEcovis = (): boolean => {
+      const priceInfo = detectPriceColumnsForKind(headers, 'ecovis', sampleDataRows);
+      if (priceInfo.layout === 'none') return false;
+      classified.push({
+        sheetName: ws.sheet,
+        role: 'ecovis',
+        layout: priceInfo.layout,
+        headerRowNumber: headerIdx + 1,
+        dataRowCount: dataRows.length,
+        detectedColumns: headers.filter(Boolean),
+        reason:
+          priceInfo.layout === 'wide_multi_position'
+            ? `Nhận diện sheet Giá ECOVIS dạng bảng nhiều vị trí (${priceInfo.widePositionCols.map((c) => c.posCode).join(', ')}).`
+            : 'Nhận diện sheet Giá ECOVIS dạng từng dòng theo vị trí.',
+      });
+      if (!best.ecovis || ecovisScore > best.ecovis.score) {
+        best.ecovis = { sheet: ws, score: ecovisScore };
       }
-    }
+      return true;
+    };
 
-    if (stateScore > ecovisScore && stateScore >= 40) {
-      const priceInfo = detectPriceColumnsForKind(headers, 'state_price');
-      if (priceInfo.layout !== 'none') {
-        classified.push({
-          sheetName: ws.sheet,
-          role: 'state_price',
-          layout: priceInfo.layout,
-          headerRowNumber: headerIdx + 1,
-          dataRowCount: dataRows.length,
-          detectedColumns: headers.filter(Boolean),
-          reason:
-            priceInfo.layout === 'wide_multi_position'
-              ? `Nhận diện sheet Giá Nhà nước (NQ 15) dạng bảng nhiều vị trí (${priceInfo.widePositionCols.map((c) => c.posCode).join(', ')}).`
-              : 'Nhận diện sheet Giá Nhà nước (NQ 15) dạng từng dòng theo vị trí.',
-        });
-        if (!bestState || stateScore > bestState.score) {
-          bestState = { sheet: ws, score: stateScore };
-        }
-        continue;
+    const tryClassifyAsState = (): boolean => {
+      const priceInfo = detectPriceColumnsForKind(headers, 'state_price', sampleDataRows);
+      if (priceInfo.layout === 'none') return false;
+      classified.push({
+        sheetName: ws.sheet,
+        role: 'state_price',
+        layout: priceInfo.layout,
+        headerRowNumber: headerIdx + 1,
+        dataRowCount: dataRows.length,
+        detectedColumns: headers.filter(Boolean),
+        reason:
+          priceInfo.layout === 'wide_multi_position'
+            ? `Nhận diện sheet Giá Nhà nước (NQ 15) dạng bảng nhiều vị trí (${priceInfo.widePositionCols.map((c) => c.posCode).join(', ')}).`
+            : 'Nhận diện sheet Giá Nhà nước (NQ 15) dạng từng dòng theo vị trí.',
+      });
+      if (!best.state || stateScore > best.state.score) {
+        best.state = { sheet: ws, score: stateScore };
       }
+      return true;
+    };
+
+    if (ecovisScore > stateScore && ecovisScore >= 40) {
+      if (tryClassifyAsEcovis()) continue;
+      if (stateScore >= 40 && tryClassifyAsState()) continue;
+    } else if (stateScore >= ecovisScore && stateScore >= 40) {
+      if (tryClassifyAsState()) continue;
+      if (ecovisScore >= 40 && tryClassifyAsEcovis()) continue;
     }
 
     classified.push({
@@ -656,8 +927,8 @@ export function classifyRegionalWorkbookSheets(
 
   return {
     classified,
-    stateSheet: bestState?.sheet ?? null,
-    ecovisSheet: bestEcovis?.sheet ?? null,
+    stateSheet: best.state?.sheet ?? null,
+    ecovisSheet: best.ecovis?.sheet ?? null,
   };
 }
 
@@ -829,9 +1100,11 @@ function parseStatePriceSheet(
     };
   }
 
-  const headerIdx = detectHeaderRowIndexInSheet(sheet.rows);
-  const headers = (sheet.rows[headerIdx] || []).map((c) => c.trim());
-  const priceInfo = detectPriceColumnsForKind(headers, 'state_price');
+  const headerLayout = resolveSheetHeaderLayout(sheet.rows);
+  const headerIdx = headerLayout.headerRowIdx;
+  const headers = headerLayout.headers;
+  const sampleDataRows = sheet.rows.slice(headerLayout.dataStartRowIdx, headerLayout.dataStartRowIdx + 30);
+  const priceInfo = detectPriceColumnsForKind(headers, 'state_price', sampleDataRows);
   const issues: ValidationRowIssue[] = [];
   const validRecords: StateLandPriceRecord[] = [];
   const seenCodes = new Set<string>();
@@ -858,8 +1131,8 @@ function parseStatePriceSheet(
   }
 
   const colCode = findFlexibleColumn(headers, [
-    (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl',
-    (h) => h.includes('ma du lieu') || h.includes('ma dinh danh'),
+    (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl' || h === 'record id',
+    (h) => h.includes('ma du lieu') || h.includes('ma dinh danh') || h === 'ma ban ghi' || h === 'ma tuyen' || h === 'ma doan',
   ]);
   const colDistrict = findFlexibleColumn(headers, [
     (h) => h === 'dia ban' || h === 'huyen tp' || h === 'dia ban tai lieu',
@@ -869,23 +1142,24 @@ function parseStatePriceSheet(
     (h) => h === 'phuong xa' || h === 'xa phuong' || h === 'xa thi tran',
     (h) => h === 'dia ban cu',
     (h) => (h.includes('phuong xa') || h.includes('xa thi tran') || h.includes('xa phuong')) && !h.includes('moi'),
+    (h) => h === 'xa' || h === 'phuong' || h === 'thi tran' || h === 'don vi hanh chinh',
   ]);
   const colWardNew = findFlexibleColumn(headers, [
     (h) => h === 'dia ban moi' || h === 'dia gioi moi' || h.includes('phuong xa moi'),
   ]);
   const colStreet = findFlexibleColumn(headers, [
     (h) => h.includes('ten tuyen duong') || h.includes('ten duong'),
-    (h) => h === 'tuyen duong',
+    (h) => h === 'tuyen duong' || h.includes('duong pho') || h === 'duong',
   ]);
   const colStart = findFlexibleColumn(headers, [
-    (h) => h.includes('diem dau') || h.includes('doan tuyen tu'),
+    (h) => h.includes('diem dau') || (h.includes('doan tuyen tu') && !h.includes('den')),
   ]);
   const colEnd = findFlexibleColumn(headers, [
-    (h) => h.includes('diem cuoi') || h.includes('doan tuyen den'),
+    (h) => h.includes('diem cuoi') || (h.includes('doan tuyen den') && !h.includes('tu')),
   ]);
   const colSegmentCombined = findFlexibleColumn(headers, [
     (h) => h.includes('doan tuyen') && !h.includes('tu') && !h.includes('den'),
-    (h) => h.includes('doan tuyen tu den') || h.includes('doan duong'),
+    (h) => h.includes('doan tuyen tu den') || h.includes('doan tuyen') || h.includes('doan duong'),
   ]);
   const colLandDetail = findFlexibleColumn(headers, [
     (h) => h === 'loai dat chi tiet' || h === 'loai dat',
@@ -894,7 +1168,7 @@ function parseStatePriceSheet(
   const colLandGroup = findFlexibleColumn(headers, [
     (h) => h === 'nhom phan loai' || h === 'phan nhom dat' || h === 'phan loai dat' || h === 'nhom dat',
   ]);
-  const colPos = findFlexibleColumn(headers, [(h) => h === 'vi tri' || h.includes('vi tri')]);
+  const colPos = findFlexibleColumn(headers, [(h) => h === 'vi tri' || (h.includes('vi tri') && !extractWidePositionFromHeader(h))]);
   const colUnit = findFlexibleColumn(headers, [(h) => h === 'don vi tinh' || h === 'dvt goc' || h === 'don vi']);
   const colDoc = findFlexibleColumn(headers, [
     (h) =>
@@ -930,7 +1204,7 @@ function parseStatePriceSheet(
   const nowIso = new Date().toISOString();
   const indexedRows = sheet.rows
     .map((row, idx) => ({ row, excelRowNumber: idx + 1 }))
-    .slice(headerIdx + 1)
+    .slice(headerLayout.dataStartRowIdx)
     .filter(
       ({ row }) =>
         row.some((c) => c.trim().length > 0) &&
@@ -1149,9 +1423,11 @@ function parseEcovisSheet(
     };
   }
 
-  const headerIdx = detectHeaderRowIndexInSheet(sheet.rows);
-  const headers = (sheet.rows[headerIdx] || []).map((c) => c.trim());
-  const priceInfo = detectPriceColumnsForKind(headers, 'ecovis');
+  const headerLayout = resolveSheetHeaderLayout(sheet.rows);
+  const headerIdx = headerLayout.headerRowIdx;
+  const headers = headerLayout.headers;
+  const sampleDataRows = sheet.rows.slice(headerLayout.dataStartRowIdx, headerLayout.dataStartRowIdx + 30);
+  const priceInfo = detectPriceColumnsForKind(headers, 'ecovis', sampleDataRows);
   const issues: ValidationRowIssue[] = [];
   const validRecords: EcovisRecord[] = [];
   const seenCodes = new Set<string>();
@@ -1178,8 +1454,8 @@ function parseEcovisSheet(
   }
 
   const colCode = findFlexibleColumn(headers, [
-    (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl',
-    (h) => h.includes('ma du lieu') || h.includes('ma dinh danh'),
+    (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl' || h === 'record id',
+    (h) => h.includes('ma du lieu') || h.includes('ma dinh danh') || h === 'ma ban ghi' || h === 'ma tuyen' || h === 'ma doan',
   ]);
   const colDistrict = findFlexibleColumn(headers, [
     (h) => h === 'dia ban' || h === 'huyen tp' || h === 'dia ban tai lieu',
@@ -1191,6 +1467,7 @@ function parseEcovisSheet(
     (h) =>
       (h.includes('phuong xa') || h.includes('xa thi tran') || h.includes('xa phuong')) &&
       !h.includes('moi'),
+    (h) => h === 'xa' || h === 'phuong' || h === 'thi tran' || h === 'don vi hanh chinh',
   ]);
   const colWardNew = findFlexibleColumn(headers, [
     (h) =>
@@ -1201,13 +1478,13 @@ function parseEcovisSheet(
   ]);
   const colStreet = findFlexibleColumn(headers, [
     (h) => h.includes('ten tuyen duong') || h.includes('ten duong'),
-    (h) => h === 'tuyen duong',
+    (h) => h === 'tuyen duong' || h.includes('duong pho') || h === 'duong',
   ]);
   const colStart = findFlexibleColumn(headers, [
-    (h) => h.includes('diem dau') || h.includes('doan tuyen tu'),
+    (h) => h.includes('diem dau') || (h.includes('doan tuyen tu') && !h.includes('den')),
   ]);
   const colEnd = findFlexibleColumn(headers, [
-    (h) => h.includes('diem cuoi') || h.includes('doan tuyen den'),
+    (h) => h.includes('diem cuoi') || (h.includes('doan tuyen den') && !h.includes('tu')),
   ]);
   const colSegmentCombined = findFlexibleColumn(headers, [
     (h) => h.includes('doan tuyen') && !h.includes('tu') && !h.includes('den'),
@@ -1222,7 +1499,7 @@ function parseEcovisSheet(
       h === 'phan loai dat' ||
       h === 'nhom dat',
   ]);
-  const colPos = findFlexibleColumn(headers, [(h) => h === 'vi tri' || h.includes('vi tri')]);
+  const colPos = findFlexibleColumn(headers, [(h) => h === 'vi tri' || (h.includes('vi tri') && !extractWidePositionFromHeader(h))]);
   const colUnit = findFlexibleColumn(headers, [(h) => h === 'don vi tinh' || h === 'dvt goc' || h === 'don vi']);
   const colDoc = findFlexibleColumn(headers, [
     (h) => h.includes('tai lieu nguon') || h.includes('nguon tai lieu'),
@@ -1245,7 +1522,7 @@ function parseEcovisSheet(
   const nowIso = new Date().toISOString();
   const indexedRows = sheet.rows
     .map((row, idx) => ({ row, excelRowNumber: idx + 1 }))
-    .slice(headerIdx + 1)
+    .slice(headerLayout.dataStartRowIdx)
     .filter(
       ({ row }) =>
         row.some((c) => c.trim().length > 0) &&
@@ -1448,7 +1725,8 @@ export function verifyWorkbookRegionMatch(
       }
     }
 
-    const headerIdx = detectHeaderRowIndexInSheet(ws.rows);
+    const headerLayout = resolveSheetHeaderLayout(ws.rows);
+    const headerIdx = headerLayout.headerRowIdx;
 
     // Check banner row(s) above the header if present (e.g. Ninh Hòa, Khánh Vĩnh, PROMPT04)
     if (headerIdx > 0) {
@@ -1462,21 +1740,22 @@ export function verifyWorkbookRegionMatch(
       }
     }
 
-    const headers = (ws.rows[headerIdx] || []).map((c) => c.trim());
+    const headers = headerLayout.headers;
     const colDistrict = findFlexibleColumn(headers, [
       (h) => h === 'dia ban' || h === 'huyen thi' || h === 'huyen tp' || h === 'dia ban tai lieu',
     ]);
     const colCode = findFlexibleColumn(headers, [
-      (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl' || h === 'record id',
+      (h) => h === 'ma du lieu' || h === 'ma dinh danh' || h === 'ma dl' || h === 'record id' || h === 'ma ban ghi' || h === 'ma tuyen',
     ]);
     const colWard = findFlexibleColumn(headers, [
       (h) => h === 'phuong xa' || h === 'xa phuong' || h === 'xa thi tran' || h === 'dia ban cu',
       (h) =>
         (h.includes('phuong xa') || h.includes('xa thi tran') || h.includes('xa phuong')) &&
         !h.includes('moi'),
+      (h) => h === 'xa' || h === 'phuong' || h === 'thi tran',
     ]);
 
-    const sampleRows = ws.rows.slice(headerIdx + 1, headerIdx + 35);
+    const sampleRows = ws.rows.slice(headerLayout.dataStartRowIdx, headerLayout.dataStartRowIdx + 35);
     const districtHits = new Map<SupportedRegionId, number>();
     const codePrefixHits = new Map<SupportedRegionId, number>();
     const wardHits = new Map<SupportedRegionId, number>();

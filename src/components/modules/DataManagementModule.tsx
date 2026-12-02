@@ -1692,7 +1692,14 @@ export const DataManagementModule: React.FC = () => {
                           </span>
                           <span className="text-[#6B7280]">{s.dataRowCount} dòng</span>
                         </div>
-                        <div className="text-[11px] text-[#4B5563]">{s.reason}</div>
+                        <div className="text-[11px] text-[#4B5563] sm:text-right">
+                          <div>{s.reason}</div>
+                          {s.role === 'ignored' && s.detectedColumns.length > 0 && (
+                            <div className="mt-0.5 text-[10px] text-[#6B7280] font-mono break-words">
+                              Cột tiêu đề (dòng {s.headerRowNumber}): {s.detectedColumns.slice(0, 12).join(' · ')}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

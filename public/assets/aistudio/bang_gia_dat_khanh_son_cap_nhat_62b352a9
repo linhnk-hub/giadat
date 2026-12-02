@@ -1,0 +1,22 @@
+,,
+,TỔNG QUAN VÀ HƯỚNG DẪN BẢNG GIÁ ĐẤT HUYỆN KHÁNH SƠN - TỈNH KHÁNH HÒA,
+,Dữ liệu đối chiếu Bảng giá đất Nhà nước (NQ 15/2025/NQ-HĐND) và Bảng giá đất Khảo sát Thị trường (ECOVIS AFA 2025),
+,,
+,I. CĂN CỨ VĂN BẢN VÀ THÔNG TIN NGUỒN DỮ LIỆU,
+,Địa bàn phân tích:,"Huyện Khánh Sơn, Tỉnh Khánh Hòa (thị trấn Tô Hạp & 7 xã: Ba Cụm Bắc, Ba Cụm Nam, Sơn Bình, Sơn Hiệp, Sơn Lâm, Sơn Trung, Thành Sơn)"
+,Căn cứ pháp lý Nhà nước:,Nghị quyết số 15/2025/NQ-HĐND ngày 18/12/2025 của HĐND tỉnh Khánh Hòa (Hiệu lực 01/01/2026) - Phụ lục Huyện Khánh Sơn (Trang 235-240).
+,Căn cứ khảo sát thị trường:,Báo cáo tư vấn số 187/2025/39/BC-E.AFA ngày 01/04/2025 & Phụ lục 8 của Công ty TNHH Kiểm toán & Thẩm định giá ECOVIS AFA Việt Nam.
+,Đơn giá Xây dựng bổ trợ:,Quyết định 27/2024/QĐ-UBND (Bồi thường/hỗ trợ) & Quyết định 21/2026/QĐ-UBND (Đơn giá 1m² nhà tính Lệ phí trước bạ hiệu lực từ 10/03/2026).
+,Hệ số định mức TMDV & SXKD:,"Đất Thương mại, dịch vụ = 80% Giá đất ở; Đất Sản xuất kinh doanh phi nông nghiệp = 60% Giá đất ở."
+,Tỷ lệ biến động ECOVIS:,"Đất ở đô thị Tô Hạp tăng bình quân 17,21 lần; Đất ở nông thôn tăng 23,11 lần; Đất ở ven trục Tỉnh lộ 9 tăng 39,70 lần; Đất nông nghiệp cây lâu năm/hàng năm tăng 6,2 lần, đất rừng sản xuất tăng 13,3 - 17,5 lần."
+,,
+,II. QUY ƯỚC MÀU SẮC VÀ ĐỊNH DẠNG DỮ LIỆU,
+,Màu xanh đậm (Header),Tiêu đề các cột chỉ số dữ liệu chính
+,Màu xanh nhạt (Data Input),Dữ liệu đầu vào trích xuất từ văn bản NQ 15 và Báo cáo ECOVIS
+,Màu xanh lá nhạt (Auto Formula),"Số liệu tính toán tự động bằng công thức Excel (TMDV = 80%, SXKD = 60%, Chênh lệch, Tỷ lệ)"
+,Màu cam nhạt (Alert/Special),Cảnh báo đoạn tuyến/vị trí đặc biệt hoặc chỉ xuất hiện trong 1 nguồn dữ liệu
+,,
+,III. HƯỚNG DẪN SỬ DỤNG CHO ỨNG DỤNG TRA CỨU WEB,
+,-,"Sheet 'Web Tra Cuu Flat Table' chứa 24 trường thông tin đã phẳng hóa (Flat Schema), chuẩn hóa kiểu dữ liệu cho MySQL/PostgreSQL/MongoDB."
+,-,"Trường 'record_id' làm khóa chính định danh vị trí đất tại Khánh Sơn (VD: KS_DT_01_VT1, KS_TC_01_VT1, KS_NT_01_VT1)."
+,-,Có thể xuất Sheet 'Web Tra Cuu Flat Table' thành tệp CSV UTF-8 with BOM để nạp trực tiếp vào CSDL ứng dụng tra cứu.
