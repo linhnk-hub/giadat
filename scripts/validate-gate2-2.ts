@@ -37,6 +37,7 @@ import {
 import {
   formatShortLocalityLabel,
   formatShortLocalityText,
+  groupRegionalVersionsByLocality,
 } from '../src/components/modules/DataManagementModule';
 import {
   buildManualAddressGeocodeQueries,
@@ -4762,6 +4763,109 @@ async function runGate22Verification(): Promise<void> {
       !hF.records.has('eco_v1_r1') &&
       dataMgmtSource229.includes('Xóa sạch tất cả phiên bản'),
     '2.2.9-Test 13.6 Không nhân đôi đoạn đường giữa Giá Nhà nước & ECOVIS (Lê Duẩn gom chuẩn 2 đoạn, mỗi đoạn đủ 3 dòng NQ15 + 3 dòng ECOVIS, 1 nhãn loại đất) và cho phép xóa sạch phiên bản đang kích hoạt duy nhất'
+  );
+
+  // 13.7 Group and merge Giá Nhà nước & ECOVIS versions by locality in "Phiên bản"
+  const groupedLocalityVersions = groupRegionalVersionsByLocality(
+    [
+      {
+        versionId: 'state_ks_v1',
+        datasetKind: 'state_price',
+        versionLabel: 'Giá Nhà nước · Khánh Sơn (2026-01-01)',
+        sourceDocumentName: 'Nghị quyết 15/2025/NQ-HĐND tỉnh Khánh Hòa',
+        sourceFileName: 'bang_gia_dat_khanh_son.xlsx',
+        effectiveDate: '2026-01-01',
+        importedAt: '2026-12-02T06:00:00.000Z',
+        committedAt: '2026-12-02T06:00:01.000Z',
+        importedByUid: 'uid1',
+        importedByEmail: 'linhnk2013@gmail.com',
+        rowCount: 93,
+        expectedRowCount: 93,
+        verifiedRowCount: 93,
+        spatialRecordsCount: 0,
+        commitState: 'committed',
+        isActive: true,
+        payloadChecksum: 'abc',
+        notes: '[Địa bàn: Huyện Khánh Sơn | Chế độ: Thay thế địa bàn]',
+      },
+      {
+        versionId: 'state_nt_v1',
+        datasetKind: 'state_price',
+        versionLabel: 'Giá Nhà nước · Nha Trang (2026-01-01)',
+        sourceDocumentName: 'Nghị quyết 15/2025/NQ-HĐND tỉnh Khánh Hòa',
+        sourceFileName: 'bang_gia_dat_nha_trang.xlsx',
+        effectiveDate: '2026-01-01',
+        importedAt: '2026-12-02T05:00:00.000Z',
+        committedAt: '2026-12-02T05:00:01.000Z',
+        importedByUid: 'uid1',
+        importedByEmail: 'linhnk2013@gmail.com',
+        rowCount: 1500,
+        expectedRowCount: 1500,
+        verifiedRowCount: 1500,
+        spatialRecordsCount: 0,
+        commitState: 'committed',
+        isActive: true,
+        payloadChecksum: 'def',
+        notes: '[Địa bàn: Thành phố Nha Trang | Chế độ: Thay thế địa bàn]',
+      },
+    ],
+    [
+      {
+        versionId: 'eco_ks_v1',
+        datasetKind: 'ecovis',
+        versionLabel: 'ECOVIS · Khánh Sơn (2026-01-01)',
+        sourceDocumentName: 'Báo cáo khảo sát giá đất ECOVIS (187/2025/39/BC-E.AFA)',
+        sourceFileName: 'bang_gia_dat_khanh_son.xlsx',
+        effectiveDate: '2026-01-01',
+        importedAt: '2026-12-02T06:00:05.000Z',
+        committedAt: '2026-12-02T06:00:06.000Z',
+        importedByUid: 'uid1',
+        importedByEmail: 'linhnk2013@gmail.com',
+        rowCount: 93,
+        expectedRowCount: 93,
+        verifiedRowCount: 93,
+        spatialRecordsCount: 0,
+        commitState: 'committed',
+        isActive: true,
+        payloadChecksum: 'ghi',
+        notes: '[Địa bàn: Huyện Khánh Sơn | Chế độ: Thay thế địa bàn]',
+      },
+      {
+        versionId: 'eco_nt_v1',
+        datasetKind: 'ecovis',
+        versionLabel: 'ECOVIS · Nha Trang (2026-01-01)',
+        sourceDocumentName: 'Báo cáo khảo sát giá đất ECOVIS (187/2025/39/BC-E.AFA)',
+        sourceFileName: 'bang_gia_dat_nha_trang.xlsx',
+        effectiveDate: '2026-01-01',
+        importedAt: '2026-12-02T05:00:04.000Z',
+        committedAt: '2026-12-02T05:00:05.000Z',
+        importedByUid: 'uid1',
+        importedByEmail: 'linhnk2013@gmail.com',
+        rowCount: 1500,
+        expectedRowCount: 1500,
+        verifiedRowCount: 1500,
+        spatialRecordsCount: 0,
+        commitState: 'committed',
+        isActive: true,
+        payloadChecksum: 'jkl',
+        notes: '[Địa bàn: Thành phố Nha Trang | Chế độ: Thay thế địa bàn]',
+      },
+    ]
+  );
+  const ntGroup = groupedLocalityVersions.find((g) => g.regionId === 'nha_trang');
+  const ksGroup = groupedLocalityVersions.find((g) => g.regionId === 'khanh_son');
+  assert(
+    groupedLocalityVersions.length === 2 &&
+      ntGroup?.shortRegionLabel === 'Nha Trang' &&
+      ntGroup?.bundles.length === 1 &&
+      ntGroup?.bundles[0].stateVersion?.versionId === 'state_nt_v1' &&
+      ntGroup?.bundles[0].ecovisVersion?.versionId === 'eco_nt_v1' &&
+      ksGroup?.shortRegionLabel === 'Khánh Sơn' &&
+      ksGroup?.bundles.length === 1 &&
+      ksGroup?.bundles[0].stateVersion?.versionId === 'state_ks_v1' &&
+      ksGroup?.bundles[0].ecovisVersion?.versionId === 'eco_ks_v1' &&
+      dataMgmtSource229.includes('groupRegionalVersionsByLocality'),
+    '2.2.9-Test 13.7 Gom chung phiên bản Giá Nhà nước & ECOVIS theo từng địa bàn trong mục "Phiên bản" (không tách bảng Giá Nhà nước riêng, ECOVIS riêng)'
   );
 
   console.log('\n==================================================================');

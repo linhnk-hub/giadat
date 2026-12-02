@@ -20,7 +20,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useAppData } from '../../context/AppDataContext';
 import { firestoreDatabaseId } from '../../firebase';
 import {
   abortStagingDatasetVersion,
@@ -44,6 +43,7 @@ import {
   type AdminOverviewSnapshot,
   type FirestoreDatasetVersionSummary,
   type ImportProgressUpdate,
+  type ParsedVersionMetadataDetails,
 } from '../../services/firestoreDatasetStore';
 import type {
   DatasetKind,
@@ -136,13 +136,234 @@ export function formatShortLocalityLabel(label: string | null | undefined): stri
   return trimmed.replace(/^(?:Thành phố|Thị xã|Huyện|Xã|Phường|Thị trấn|TP\.|TX\.)\s+/i, '').trim();
 }
 
+export interface CombinedLocalityVersionBundle {
+  bundleId: string;
+  regionId: SupportedRegionId | null;
+  regionLabel: string;
+  shortRegionLabel: string;
+  effectiveDate: string;
+  importedAt: string;
+  sourceFileName: string;
+  importedByEmail: string;
+  isActive: boolean;
+  commitState: FirestoreDatasetVersionSummary['commitState'];
+  stateVersion: FirestoreDatasetVersionSummary | null;
+  ecovisVersion: FirestoreDatasetVersionSummary | null;
+  metaDetails: ParsedVersionMetadataDetails;
+}
+
+export interface LocalityVersionGroup {
+  groupKey: string;
+  regionId: SupportedRegionId | null;
+  regionLabel: string;
+  shortRegionLabel: string;
+  bundles: CombinedLocalityVersionBundle[];
+}
+
+function parseTimestampMsSafe(isoString: string | null | undefined): number {
+  if (!isoString) return 0;
+  const ms = Date.parse(isoString);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Groups and merges `state_price` (Giá Nhà nước) and `ecovis` (ECOVIS) versions
+ * together by each locality (`theo từng địa bàn`), pairing versions from the same
+ * locality import batch into a single combined version entry instead of separating
+ * them into a separate Giá Nhà nước table and a separate ECOVIS table.
+ */
+export function groupRegionalVersionsByLocality(
+  stateVersions: readonly FirestoreDatasetVersionSummary[],
+  ecovisVersions: readonly FirestoreDatasetVersionSummary[]
+): LocalityVersionGroup[] {
+  const byLocalityMap = new Map<
+    string,
+    {
+      regionId: SupportedRegionId | null;
+      regionLabel: string;
+      shortRegionLabel: string;
+      stateList: Array<{
+        ver: FirestoreDatasetVersionSummary;
+        meta: ParsedVersionMetadataDetails;
+      }>;
+      ecovisList: Array<{
+        ver: FirestoreDatasetVersionSummary;
+        meta: ParsedVersionMetadataDetails;
+      }>;
+    }
+  >();
+
+  const ensureGroup = (meta: ParsedVersionMetadataDetails) => {
+    const key = meta.regionId ?? 'global';
+    let group = byLocalityMap.get(key);
+    if (!group) {
+      const regionCfg = meta.regionId ? getRegionalConfig(meta.regionId) : null;
+      const regionLabel = regionCfg?.displayLabel ?? meta.regionLabel ?? 'Toàn tỉnh Khánh Hòa';
+      const shortRegionLabel =
+        regionCfg?.shortName ?? formatShortLocalityLabel(regionLabel) ?? 'Toàn tỉnh Khánh Hòa';
+      group = {
+        regionId: meta.regionId,
+        regionLabel,
+        shortRegionLabel,
+        stateList: [],
+        ecovisList: [],
+      };
+      byLocalityMap.set(key, group);
+    }
+    return group;
+  };
+
+  for (const ver of stateVersions) {
+    const meta = parseVersionMetadataDetails(ver);
+    ensureGroup(meta).stateList.push({ ver, meta });
+  }
+
+  for (const ver of ecovisVersions) {
+    const meta = parseVersionMetadataDetails(ver);
+    ensureGroup(meta).ecovisList.push({ ver, meta });
+  }
+
+  const MAX_PAIR_DIFF_MS = 30 * 60 * 1000; // 30 minutes window for same import batch
+  const groups: LocalityVersionGroup[] = [];
+
+  const orderedKeys: string[] = [
+    ...SUPPORTED_IMPORT_REGIONS.map((r) => r.id),
+    'global',
+  ];
+
+  for (const key of orderedKeys) {
+    const group = byLocalityMap.get(key);
+    if (!group) continue;
+
+    const usedEcovisIds = new Set<string>();
+    const bundles: CombinedLocalityVersionBundle[] = [];
+
+    for (const sItem of group.stateList) {
+      const sv = sItem.ver;
+      const svMs = parseTimestampMsSafe(sv.importedAt);
+      let matchedEcovis: {
+        ver: FirestoreDatasetVersionSummary;
+        meta: ParsedVersionMetadataDetails;
+      } | null = null;
+
+      // Pass 1: Same commitState, effectiveDate, sourceFileName, and close importedAt timestamp
+      let bestDiff = Number.POSITIVE_INFINITY;
+      for (const eItem of group.ecovisList) {
+        if (usedEcovisIds.has(eItem.ver.versionId)) continue;
+        const ev = eItem.ver;
+        if (sv.commitState !== ev.commitState) continue;
+        const sameFile =
+          (sv.sourceFileName || '').trim().toLowerCase() ===
+          (ev.sourceFileName || '').trim().toLowerCase();
+        const sameEffDate = (sv.effectiveDate || '').trim() === (ev.effectiveDate || '').trim();
+        const diff = Math.abs(svMs - parseTimestampMsSafe(ev.importedAt));
+        if (sameFile && sameEffDate && diff <= MAX_PAIR_DIFF_MS && diff < bestDiff) {
+          bestDiff = diff;
+          matchedEcovis = eItem;
+        }
+      }
+
+      // Pass 2: Same commitState, isActive status, and effectiveDate within the same locality
+      if (!matchedEcovis) {
+        for (const eItem of group.ecovisList) {
+          if (usedEcovisIds.has(eItem.ver.versionId)) continue;
+          const ev = eItem.ver;
+          if (
+            sv.commitState === ev.commitState &&
+            Boolean(sv.isActive) === Boolean(ev.isActive) &&
+            (sv.effectiveDate || '').trim() === (ev.effectiveDate || '').trim()
+          ) {
+            matchedEcovis = eItem;
+            break;
+          }
+        }
+      }
+
+      // Pass 3: Same commitState and isActive status within the same locality
+      if (!matchedEcovis) {
+        for (const eItem of group.ecovisList) {
+          if (usedEcovisIds.has(eItem.ver.versionId)) continue;
+          const ev = eItem.ver;
+          if (
+            sv.commitState === ev.commitState &&
+            Boolean(sv.isActive) === Boolean(ev.isActive)
+          ) {
+            matchedEcovis = eItem;
+            break;
+          }
+        }
+      }
+
+      if (matchedEcovis) {
+        usedEcovisIds.add(matchedEcovis.ver.versionId);
+      }
+
+      const ev = matchedEcovis?.ver ?? null;
+      const latestImportedAt =
+        ev && parseTimestampMsSafe(ev.importedAt) > svMs ? ev.importedAt : sv.importedAt;
+
+      bundles.push({
+        bundleId: ev ? `${sv.versionId}__${ev.versionId}` : sv.versionId,
+        regionId: group.regionId,
+        regionLabel: group.regionLabel,
+        shortRegionLabel: group.shortRegionLabel,
+        effectiveDate: sv.effectiveDate || ev?.effectiveDate || '',
+        importedAt: latestImportedAt,
+        sourceFileName: sv.sourceFileName || ev?.sourceFileName || '',
+        importedByEmail: sv.importedByEmail || ev?.importedByEmail || 'Admin',
+        isActive: Boolean(sv.isActive || ev?.isActive),
+        commitState: sv.commitState,
+        stateVersion: sv,
+        ecovisVersion: ev,
+        metaDetails: sItem.meta,
+      });
+    }
+
+    // Any remaining unmatched ECOVIS versions in this locality
+    for (const eItem of group.ecovisList) {
+      if (usedEcovisIds.has(eItem.ver.versionId)) continue;
+      const ev = eItem.ver;
+      bundles.push({
+        bundleId: ev.versionId,
+        regionId: group.regionId,
+        regionLabel: group.regionLabel,
+        shortRegionLabel: group.shortRegionLabel,
+        effectiveDate: ev.effectiveDate || '',
+        importedAt: ev.importedAt,
+        sourceFileName: ev.sourceFileName || '',
+        importedByEmail: ev.importedByEmail || 'Admin',
+        isActive: Boolean(ev.isActive),
+        commitState: ev.commitState,
+        stateVersion: null,
+        ecovisVersion: ev,
+        metaDetails: eItem.meta,
+      });
+    }
+
+    bundles.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      return parseTimestampMsSafe(b.importedAt) - parseTimestampMsSafe(a.importedAt);
+    });
+
+    if (bundles.length > 0) {
+      groups.push({
+        groupKey: key,
+        regionId: group.regionId,
+        regionLabel: group.regionLabel,
+        shortRegionLabel: group.shortRegionLabel,
+        bundles,
+      });
+    }
+  }
+
+  return groups;
+}
+
 type ImportPanelTab = 'regional_excel' | 'single_dataset';
 
 const DEACTIVATE_NO_FALLBACK_VALUE = '__DEACTIVATE_NO_FALLBACK__';
 
 export const DataManagementModule: React.FC = () => {
-  const { refreshServerDatasets } = useAppData();
-
   // Firestore Admin Overview State
   const [overview, setOverview] = useState<AdminOverviewSnapshot | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
@@ -181,7 +402,10 @@ export const DataManagementModule: React.FC = () => {
   // Version action busy tracking & Delete Confirmation Modal (TASK 1)
   const [busyVersionId, setBusyVersionId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FirestoreDatasetVersionSummary | null>(null);
+  const [deleteBundleTarget, setDeleteBundleTarget] =
+    useState<CombinedLocalityVersionBundle | null>(null);
   const [deleteFallbackVersionId, setDeleteFallbackVersionId] = useState<string>('');
+  const [deleteEcovisFallbackVersionId, setDeleteEcovisFallbackVersionId] = useState<string>('');
   const [deletingVersion, setDeletingVersion] = useState(false);
 
   // Purge all versions state
@@ -217,7 +441,6 @@ export const DataManagementModule: React.FC = () => {
       const data = await fetchAdminOverview();
       setOverview(data);
       setSavedMarketSourceUrls(data.marketSurveySourceUrls ?? []);
-      void refreshServerDatasets();
     } catch (err) {
       setOverviewError(
         err instanceof Error
@@ -227,7 +450,7 @@ export const DataManagementModule: React.FC = () => {
     } finally {
       setLoadingOverview(false);
     }
-  }, [refreshServerDatasets]);
+  }, []);
 
   useEffect(() => {
     void loadOverview();
@@ -257,6 +480,13 @@ export const DataManagementModule: React.FC = () => {
       incomingRecords: regionalParsed.ecovis.validRecords,
     });
   }, [regionalParsed, regionalExistingEcovis, regionalUpdateMode]);
+
+  const localityVersionGroups = useMemo(() => {
+    return groupRegionalVersionsByLocality(
+      overview?.versions.state_price ?? [],
+      overview?.versions.ecovis ?? []
+    );
+  }, [overview]);
 
   const handleSelectRegion = (regionId: SupportedRegionId) => {
     setSelectedRegionId(regionId);
@@ -355,7 +585,6 @@ export const DataManagementModule: React.FC = () => {
         const existingStateActiveMap = buildActiveRegionVersionMap(
           overview?.versions.state_price ?? []
         );
-        // Remove the region being newly uploaded so Priority 2 activates the new version for this region while preserving all other regions
         delete existingStateActiveMap[regionCfg.id];
         const stateNotes = formatRegionalImportNotes(
           {
@@ -450,7 +679,7 @@ export const DataManagementModule: React.FC = () => {
     }
   };
 
-  // === VERSION MANAGEMENT & SAFE DELETION HANDLERS (TASK 1) ===
+  // === VERSION MANAGEMENT & SAFE DELETION HANDLERS (TASK 1 & COMBINED LOCALITY BUNDLES) ===
   const handleActivateOrRollback = async (
     ver: FirestoreDatasetVersionSummary,
     action: 'activate' | 'rollback'
@@ -484,6 +713,61 @@ export const DataManagementModule: React.FC = () => {
     }
   };
 
+  const handleActivateOrRollbackBundle = async (bundle: CombinedLocalityVersionBundle) => {
+    setBusyVersionId(bundle.bundleId);
+    setActionBanner(null);
+    const messages: string[] = [];
+    try {
+      if (
+        bundle.stateVersion &&
+        bundle.stateVersion.commitState === 'committed' &&
+        !bundle.stateVersion.isActive
+      ) {
+        const action = overview?.activePointers.state_price ? 'rollback' : 'activate';
+        const res = await restoreDatasetVersionByScope({
+          datasetKind: 'state_price',
+          targetVersionId: bundle.stateVersion.versionId,
+          action,
+        });
+        messages.push(
+          `Giá Nhà nước (${res.restoredVersionId}: ${res.restoredLocalityRecordCount.toLocaleString('vi-VN')} dòng địa bàn)`
+        );
+      }
+
+      if (
+        bundle.ecovisVersion &&
+        bundle.ecovisVersion.commitState === 'committed' &&
+        !bundle.ecovisVersion.isActive
+      ) {
+        const action = overview?.activePointers.ecovis ? 'rollback' : 'activate';
+        const res = await restoreDatasetVersionByScope({
+          datasetKind: 'ecovis',
+          targetVersionId: bundle.ecovisVersion.versionId,
+          action,
+        });
+        messages.push(
+          `ECOVIS (${res.restoredVersionId}: ${res.restoredLocalityRecordCount.toLocaleString('vi-VN')} dòng địa bàn)`
+        );
+      }
+
+      setActionBanner({
+        type: 'success',
+        message: `Đã khôi phục/kích hoạt đồng bộ phiên bản địa bàn ${bundle.shortRegionLabel}: ${messages.join(' + ')}.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setActionBanner({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : `Chuyển đổi phiên bản địa bàn ${bundle.shortRegionLabel} thất bại.`,
+      });
+    } finally {
+      setBusyVersionId(null);
+    }
+  };
+
   const handleAbortStaging = async (ver: FirestoreDatasetVersionSummary) => {
     setBusyVersionId(ver.versionId);
     setActionBanner(null);
@@ -492,6 +776,31 @@ export const DataManagementModule: React.FC = () => {
       setActionBanner({
         type: 'success',
         message: `Đã chuyển phiên bản staging "${ver.versionLabel}" (${ver.versionId}) sang trạng thái đã hủy (aborted).`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setActionBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Hủy phiên bản staging thất bại.',
+      });
+    } finally {
+      setBusyVersionId(null);
+    }
+  };
+
+  const handleAbortStagingBundle = async (bundle: CombinedLocalityVersionBundle) => {
+    setBusyVersionId(bundle.bundleId);
+    setActionBanner(null);
+    try {
+      if (bundle.stateVersion?.commitState === 'staging') {
+        await abortStagingDatasetVersion(bundle.stateVersion.versionId);
+      }
+      if (bundle.ecovisVersion?.commitState === 'staging') {
+        await abortStagingDatasetVersion(bundle.ecovisVersion.versionId);
+      }
+      setActionBanner({
+        type: 'success',
+        message: `Đã hủy phiên bản staging của địa bàn ${bundle.shortRegionLabel}.`,
       });
       await loadOverview();
     } catch (err) {
@@ -521,20 +830,141 @@ export const DataManagementModule: React.FC = () => {
         ? alternativeCommitted[0]?.versionId ?? DEACTIVATE_NO_FALLBACK_VALUE
         : ''
     );
+    setDeleteBundleTarget(null);
     setDeleteTarget(ver);
+  };
+
+  const openDeleteBundleConfirmation = (bundle: CombinedLocalityVersionBundle) => {
+    if (bundle.stateVersion && !bundle.ecovisVersion) {
+      openDeleteConfirmation(bundle.stateVersion);
+      return;
+    }
+    if (bundle.ecovisVersion && !bundle.stateVersion) {
+      openDeleteConfirmation(bundle.ecovisVersion);
+      return;
+    }
+
+    const sv = bundle.stateVersion;
+    const ev = bundle.ecovisVersion;
+    const stateAlternatives = sv
+      ? (overview?.versions.state_price ?? []).filter(
+          (c) => c.versionId !== sv.versionId && c.commitState === 'committed'
+        )
+      : [];
+    const ecovisAlternatives = ev
+      ? (overview?.versions.ecovis ?? []).filter(
+          (c) => c.versionId !== ev.versionId && c.commitState === 'committed'
+        )
+      : [];
+
+    const stateNeedsFallback = isVersionPhysicalPointer(sv);
+    const ecovisNeedsFallback = isVersionPhysicalPointer(ev);
+
+    setDeleteFallbackVersionId(
+      stateNeedsFallback
+        ? stateAlternatives[0]?.versionId ?? DEACTIVATE_NO_FALLBACK_VALUE
+        : ''
+    );
+    setDeleteEcovisFallbackVersionId(
+      ecovisNeedsFallback
+        ? ecovisAlternatives[0]?.versionId ?? DEACTIVATE_NO_FALLBACK_VALUE
+        : ''
+    );
+    setDeleteTarget(null);
+    setDeleteBundleTarget(bundle);
   };
 
   const closeDeleteConfirmation = () => {
     if (deletingVersion) return;
     setDeleteTarget(null);
+    setDeleteBundleTarget(null);
     setDeleteFallbackVersionId('');
+    setDeleteEcovisFallbackVersionId('');
   };
 
   const handleConfirmDeleteVersion = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget && !deleteBundleTarget) return;
     setDeletingVersion(true);
-    setBusyVersionId(deleteTarget.versionId);
     setActionBanner(null);
+
+    if (deleteBundleTarget) {
+      setBusyVersionId(deleteBundleTarget.bundleId);
+      try {
+        const deletedParts: string[] = [];
+        let totalDeletedRecords = 0;
+
+        if (deleteBundleTarget.stateVersion) {
+          const sv = deleteBundleTarget.stateVersion;
+          const requiresFallback = isVersionPhysicalPointer(sv);
+          const shouldDeactivateWithoutFallback =
+            requiresFallback &&
+            (!deleteFallbackVersionId || deleteFallbackVersionId === DEACTIVATE_NO_FALLBACK_VALUE);
+          const res = await deleteDatasetVersionSafely({
+            datasetKind: 'state_price',
+            versionId: sv.versionId,
+            fallbackVersionId:
+              requiresFallback && !shouldDeactivateWithoutFallback ? deleteFallbackVersionId : null,
+            allowDeactivateIfNoFallback: shouldDeactivateWithoutFallback,
+          });
+          totalDeletedRecords += res.deletedRecordCount;
+          deletedParts.push(
+            `Giá Nhà nước (${sv.versionId}: ${res.deletedRecordCount.toLocaleString('vi-VN')} dòng)`
+          );
+        }
+
+        if (deleteBundleTarget.ecovisVersion) {
+          const ev = deleteBundleTarget.ecovisVersion;
+          const requiresFallback = isVersionPhysicalPointer(ev);
+          const shouldDeactivateWithoutFallback =
+            requiresFallback &&
+            (!deleteEcovisFallbackVersionId ||
+              deleteEcovisFallbackVersionId === DEACTIVATE_NO_FALLBACK_VALUE);
+          const res = await deleteDatasetVersionSafely({
+            datasetKind: 'ecovis',
+            versionId: ev.versionId,
+            fallbackVersionId:
+              requiresFallback && !shouldDeactivateWithoutFallback
+                ? deleteEcovisFallbackVersionId
+                : null,
+            allowDeactivateIfNoFallback: shouldDeactivateWithoutFallback,
+          });
+          totalDeletedRecords += res.deletedRecordCount;
+          deletedParts.push(
+            `ECOVIS (${ev.versionId}: ${res.deletedRecordCount.toLocaleString('vi-VN')} dòng)`
+          );
+        }
+
+        setActionBanner({
+          type: 'success',
+          message: `Đã xóa hoàn toàn dữ liệu phiên bản địa bàn ${deleteBundleTarget.shortRegionLabel}: ${deletedParts.join(' + ')} (tổng cộng ${totalDeletedRecords.toLocaleString('vi-VN')} bản ghi).`,
+        });
+        setDeleteBundleTarget(null);
+        setDeleteFallbackVersionId('');
+        setDeleteEcovisFallbackVersionId('');
+        setRegionalParsed(null);
+        setRegionalExistingState([]);
+        setRegionalExistingEcovis([]);
+        await loadOverview();
+      } catch (err) {
+        setActionBanner({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : `Không thể xóa phiên bản địa bàn ${deleteBundleTarget.shortRegionLabel}.`,
+        });
+        setDeleteBundleTarget(null);
+        setDeleteFallbackVersionId('');
+        setDeleteEcovisFallbackVersionId('');
+      } finally {
+        setDeletingVersion(false);
+        setBusyVersionId(null);
+      }
+      return;
+    }
+
+    if (!deleteTarget) return;
+    setBusyVersionId(deleteTarget.versionId);
     try {
       const requiresFallback = isVersionPhysicalPointer(deleteTarget);
       const shouldDeactivateWithoutFallback =
@@ -632,6 +1062,52 @@ export const DataManagementModule: React.FC = () => {
         type: 'error',
         message:
           err instanceof Error ? err.message : 'Xuất bản sao lưu JSON thất bại.',
+      });
+    } finally {
+      setBusyVersionId(null);
+    }
+  };
+
+  const handleExportJsonBackupBundle = async (bundle: CombinedLocalityVersionBundle) => {
+    if (bundle.stateVersion && !bundle.ecovisVersion) {
+      await handleExportJsonBackup(bundle.stateVersion);
+      return;
+    }
+    if (bundle.ecovisVersion && !bundle.stateVersion) {
+      await handleExportJsonBackup(bundle.ecovisVersion);
+      return;
+    }
+    if (!bundle.stateVersion || !bundle.ecovisVersion) return;
+
+    setBusyVersionId(bundle.bundleId);
+    setActionBanner(null);
+    try {
+      const [stateBackup, ecovisBackup] = await Promise.all([
+        exportDatasetVersionBackupJson('state_price', bundle.stateVersion.versionId),
+        exportDatasetVersionBackupJson('ecovis', bundle.ecovisVersion.versionId),
+      ]);
+      const combinedPayload = {
+        exportedAt: new Date().toISOString(),
+        regionId: bundle.regionId,
+        regionLabel: bundle.regionLabel,
+        effectiveDate: bundle.effectiveDate,
+        state_price: stateBackup,
+        ecovis: ecovisBackup,
+      };
+      const regionSlug = bundle.regionId ?? 'khanh_hoa';
+      downloadJsonPayload(
+        `backup_${regionSlug}_${bundle.effectiveDate || 'all'}.json`,
+        combinedPayload
+      );
+      setActionBanner({
+        type: 'success',
+        message: `Đã xuất bản sao lưu JSON gộp của địa bàn ${bundle.shortRegionLabel} (Giá Nhà nước: ${stateBackup.records.length.toLocaleString('vi-VN')} dòng · ECOVIS: ${ecovisBackup.records.length.toLocaleString('vi-VN')} dòng).`,
+      });
+    } catch (err) {
+      setActionBanner({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Xuất bản sao lưu JSON theo địa bàn thất bại.',
       });
     } finally {
       setBusyVersionId(null);
@@ -805,6 +1281,30 @@ export const DataManagementModule: React.FC = () => {
           candidate.versionId !== deleteTarget.versionId && candidate.commitState === 'committed'
       )
     : [];
+
+  const bundleStateNeedsFallback = deleteBundleTarget
+    ? isVersionPhysicalPointer(deleteBundleTarget.stateVersion)
+    : false;
+  const bundleEcovisNeedsFallback = deleteBundleTarget
+    ? isVersionPhysicalPointer(deleteBundleTarget.ecovisVersion)
+    : false;
+  const bundleStateFallbackCandidates =
+    deleteBundleTarget?.stateVersion
+      ? (overview?.versions.state_price ?? []).filter(
+          (c) =>
+            c.versionId !== deleteBundleTarget.stateVersion!.versionId &&
+            c.commitState === 'committed'
+        )
+      : [];
+  const bundleEcovisFallbackCandidates =
+    deleteBundleTarget?.ecovisVersion
+      ? (overview?.versions.ecovis ?? []).filter(
+          (c) =>
+            c.versionId !== deleteBundleTarget.ecovisVersion!.versionId &&
+            c.commitState === 'committed'
+        )
+      : [];
+
   const totalStoredVersionsCount = ALL_DATASET_KINDS.reduce(
     (sum, kind) => sum + (overview?.versions[kind]?.length ?? 0),
     0
@@ -812,6 +1312,7 @@ export const DataManagementModule: React.FC = () => {
   const hasAnyActivePointer = ALL_DATASET_KINDS.some(
     (kind) => Boolean(overview?.activePointers[kind])
   );
+  const nonRegionalDatasetKinds: DatasetKind[] = ['market_survey', 'k_factor_rules'];
 
   return (
     <div className="space-y-6">
@@ -1649,7 +2150,7 @@ export const DataManagementModule: React.FC = () => {
         )}
       </section>
 
-      {/* 3. Version History, Rollback, JSON Backup & Safe Version Deletion (TASK 1) */}
+      {/* 3. Version History, Rollback, JSON Backup & Safe Version Deletion (Grouped by Locality for Giá Nhà nước & ECOVIS) */}
       <section className="banking-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -1658,7 +2159,7 @@ export const DataManagementModule: React.FC = () => {
               Phiên bản
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
-              Mỗi phiên bản được quản lý độc lập theo từng nhóm dữ liệu (Giá Nhà nước / ECOVIS) và từng địa bàn. Cập nhật hoặc khôi phục một địa bàn không ghi đè dữ liệu của các địa bàn khác.
+              Dữ liệu Giá Nhà nước và ECOVIS được gom chung theo từng địa bàn. Cập nhật, khôi phục hoặc xóa một địa bàn không ảnh hưởng đến dữ liệu của các địa bàn khác.
             </p>
           </div>
           {(totalStoredVersionsCount > 0 || hasAnyActivePointer) && (
@@ -1675,9 +2176,188 @@ export const DataManagementModule: React.FC = () => {
         </div>
 
         <div className="space-y-4 max-h-[420px] sm:max-h-[480px] lg:max-h-[540px] overflow-y-auto pr-1.5">
-          {ALL_DATASET_KINDS.map((kind) => {
+          {/* Unified Locality Tables for Giá Nhà nước + ECOVIS */}
+          {localityVersionGroups.length === 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[#4B5563]">
+                BẢNG GIÁ ĐẤT THEO ĐỊA BÀN (GIÁ NHÀ NƯỚC &amp; ECOVIS) (0)
+              </div>
+              <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-3.5 py-2.5 text-xs text-[#6B7280]">
+                Chưa có phiên bản Giá Nhà nước &amp; ECOVIS nào được lưu trên Cloud Firestore.
+              </div>
+            </div>
+          ) : (
+            localityVersionGroups.map((locGroup) => (
+              <div key={locGroup.groupKey} className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-[#0B5D3F] flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-[#09a463]" />
+                    <span>
+                      ĐỊA BÀN: {locGroup.shortRegionLabel} — GIÁ NHÀ NƯỚC &amp; ECOVIS (
+                      {locGroup.bundles.length})
+                    </span>
+                  </div>
+                </div>
+                <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9] overflow-hidden">
+                  {locGroup.bundles.map((bundle) => {
+                    const metaDetails = bundle.metaDetails;
+                    const sv = bundle.stateVersion;
+                    const ev = bundle.ecovisVersion;
+                    const isBusyRow =
+                      busyVersionId === bundle.bundleId ||
+                      (sv ? busyVersionId === sv.versionId : false) ||
+                      (ev ? busyVersionId === ev.versionId : false);
+                    const canSwitch =
+                      (sv !== null && sv.commitState === 'committed' && !sv.isActive) ||
+                      (ev !== null && ev.commitState === 'committed' && !ev.isActive);
+                    const hasStaging =
+                      sv?.commitState === 'staging' || ev?.commitState === 'staging';
+                    const hasCommitted =
+                      sv?.commitState === 'committed' || ev?.commitState === 'committed';
+                    const hasAnyActiveInCatalog = Boolean(
+                      overview?.activePointers.state_price || overview?.activePointers.ecovis
+                    );
+                    const combinedHeaderLabel =
+                      sv && ev
+                        ? `Giá Nhà nước & ECOVIS · ${locGroup.shortRegionLabel}${
+                            bundle.effectiveDate ? ` (${bundle.effectiveDate})` : ''
+                          }`
+                        : formatShortLocalityText(
+                            sv?.versionLabel ?? ev?.versionLabel ?? locGroup.shortRegionLabel
+                          );
+
+                    return (
+                      <div
+                        key={bundle.bundleId}
+                        className="p-3.5 bg-white flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-[#1F2429]">
+                              {combinedHeaderLabel}
+                            </span>
+                            <span className="text-[11px] font-medium text-[#374151] bg-[#F3F4F6] border border-[#E5E7EB] px-2 py-0.5 rounded">
+                              {formatShortLocalityLabel(metaDetails.regionLabel)}
+                            </span>
+                            {bundle.isActive && (
+                              <span className="text-[11px] font-semibold text-[#0B5D3F] bg-[#ECF7F2] border border-[#B8DEC9] px-2 py-0.5 rounded">
+                                Đang kích hoạt
+                              </span>
+                            )}
+                            {bundle.commitState !== 'committed' && (
+                              <span className="text-[11px] font-semibold text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded">
+                                {bundle.commitState === 'staging'
+                                  ? 'Staging (chưa xác nhận)'
+                                  : 'Aborted (đã hủy)'}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Combined State Price & ECOVIS metrics inside the single locality row */}
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            {sv && (
+                              <span className="inline-flex flex-wrap items-center gap-1.5 rounded border border-[#B8DEC9] bg-[#ECF7F2]/60 px-2.5 py-1 text-[#0B5D3F]">
+                                <strong className="font-semibold">Giá Nhà nước:</strong>
+                                <span>
+                                  {sv.verifiedRowCount.toLocaleString('vi-VN')}/
+                                  {sv.expectedRowCount.toLocaleString('vi-VN')} dòng (
+                                  {sv.spatialRecordsCount} GPS)
+                                </span>
+                                <span className="font-mono text-[11px] text-[#4B5563]">
+                                  · {sv.versionId}
+                                </span>
+                              </span>
+                            )}
+                            {ev && (
+                              <span className="inline-flex flex-wrap items-center gap-1.5 rounded border border-[#BFDBFE] bg-[#EFF6FF]/70 px-2.5 py-1 text-[#1D4ED8]">
+                                <strong className="font-semibold">ECOVIS:</strong>
+                                <span>
+                                  {ev.verifiedRowCount.toLocaleString('vi-VN')}/
+                                  {ev.expectedRowCount.toLocaleString('vi-VN')} dòng (
+                                  {ev.spatialRecordsCount} GPS)
+                                </span>
+                                <span className="font-mono text-[11px] text-[#4B5563]">
+                                  · {ev.versionId}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span>Hiệu lực: {bundle.effectiveDate || '—'}</span>
+                            <span>Nạp lúc: {formatDateTimeVi(bundle.importedAt)}</span>
+                            <span>Tệp: {bundle.sourceFileName || '—'}</span>
+                            <span>Người nạp: {bundle.importedByEmail || 'Admin'}</span>
+                          </div>
+
+                          {metaDetails.summaryBadge && (
+                            <div className="text-[11px] text-[#0B5D3F] font-medium">
+                              {metaDetails.modeLabel ? `${metaDetails.modeLabel} · ` : ''}
+                              {formatShortLocalityText(metaDetails.summaryBadge)}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canSwitch && (
+                            <button
+                              type="button"
+                              disabled={isBusyRow}
+                              onClick={() => void handleActivateOrRollbackBundle(bundle)}
+                              className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
+                            >
+                              {isBusyRow ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              )}
+                              {hasAnyActiveInCatalog ? 'Khôi phục phiên bản này' : 'Kích hoạt'}
+                            </button>
+                          )}
+                          {hasStaging && (
+                            <button
+                              type="button"
+                              disabled={isBusyRow}
+                              onClick={() => void handleAbortStagingBundle(bundle)}
+                              className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
+                            >
+                              Hủy staging
+                            </button>
+                          )}
+                          {hasCommitted && (
+                            <button
+                              type="button"
+                              disabled={isBusyRow}
+                              onClick={() => void handleExportJsonBackupBundle(bundle)}
+                              className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Xuất JSON
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusyRow || deletingVersion}
+                            onClick={() => openDeleteBundleConfirmation(bundle)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#FECACA] bg-white px-3 min-h-[34px] text-xs font-semibold text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Xóa dữ liệu
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+
+          {/* Other non-regional dataset kinds (Thị trường, Hệ số K) when they have versions */}
+          {nonRegionalDatasetKinds.map((kind) => {
             const list = overview?.versions[kind] ?? [];
             const hasPointerForKind = Boolean(overview?.activePointers[kind]);
+            if (list.length === 0 && !hasPointerForKind) return null;
             return (
               <div key={kind} className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1696,125 +2376,111 @@ export const DataManagementModule: React.FC = () => {
                     </button>
                   )}
                 </div>
-                {list.length === 0 ? (
-                  <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-3.5 py-2.5 text-xs text-[#6B7280]">
-                    Chưa có phiên bản nào được lưu trên Cloud Firestore cho nhóm này.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9] overflow-hidden">
-                    {list.map((ver) => {
-                      const isBusyRow = busyVersionId === ver.versionId;
-                      const canSwitch = ver.commitState === 'committed' && !ver.isActive;
-                      const metaDetails = parseVersionMetadataDetails(ver);
-                      return (
-                        <div
-                          key={ver.versionId}
-                          className="p-3.5 bg-white flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-semibold text-[#1F2429]">
-                                {formatShortLocalityText(ver.versionLabel)}
+                <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9] overflow-hidden">
+                  {list.map((ver) => {
+                    const isBusyRow = busyVersionId === ver.versionId;
+                    const canSwitch = ver.commitState === 'committed' && !ver.isActive;
+                    const metaDetails = parseVersionMetadataDetails(ver);
+                    return (
+                      <div
+                        key={ver.versionId}
+                        className="p-3.5 bg-white flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-[#1F2429]">
+                              {formatShortLocalityText(ver.versionLabel)}
+                            </span>
+                            <span className="text-[11px] font-medium text-[#374151] bg-[#F3F4F6] border border-[#E5E7EB] px-2 py-0.5 rounded">
+                              {formatShortLocalityLabel(metaDetails.regionLabel)}
+                            </span>
+                            {ver.isActive && (
+                              <span className="text-[11px] font-semibold text-[#0B5D3F] bg-[#ECF7F2] border border-[#B8DEC9] px-2 py-0.5 rounded">
+                                Đang kích hoạt
                               </span>
-                              <span className="text-[11px] font-medium text-[#374151] bg-[#F3F4F6] border border-[#E5E7EB] px-2 py-0.5 rounded">
-                                {formatShortLocalityLabel(metaDetails.regionLabel)}
+                            )}
+                            {ver.commitState !== 'committed' && (
+                              <span className="text-[11px] font-semibold text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded">
+                                {ver.commitState === 'staging'
+                                  ? 'Staging (chưa xác nhận)'
+                                  : 'Aborted (đã hủy)'}
                               </span>
-                              {ver.isActive && (
-                                <span className="text-[11px] font-semibold text-[#0B5D3F] bg-[#ECF7F2] border border-[#B8DEC9] px-2 py-0.5 rounded">
-                                  Đang kích hoạt
-                                </span>
-                              )}
-                              {ver.commitState !== 'committed' && (
-                                <span className="text-[11px] font-semibold text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded">
-                                  {ver.commitState === 'staging'
-                                    ? 'Staging (chưa xác nhận)'
-                                    : 'Aborted (đã hủy)'}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
-                              <span className="font-mono">{ver.versionId}</span>
-                              <span>
-                                {ver.verifiedRowCount.toLocaleString('vi-VN')}/
-                                {ver.expectedRowCount.toLocaleString('vi-VN')} dòng ({ver.spatialRecordsCount} GPS)
-                              </span>
-                              <span>Hiệu lực: {ver.effectiveDate}</span>
-                              <span>Nạp lúc: {formatDateTimeVi(ver.importedAt)}</span>
-                            </div>
-                            <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
-                              <span>Tệp: {ver.sourceFileName || '—'}</span>
-                              <span>Người nạp: {ver.importedByEmail || 'Admin'}</span>
-                              {ver.payloadChecksum && (
-                                <span className="font-mono">
-                                  SHA-256: {ver.payloadChecksum.slice(0, 12)}…
-                                </span>
-                              )}
-                            </div>
-                            {metaDetails.summaryBadge && (
-                              <div className="text-[11px] text-[#0B5D3F] font-medium">
-                                {metaDetails.modeLabel ? `${metaDetails.modeLabel} · ` : ''}
-                                {formatShortLocalityText(metaDetails.summaryBadge)}
-                              </div>
                             )}
                           </div>
-
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {canSwitch && (
-                              <button
-                                type="button"
-                                disabled={isBusyRow}
-                                onClick={() =>
-                                  void handleActivateOrRollback(
-                                    ver,
-                                    overview?.activePointers[kind] ? 'rollback' : 'activate'
-                                  )
-                                }
-                                className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
-                              >
-                                {isBusyRow ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                )}
-                                {overview?.activePointers[kind] ? 'Khôi phục phiên bản này' : 'Kích hoạt'}
-                              </button>
-                            )}
-                            {ver.commitState === 'staging' && (
-                              <button
-                                type="button"
-                                disabled={isBusyRow}
-                                onClick={() => void handleAbortStaging(ver)}
-                                className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
-                              >
-                                Hủy staging
-                              </button>
-                            )}
-                            {ver.commitState === 'committed' && (
-                              <button
-                                type="button"
-                                disabled={isBusyRow}
-                                onClick={() => void handleExportJsonBackup(ver)}
-                                className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                                Xuất JSON
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={isBusyRow || deletingVersion}
-                              onClick={() => openDeleteConfirmation(ver)}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#FECACA] bg-white px-3 min-h-[34px] text-xs font-semibold text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50 cursor-pointer transition-colors"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Xóa dữ liệu
-                            </button>
+                          <div className="text-xs text-[#4B5563] flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span className="font-mono">{ver.versionId}</span>
+                            <span>
+                              {ver.verifiedRowCount.toLocaleString('vi-VN')}/
+                              {ver.expectedRowCount.toLocaleString('vi-VN')} dòng (
+                              {ver.spatialRecordsCount} GPS)
+                            </span>
+                            <span>Hiệu lực: {ver.effectiveDate}</span>
+                            <span>Nạp lúc: {formatDateTimeVi(ver.importedAt)}</span>
+                          </div>
+                          <div className="text-[11px] text-[#6B7280] flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span>Tệp: {ver.sourceFileName || '—'}</span>
+                            <span>Người nạp: {ver.importedByEmail || 'Admin'}</span>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canSwitch && (
+                            <button
+                              type="button"
+                              disabled={isBusyRow}
+                              onClick={() =>
+                                void handleActivateOrRollback(
+                                  ver,
+                                  overview?.activePointers[kind] ? 'rollback' : 'activate'
+                                )
+                              }
+                              className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
+                            >
+                              {isBusyRow ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              )}
+                              {overview?.activePointers[kind]
+                                ? 'Khôi phục phiên bản này'
+                                : 'Kích hoạt'}
+                            </button>
+                          )}
+                          {ver.commitState === 'staging' && (
+                            <button
+                              type="button"
+                              disabled={isBusyRow}
+                              onClick={() => void handleAbortStaging(ver)}
+                              className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
+                            >
+                              Hủy staging
+                            </button>
+                          )}
+                          {ver.commitState === 'committed' && (
+                            <button
+                              type="button"
+                              disabled={isBusyRow}
+                              onClick={() => void handleExportJsonBackup(ver)}
+                              className="banking-btn-secondary !min-h-[34px] !px-3 !text-xs"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Xuất JSON
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusyRow || deletingVersion}
+                            onClick={() => openDeleteConfirmation(ver)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#FECACA] bg-white px-3 min-h-[34px] text-xs font-semibold text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Xóa dữ liệu
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
@@ -2005,8 +2671,8 @@ export const DataManagementModule: React.FC = () => {
         )}
       </section>
 
-      {/* Safe Single-Version Deletion Confirmation Modal (TASK 1) */}
-      {deleteTarget && deleteTargetDetails && (
+      {/* Safe Single-Version or Combined Locality Bundle Deletion Confirmation Modal (TASK 1) */}
+      {((deleteTarget && deleteTargetDetails) || deleteBundleTarget) && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2033,112 +2699,251 @@ export const DataManagementModule: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-5 space-y-4 text-xs text-[#374151]">
-              <p className="leading-relaxed">
-                Thao tác này chỉ xóa duy nhất phiên bản được chọn bên dưới cùng các bản ghi giá đất thuộc phiên bản đó. Không ảnh hưởng đến các phiên bản khác hoặc nhóm dữ liệu khác.
-              </p>
+            {deleteBundleTarget ? (
+              <div className="p-5 space-y-4 text-xs text-[#374151]">
+                <p className="leading-relaxed">
+                  Thao tác này sẽ xóa đồng bộ cả dữ liệu <strong>Giá Nhà nước</strong> và{' '}
+                  <strong>ECOVIS</strong> thuộc phiên bản địa bàn{' '}
+                  <strong>{deleteBundleTarget.shortRegionLabel}</strong> được chọn bên dưới.
+                </p>
 
-              <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3.5 space-y-1.5">
-                <div className="flex justify-between gap-2">
-                  <span className="text-[#6B7280]">Tên phiên bản:</span>
-                  <span className="font-semibold text-[#1F2429] text-right">
-                    {formatShortLocalityText(deleteTarget.versionLabel)}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-[#6B7280]">Mã phiên bản:</span>
-                  <span className="font-mono text-[#1F2429]">{deleteTarget.versionId}</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-[#6B7280]">Địa bàn:</span>
-                  <span className="font-semibold text-[#1F2429]">
-                    {formatShortLocalityLabel(deleteTargetDetails.regionLabel)}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-[#6B7280]">Loại dữ liệu:</span>
-                  <span className="font-semibold text-[#1F2429]">
-                    {getKindLabel(deleteTarget.datasetKind)}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-[#6B7280]">Số bản ghi:</span>
-                  <span className="font-mono text-[#1F2429]">
-                    {deleteTarget.verifiedRowCount.toLocaleString('vi-VN')}/
-                    {deleteTarget.expectedRowCount.toLocaleString('vi-VN')} dòng
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-[#6B7280]">Thời điểm nạp:</span>
-                  <span className="font-mono text-[#1F2429]">
-                    {formatDateTimeVi(deleteTarget.importedAt)}
-                  </span>
-                </div>
-              </div>
-
-              {deleteTargetRequiresPointerFallback && (
-                <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] p-3.5 space-y-2.5 text-[#92400E]">
-                  <div className="font-semibold flex items-center gap-1.5">
-                    <ShieldAlert className="h-4 w-4 shrink-0" />
-                    Cảnh báo ảnh hưởng: Phiên bản này đang được kích hoạt tra cứu công khai
+                <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3.5 space-y-1.5">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#6B7280]">Địa bàn:</span>
+                    <span className="font-semibold text-[#1F2429]">
+                      {deleteBundleTarget.shortRegionLabel}
+                    </span>
                   </div>
-                  {deleteFallbackCandidates.length > 0 ? (
-                    <div className="space-y-1.5">
-                      <p className="leading-relaxed">
-                        Chọn phiên bản thay thế để chuyển dữ liệu hiện hành trước khi xóa, hoặc chọn gỡ kích hoạt để xóa sạch:
-                      </p>
-                      <select
-                        value={deleteFallbackVersionId}
-                        onChange={(e) => setDeleteFallbackVersionId(e.target.value)}
-                        disabled={deletingVersion}
-                        className="banking-input bg-white text-[#1F2429]"
-                      >
-                        {deleteFallbackCandidates.map((cand) => (
-                          <option key={cand.versionId} value={cand.versionId}>
-                            {cand.versionLabel} ({cand.verifiedRowCount} dòng · {cand.effectiveDate})
-                          </option>
-                        ))}
-                        <option value={DEACTIVATE_NO_FALLBACK_VALUE}>
-                          Không chuyển sang phiên bản khác (gỡ kích hoạt và xóa sạch phiên bản này)
-                        </option>
-                      </select>
+                  {deleteBundleTarget.stateVersion && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">Giá Nhà nước:</span>
+                      <span className="font-mono text-[#0B5D3F]">
+                        {deleteBundleTarget.stateVersion.versionId} (
+                        {deleteBundleTarget.stateVersion.verifiedRowCount.toLocaleString('vi-VN')}{' '}
+                        dòng)
+                      </span>
                     </div>
-                  ) : (
-                    <p className="leading-relaxed">
-                      Đây là phiên bản đã xác nhận <strong>duy nhất</strong> đang kích hoạt cho nhóm{' '}
-                      <strong>{getKindLabel(deleteTarget.datasetKind)}</strong>. Khi xác nhận xóa, hệ thống sẽ gỡ kích hoạt nhóm dữ liệu này và xóa sạch toàn bộ bản ghi của phiên bản.
-                    </p>
                   )}
+                  {deleteBundleTarget.ecovisVersion && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">ECOVIS:</span>
+                      <span className="font-mono text-[#1D4ED8]">
+                        {deleteBundleTarget.ecovisVersion.versionId} (
+                        {deleteBundleTarget.ecovisVersion.verifiedRowCount.toLocaleString('vi-VN')}{' '}
+                        dòng)
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#6B7280]">Thời điểm nạp:</span>
+                    <span className="font-mono text-[#1F2429]">
+                      {formatDateTimeVi(deleteBundleTarget.importedAt)}
+                    </span>
+                  </div>
                 </div>
-              )}
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E5E9]">
-                <button
-                  type="button"
-                  disabled={deletingVersion}
-                  onClick={closeDeleteConfirmation}
-                  className="banking-btn-secondary !min-h-[38px] !px-4 !text-xs"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    deletingVersion ||
-                    (deleteTargetRequiresPointerFallback && !deleteFallbackVersionId)
-                  }
-                  onClick={() => void handleConfirmDeleteVersion()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#DC2626] px-4 min-h-[38px] text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer transition-colors"
-                >
-                  {deletingVersion ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
-                  )}
-                  <span>{deletingVersion ? 'Đang xóa dữ liệu...' : 'Xác nhận xóa dữ liệu'}</span>
-                </button>
+                {(bundleStateNeedsFallback || bundleEcovisNeedsFallback) && (
+                  <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] p-3.5 space-y-3 text-[#92400E]">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <ShieldAlert className="h-4 w-4 shrink-0" />
+                      Cảnh báo ảnh hưởng: Phiên bản địa bàn này đang kích hoạt tra cứu công khai
+                    </div>
+
+                    {bundleStateNeedsFallback && (
+                      <div className="space-y-1">
+                        <div className="font-medium">Giá Nhà nước khi xóa phiên bản hiện hành:</div>
+                        {bundleStateFallbackCandidates.length > 0 ? (
+                          <select
+                            value={deleteFallbackVersionId}
+                            onChange={(e) => setDeleteFallbackVersionId(e.target.value)}
+                            disabled={deletingVersion}
+                            className="banking-input bg-white text-[#1F2429]"
+                          >
+                            {bundleStateFallbackCandidates.map((cand) => (
+                              <option key={cand.versionId} value={cand.versionId}>
+                                Chuyển sang: {cand.versionLabel} ({cand.verifiedRowCount} dòng)
+                              </option>
+                            ))}
+                            <option value={DEACTIVATE_NO_FALLBACK_VALUE}>
+                              Không chuyển sang phiên bản khác (gỡ kích hoạt và xóa sạch)
+                            </option>
+                          </select>
+                        ) : (
+                          <p>
+                            Đây là phiên bản Giá Nhà nước duy nhất — hệ thống sẽ gỡ kích hoạt và xóa sạch bản ghi.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {bundleEcovisNeedsFallback && (
+                      <div className="space-y-1">
+                        <div className="font-medium">ECOVIS khi xóa phiên bản hiện hành:</div>
+                        {bundleEcovisFallbackCandidates.length > 0 ? (
+                          <select
+                            value={deleteEcovisFallbackVersionId}
+                            onChange={(e) => setDeleteEcovisFallbackVersionId(e.target.value)}
+                            disabled={deletingVersion}
+                            className="banking-input bg-white text-[#1F2429]"
+                          >
+                            {bundleEcovisFallbackCandidates.map((cand) => (
+                              <option key={cand.versionId} value={cand.versionId}>
+                                Chuyển sang: {cand.versionLabel} ({cand.verifiedRowCount} dòng)
+                              </option>
+                            ))}
+                            <option value={DEACTIVATE_NO_FALLBACK_VALUE}>
+                              Không chuyển sang phiên bản khác (gỡ kích hoạt và xóa sạch)
+                            </option>
+                          </select>
+                        ) : (
+                          <p>
+                            Đây là phiên bản ECOVIS duy nhất — hệ thống sẽ gỡ kích hoạt và xóa sạch bản ghi.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E5E9]">
+                  <button
+                    type="button"
+                    disabled={deletingVersion}
+                    onClick={closeDeleteConfirmation}
+                    className="banking-btn-secondary !min-h-[38px] !px-4 !text-xs"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      deletingVersion ||
+                      (bundleStateNeedsFallback && !deleteFallbackVersionId) ||
+                      (bundleEcovisNeedsFallback && !deleteEcovisFallbackVersionId)
+                    }
+                    onClick={() => void handleConfirmDeleteVersion()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#DC2626] px-4 min-h-[38px] text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer transition-colors"
+                  >
+                    {deletingVersion ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>{deletingVersion ? 'Đang xóa dữ liệu...' : 'Xác nhận xóa dữ liệu'}</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            ) : (
+              deleteTarget &&
+              deleteTargetDetails && (
+                <div className="p-5 space-y-4 text-xs text-[#374151]">
+                  <p className="leading-relaxed">
+                    Thao tác này chỉ xóa duy nhất phiên bản được chọn bên dưới cùng các bản ghi giá đất thuộc phiên bản đó. Không ảnh hưởng đến các phiên bản khác hoặc nhóm dữ liệu khác.
+                  </p>
+
+                  <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3.5 space-y-1.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">Tên phiên bản:</span>
+                      <span className="font-semibold text-[#1F2429] text-right">
+                        {formatShortLocalityText(deleteTarget.versionLabel)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">Mã phiên bản:</span>
+                      <span className="font-mono text-[#1F2429]">{deleteTarget.versionId}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">Địa bàn:</span>
+                      <span className="font-semibold text-[#1F2429]">
+                        {formatShortLocalityLabel(deleteTargetDetails.regionLabel)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">Loại dữ liệu:</span>
+                      <span className="font-semibold text-[#1F2429]">
+                        {getKindLabel(deleteTarget.datasetKind)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">Số bản ghi:</span>
+                      <span className="font-mono text-[#1F2429]">
+                        {deleteTarget.verifiedRowCount.toLocaleString('vi-VN')}/
+                        {deleteTarget.expectedRowCount.toLocaleString('vi-VN')} dòng
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#6B7280]">Thời điểm nạp:</span>
+                      <span className="font-mono text-[#1F2429]">
+                        {formatDateTimeVi(deleteTarget.importedAt)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {deleteTargetRequiresPointerFallback && (
+                    <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] p-3.5 space-y-2.5 text-[#92400E]">
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <ShieldAlert className="h-4 w-4 shrink-0" />
+                        Cảnh báo ảnh hưởng: Phiên bản này đang được kích hoạt tra cứu công khai
+                      </div>
+                      {deleteFallbackCandidates.length > 0 ? (
+                        <div className="space-y-1.5">
+                          <p className="leading-relaxed">
+                            Chọn phiên bản thay thế để chuyển dữ liệu hiện hành trước khi xóa, hoặc chọn gỡ kích hoạt để xóa sạch:
+                          </p>
+                          <select
+                            value={deleteFallbackVersionId}
+                            onChange={(e) => setDeleteFallbackVersionId(e.target.value)}
+                            disabled={deletingVersion}
+                            className="banking-input bg-white text-[#1F2429]"
+                          >
+                            {deleteFallbackCandidates.map((cand) => (
+                              <option key={cand.versionId} value={cand.versionId}>
+                                {cand.versionLabel} ({cand.verifiedRowCount} dòng · {cand.effectiveDate})
+                              </option>
+                            ))}
+                            <option value={DEACTIVATE_NO_FALLBACK_VALUE}>
+                              Không chuyển sang phiên bản khác (gỡ kích hoạt và xóa sạch phiên bản này)
+                            </option>
+                          </select>
+                        </div>
+                      ) : (
+                        <p className="leading-relaxed">
+                          Đây là phiên bản đã xác nhận <strong>duy nhất</strong> đang kích hoạt cho nhóm{' '}
+                          <strong>{getKindLabel(deleteTarget.datasetKind)}</strong>. Khi xác nhận xóa, hệ thống sẽ gỡ kích hoạt nhóm dữ liệu này và xóa sạch toàn bộ bản ghi của phiên bản.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E5E9]">
+                    <button
+                      type="button"
+                      disabled={deletingVersion}
+                      onClick={closeDeleteConfirmation}
+                      className="banking-btn-secondary !min-h-[38px] !px-4 !text-xs"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        deletingVersion ||
+                        (deleteTargetRequiresPointerFallback && !deleteFallbackVersionId)
+                      }
+                      onClick={() => void handleConfirmDeleteVersion()}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#DC2626] px-4 min-h-[38px] text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer transition-colors"
+                    >
+                      {deletingVersion ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>{deletingVersion ? 'Đang xóa dữ liệu...' : 'Xác nhận xóa dữ liệu'}</span>
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
           </div>
         </div>
       )}
