@@ -2352,12 +2352,11 @@ async function runGate22Verification(): Promise<void> {
       !marketWebSearchSourceFor227.includes('window.open(') &&
       !marketWebSearchSourceFor227.includes('fetch(') &&
       parcelCardSourceFor227.includes('rel="noopener noreferrer"') &&
-      parcelCardSourceFor227.includes('Mở kết quả tìm kiếm') &&
-      parcelCardSourceFor227.includes('Tìm kiếm giá thị trường trên web') &&
+      !parcelCardSourceFor227.includes('Tìm kiếm giá thị trường trên web') &&
       idxStateTitle227 > 0 &&
       idxEcovisTitle227 > idxStateTitle227 &&
       idxMarketTitle227 > idxEcovisTitle227,
-    `2.2.7-3 Mọi link tìm kiếm web dùng HTTPS an toàn, mở bằng <a target="_blank" rel="noopener noreferrer">, không auto-popup, không fetch HTML trực tiếp và giữ GIÁ THỊ TRƯỜNG bên dưới KHẢO SÁT ECOVIS`
+    `2.2.7-3 Đã gỡ chức năng "Tìm kiếm giá thị trường trên web" khỏi giao diện kết quả, giữ liên kết ngoài an toàn với rel="noopener noreferrer", không auto-popup và giữ GIÁ THỊ TRƯỜNG bên dưới KHẢO SÁT ECOVIS`
   );
 
   // 2.2.7-4: Blocked sources (Facebook, Batdongsan, Guland) never falsely report scraped live data
@@ -3687,7 +3686,6 @@ async function runGate22Verification(): Promise<void> {
   const idxMarket227 = segmentPriceTablesSlice.indexOf('<span>GIÁ THỊ TRƯỜNG (THAM KHẢO)</span>');
   const idxOpenSourceLink227 = segmentPriceTablesSlice.indexOf('Mở nguồn');
   const idxEmptyMarket227 = segmentPriceTablesSlice.indexOf('EMPTY_MARKET_REFERENCE_TEXT');
-  const idxWebSearch227 = segmentPriceTablesSlice.indexOf('Tìm kiếm giá thị trường trên web');
 
   assert(
     bankingCardOccurrences === 1 &&
@@ -3725,7 +3723,7 @@ async function runGate22Verification(): Promise<void> {
   assert(
     idxMarket227 < idxOpenSourceLink227 &&
       idxOpenSourceLink227 < idxEmptyMarket227 &&
-      idxEmptyMarket227 < idxWebSearch227 &&
+      !parcelCardSrc227.includes('Tìm kiếm giá thị trường trên web') &&
       !parcelCardSrc227.includes('Nguồn dữ liệu thị trường Admin đã cấu hình') &&
       parcelCardSrc227.includes('{src.reason}') &&
       marketSourcesEvaluatedWithZeroListings.configuredSourceStatuses.length === 3 &&
@@ -3737,7 +3735,7 @@ async function runGate22Verification(): Promise<void> {
           s.reason.length > 0
       ) &&
       marketSourcesEvaluatedWhenEmptyConfig.configuredSourceStatuses.length === 0,
-    '2.2.7-4 & 2.2.8-4 Phần GIÁ THỊ TRƯỜNG (THAM KHẢO): bỏ dòng "Nguồn dữ liệu thị trường Admin đã cấu hình (N)" trên giao diện nhưng giữ nguyên danh sách nguồn, nút Mở nguồn, trạng thái nguồn và empty state'
+    '2.2.7-4 & 2.2.8-4 Phần GIÁ THỊ TRƯỜNG (THAM KHẢO): giữ danh sách nguồn Admin đã cấu hình, nút Mở nguồn, trạng thái nguồn và empty state; bỏ chức năng tìm kiếm giá thị trường trên web'
   );
 
   // ---------------------------------------------------------------------------
@@ -3802,8 +3800,9 @@ async function runGate22Verification(): Promise<void> {
     },
   ];
 
-  // 2A. Resolve from verified anchor
-  const geocodeFromAnchor = await geocodeManualAddressInKhanhHoa(
+  // 2A. Strict Nominatim geocoding: NEVER infers from local anchors/dataset records and NEVER mixes legacy into current address queries
+  const capturedCurrentQueries: string[] = [];
+  const geocodeCurrentStrict = await geocodeManualAddressInKhanhHoa(
     {
       streetName: 'Lê Duẩn',
       wardCommune: 'Thị trấn Tô Hạp',
@@ -3813,40 +3812,60 @@ async function runGate22Verification(): Promise<void> {
     {
       verifiedAnchors: sampleGeocoderAnchors,
       datasetRecords: sampleGeocoderDatasetRecords,
-      nominatimSearchFn: async () => {
-        throw new Error('Should not call Nominatim when verified anchor matches');
+      nominatimSearchFn: async (q) => {
+        capturedCurrentQueries.push(q);
+        return {
+          ok: true,
+          errorMessage: null,
+          fromCache: false,
+          candidates: [
+            {
+              id: 'nom_ks_leduan_1',
+              lat: 12.006,
+              lng: 108.9413,
+              label: q,
+              detail: 'Xã Khánh Sơn, Tỉnh Khánh Hòa',
+              source: 'nominatim_poi',
+              confidence: 'high',
+            },
+          ],
+        };
       },
     }
   );
 
-  // 2B. Resolve from OpenStreetMap Nominatim when no local anchor/record has coordinates
+  // 2B. Resolve legacy address strictly from user-entered legacy fields when currentAdminUnit is empty
+  const capturedLegacyQueries: string[] = [];
   const geocodeFromNominatim = await geocodeManualAddressInKhanhHoa(
     {
       streetName: 'Thái Nguyên',
       wardCommune: 'Phường Phước Tân',
       districtCity: 'Thành phố Nha Trang',
-      currentAdminUnit: 'Phường Nha Trang',
+      currentAdminUnit: '',
     },
     {
-      verifiedAnchors: [],
-      datasetRecords: [],
-      nominatimSearchFn: async () => ({
-        ok: true,
-        errorMessage: null,
-        fromCache: false,
-        candidates: [
-          {
-            id: 'nom_nt_thainguyen_1',
-            lat: 12.24512,
-            lng: 109.19123,
-            label:
-              'Đường Thái Nguyên, Phường Phước Tân, Thành phố Nha Trang, Tỉnh Khánh Hòa, Việt Nam',
-            detail: 'Phường Phước Tân, Thành phố Nha Trang, Tỉnh Khánh Hòa',
-            source: 'nominatim_poi',
-            confidence: 'medium',
-          },
-        ],
-      }),
+      verifiedAnchors: sampleGeocoderAnchors,
+      datasetRecords: sampleGeocoderDatasetRecords,
+      nominatimSearchFn: async (q) => {
+        capturedLegacyQueries.push(q);
+        return {
+          ok: true,
+          errorMessage: null,
+          fromCache: false,
+          candidates: [
+            {
+              id: 'nom_nt_thainguyen_1',
+              lat: 12.24512,
+              lng: 109.19123,
+              label:
+                'Đường Thái Nguyên, Phường Phước Tân, Thành phố Nha Trang, Tỉnh Khánh Hòa, Việt Nam',
+              detail: 'Phường Phước Tân, Thành phố Nha Trang, Tỉnh Khánh Hòa',
+              source: 'nominatim_poi',
+              confidence: 'medium',
+            },
+          ],
+        };
+      },
     }
   );
 
@@ -3882,11 +3901,17 @@ async function runGate22Verification(): Promise<void> {
     }
   );
 
-  const geocodeQueriesBuilt = buildManualAddressGeocodeQueries({
+  const geocodeQueriesCurrentOnly = buildManualAddressGeocodeQueries({
     currentAdminUnit: 'Xã Khánh Sơn',
     streetName: 'Lê Duẩn',
     wardCommune: 'Thị trấn Tô Hạp',
     districtCity: 'Huyện Khánh Sơn',
+  });
+  const geocodeQueriesLegacyOnly = buildManualAddressGeocodeQueries({
+    currentAdminUnit: '',
+    streetName: 'Thái Nguyên',
+    wardCommune: 'Phường Phước Tân',
+    districtCity: 'Thành phố Nha Trang',
   });
   const manualAddressKeyStable =
     buildManualAddressKey({
@@ -3901,12 +3926,17 @@ async function runGate22Verification(): Promise<void> {
     });
 
   assert(
-    geocodeFromAnchor.status === 'resolved' &&
-      geocodeFromAnchor.provider === 'verified_anchor' &&
-      geocodeFromAnchor.latitude !== null &&
-      Math.abs(geocodeFromAnchor.latitude - 12.006) < 0.001 &&
+    geocodeCurrentStrict.status === 'resolved' &&
+      geocodeCurrentStrict.provider === 'nominatim_osm' &&
+      capturedCurrentQueries.length === 1 &&
+      capturedCurrentQueries[0] === 'Lê Duẩn, Xã Khánh Sơn, Tỉnh Khánh Hòa' &&
+      geocodeQueriesCurrentOnly.every(
+        (q) => !q.includes('Thị trấn Tô Hạp') && !q.includes('Huyện Khánh Sơn')
+      ) &&
       geocodeFromNominatim.status === 'resolved' &&
       geocodeFromNominatim.provider === 'nominatim_osm' &&
+      capturedLegacyQueries[0] === 'Thái Nguyên, Phường Phước Tân, Thành phố Nha Trang, Tỉnh Khánh Hòa' &&
+      geocodeQueriesLegacyOnly.every((q) => q.includes('Phường Phước Tân') && q.includes('Thành phố Nha Trang')) &&
       geocodeFromNominatim.latitude === 12.24512 &&
       geocodeFromNominatim.longitude === 109.19123 &&
       geocodeNotFound.status === 'not_found' &&
@@ -3915,9 +3945,8 @@ async function runGate22Verification(): Promise<void> {
       geocodeAborted.status === 'error' &&
       geocodeAborted.latitude === null &&
       geocodeAborted.longitude === null &&
-      geocodeQueriesBuilt.length >= 2 &&
       manualAddressKeyStable,
-    '2.2.8-2 Nhập địa chỉ thủ công -> Geocoding & Bản đồ: trả về tọa độ hợp lệ (Anchor / Dataset / OSM Nominatim), không tự tạo tọa độ giả khi không tìm thấy, và hủy request cũ bằng AbortController khi nhập liên tiếp'
+    '2.2.8-2 Nhập địa chỉ thủ công -> Geocoding & Bản đồ: chỉ dùng đúng tên đường & xã/phường người dùng nhập gửi OSM Nominatim (không suy diễn từ anchor/dataset, không trộn địa chỉ cũ vào địa chỉ mới), không tạo tọa độ giả và hủy request cũ bằng AbortController'
   );
 
 
@@ -4172,8 +4201,22 @@ async function runGate22Verification(): Promise<void> {
       wardCommune: '',
     },
     {
-      verifiedAnchors: sampleGeocoderAnchors,
-      datasetRecords: [],
+      nominatimSearchFn: async (q) => ({
+        ok: true,
+        errorMessage: null,
+        fromCache: false,
+        candidates: [
+          {
+            id: 'nom_addr_a',
+            lat: 12.006,
+            lng: 108.9413,
+            label: q,
+            detail: 'Xã Khánh Sơn, Tỉnh Khánh Hòa',
+            source: 'nominatim_poi',
+            confidence: 'high',
+          },
+        ],
+      }),
     }
   );
   const geocodeAddrB = await geocodeManualAddressInKhanhHoa(
@@ -4184,8 +4227,22 @@ async function runGate22Verification(): Promise<void> {
       wardCommune: '',
     },
     {
-      verifiedAnchors: sampleGeocoderAnchors,
-      datasetRecords: sampleGeocoderDatasetRecords,
+      nominatimSearchFn: async (q) => ({
+        ok: true,
+        errorMessage: null,
+        fromCache: false,
+        candidates: [
+          {
+            id: 'nom_addr_b',
+            lat: 12.2388,
+            lng: 109.1967,
+            label: q,
+            detail: 'Phường Nha Trang, Tỉnh Khánh Hòa',
+            source: 'nominatim_poi',
+            confidence: 'high',
+          },
+        ],
+      }),
     }
   );
   const keyA = buildManualAddressKey({
@@ -4200,10 +4257,12 @@ async function runGate22Verification(): Promise<void> {
     keyA !== keyB &&
       geocodeAddrA.status === 'resolved' &&
       geocodeAddrB.status === 'resolved' &&
+      geocodeAddrA.queryUsed === 'Lê Duẩn, Xã Khánh Sơn, Tỉnh Khánh Hòa' &&
+      geocodeAddrB.queryUsed === 'Trần Phú, Phường Nha Trang, Tỉnh Khánh Hòa' &&
       geocodeAddrA.latitude !== geocodeAddrB.latitude &&
       geocodeAddrB.latitude === 12.2388 &&
       geocodeAddrB.longitude === 109.1967,
-    '2.2.9-Test 3 Change Current Address Repeatedly: changing from Current Address A to Current Address B invalidates Address A key and updates coordinates to Address B with zero legacy field auto-fill'
+    '2.2.9-Test 3 Change Current Address Repeatedly: changing from Current Address A to Current Address B invalidates Address A key and updates coordinates to Address B strictly via user-entered address with zero legacy field auto-fill'
   );
 
   // TEST 4: Street Name Exists in Multiple Areas (Must NOT match wrong locality or auto-fill legacy locality)
@@ -4443,6 +4502,28 @@ async function runGate22Verification(): Promise<void> {
       quickLookupSrc229.includes('manualGeocodeReqIdRef.current') &&
       quickLookupSrc229.includes('manualGeocodeState.addressKey === currentManualAddressKey'),
     '2.2.9-Test 11 Rapid Input / Stale Request Protection: aborts in-flight geocode request on input change and guards state against stale addressKey'
+  );
+
+  // TEST 12: 5 Requested UI & Strict Geocoding Refinements
+  const closeManualCount = (quickLookupSrc229.match(/Đóng nhập thủ công/g) ?? []).length;
+  const legacyOnlyWardQueries = buildManualAddressGeocodeQueries({
+    wardCommune: 'Thị trấn Tô Hạp',
+    streetName: 'Lê Duẩn',
+  });
+  const legacyOnlyDistrictQueries = buildManualAddressGeocodeQueries({
+    districtCity: 'Huyện Diên Khánh',
+  });
+  assert(
+    closeManualCount === 1 &&
+      !parcelCardSrc229.includes('Tìm kiếm giá thị trường trên web') &&
+      LAND_POSITION_EXPLANATION.title === 'Giải thích vị trí đất' &&
+      !parcelCardSrc229.includes('Thuyết minh nguyên tắc xác định vị trí đất') &&
+      quickLookupSrc229.includes('const [showLegacyAddressInputs, setShowLegacyAddressInputs] = useState(false);') &&
+      quickLookupSrc229.includes('aria-controls="lookup-legacy-address-panel"') &&
+      quickLookupSrc229.includes('Nhập địa chỉ cũ (trước 01/07/2025)') &&
+      legacyOnlyWardQueries[0] === 'Lê Duẩn, Thị trấn Tô Hạp, Tỉnh Khánh Hòa' &&
+      legacyOnlyDistrictQueries[0] === 'Huyện Diên Khánh, Tỉnh Khánh Hòa',
+    '2.2.9-Test 12 UI & Strict Geocoding Refinements: bỏ nút Đóng nhập thủ công dư cạnh Định vị bản đồ, bỏ Tìm kiếm giá thị trường trên web, đổi thành Giải thích vị trí đất, ẩn mặc định khung địa chỉ cũ dưới nút mũi tên xổ xuống và chỉ geocode đúng nội dung người dùng nhập'
   );
 
   console.log('\n==================================================================');

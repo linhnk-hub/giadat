@@ -1,27 +1,24 @@
 /**
- * Manual Address Forward Geocoder (Gate 2.2.8 — Task 2)
+ * Manual Address Forward Geocoder
  *
- * Resolves a manually entered Khánh Hòa address (street, ward/commune, current admin unit, district)
- * into verified map coordinates WITHOUT fabricating coordinates or switching map providers:
- *   1. Local Admin-verified road segment anchors (instant, grounded, zero network calls)
- *   2. Active dataset records that already carry verified coordinates in Khánh Hòa
- *   3. Existing free OpenStreetMap Nominatim provider (`searchNominatimKhanhHoaCandidatesDetailed`)
- *      scoped strictly to Khánh Hòa bounds and validated via `validateCoordinateForKhanhHoa`.
- *
- * When coordinates cannot be determined reliably:
- *   - Returns `status: 'not_found'` (or `'error'`) with `latitude: null, longitude: null`.
- *   - NEVER fabricates fallback coordinates or places a marker at a wrong location.
+ * Resolves a manually entered Khánh Hòa address into verified map coordinates
+ * strictly from the user-entered text via OpenStreetMap Nominatim:
+ * - If the user enters the current post-01/07/2025 address (`currentAdminUnit` and/or `streetName`),
+ *   queries use ONLY the user-entered street and current ward/commune/special zone (+ Khánh Hòa),
+ *   NEVER injecting legacy district/ward values and NEVER inferring coordinates from local anchors
+ *   or dataset records.
+ * - If the user enters a legacy pre-01/07/2025 address (`districtCity` and/or `wardCommune` and/or
+ *   `streetName`) without `currentAdminUnit`, queries use ONLY the user-entered street, legacy ward,
+ *   and legacy district (+ Khánh Hòa), NEVER inferring unentered localities or bridging to other records.
+ * - Validates returned coordinates are inside Khánh Hòa via `validateCoordinateForKhanhHoa`.
+ * - NEVER fabricates fallback coordinates or places a marker at an inferred location.
  */
 
-import {
-  resolveCurrentUnitToLegacyBridge,
-} from '../constants/khanhHoaAdminUnitsCurrent';
 import {
   isValidCoordinatePair,
   normalizeVietnameseText,
 } from './formatters';
 import {
-  stripAdminPrefix,
   validateCoordinateForKhanhHoa,
 } from './geoLookup';
 import {
@@ -38,8 +35,6 @@ export type ManualAddressGeocodeStatus =
   | 'error';
 
 export type ManualAddressGeocodeProvider =
-  | 'verified_anchor'
-  | 'dataset_record'
   | 'nominatim_osm'
   | 'none';
 
@@ -72,7 +67,9 @@ export interface SpatialDatasetHintRecord {
 
 export interface ManualAddressGeocodeOptions {
   signal?: AbortSignal;
+  /** @deprecated Ignored to ensure strict user-entered address geocoding without inference. */
   verifiedAnchors?: readonly VerifiedSegmentAnchor[];
+  /** @deprecated Ignored to ensure strict user-entered address geocoding without inference. */
   datasetRecords?: readonly SpatialDatasetHintRecord[];
   nominatimSearchFn?: (
     queryText: string,
@@ -92,14 +89,6 @@ function cleanAddressPart(raw?: string | null): string {
   return trimmed;
 }
 
-function looseMatchLocation(a?: string | null, b?: string | null): boolean {
-  const na = stripAdminPrefix(a || '');
-  const nb = stripAdminPrefix(b || '');
-  if (!na || !nb) return false;
-  if (na === nb) return true;
-  return na.length >= 3 && nb.length >= 3 && (na.includes(nb) || nb.includes(na));
-}
-
 function isKhanhHoaCoordinate(lat: number | null | undefined, lng: number | null | undefined): boolean {
   if (!isValidCoordinatePair(lat ?? null, lng ?? null)) return false;
   const check = validateCoordinateForKhanhHoa(lat!, lng!);
@@ -107,7 +96,8 @@ function isKhanhHoaCoordinate(lat: number | null | undefined, lng: number | null
 }
 
 /**
- * Deterministic key representing the normalized manual address for caching & staleness checks.
+ * Deterministic key representing strictly the normalized user-entered manual address fields
+ * for caching & staleness checks.
  */
 export function buildManualAddressKey(input: ManualAddressGeocodeInput): string {
   return [
@@ -115,20 +105,23 @@ export function buildManualAddressKey(input: ManualAddressGeocodeInput): string 
     cleanAddressPart(input.districtCity),
     cleanAddressPart(input.wardCommune),
     cleanAddressPart(input.streetName),
-    cleanAddressPart(input.roadSegment),
   ]
     .map((p) => normalizeVietnameseText(p))
     .join('|');
 }
 
 /**
- * Gate 2.2.9 — Task 3:
- * Normalizes manual address fields into an ordered list of concise, Khánh Hòa-scoped
- * forward geocoding queries prioritizing the current post-01/07/2025 administrative unit.
- * - Uses `currentAdminUnit` directly with `"Tỉnh Khánh Hòa"` / `"Khánh Hòa"`.
- * - NEVER converts `currentAdminUnit` into legacy district or legacy ward for geocoding.
- * - Only includes `districtCity` or `wardCommune` if explicitly entered by the user.
- * - Keeps street specificity in every street query so an unknown street never falls back to a locality center.
+ * Builds strict, Khánh Hòa-scoped forward geocoding queries using ONLY the address fields
+ * explicitly entered by the user:
+ * - Current address mode (`currentAdminUnit` is entered):
+ *   Uses ONLY `streetName` (if entered) + `currentAdminUnit` + `"Tỉnh Khánh Hòa"` / `"Khánh Hòa"`.
+ *   NEVER includes legacy `wardCommune` or `districtCity`.
+ * - Legacy address mode (`currentAdminUnit` is empty, and `wardCommune` and/or `districtCity` is entered):
+ *   Uses ONLY `streetName` (if entered) + `wardCommune` (if entered) + `districtCity` (if entered)
+ *   + `"Tỉnh Khánh Hòa"` / `"Khánh Hòa"`. NEVER infers missing district/ward or current unit.
+ * - Street-only mode (only `streetName` is entered):
+ *   Uses ONLY `streetName` + `"Tỉnh Khánh Hòa"` / `"Khánh Hòa"`.
+ * - Never drops `streetName` into a broader locality fallback query.
  */
 export function buildManualAddressGeocodeQueries(
   input: ManualAddressGeocodeInput
@@ -157,218 +150,43 @@ export function buildManualAddressGeocodeQueries(
     }
   };
 
-  if (street) {
-    // 1. Absolute priority: Current post-01/07/2025 administrative unit + street name
-    if (currentUnit) {
+  // Mode 1: User entered current post-01/07/2025 unit — NEVER include legacy ward/district
+  if (currentUnit) {
+    if (street) {
       addQuery([street, currentUnit, 'Tỉnh Khánh Hòa']);
       addQuery([street, currentUnit, 'Khánh Hòa']);
-    }
-    // 2. Only if the user explicitly entered legacy ward/district, include those queries
-    if (ward && district) {
-      addQuery([street, ward, district, 'Khánh Hòa']);
-    } else if (ward) {
-      addQuery([street, ward, 'Khánh Hòa']);
-    } else if (district) {
-      addQuery([street, district, 'Khánh Hòa']);
-    }
-    // 3. Only if neither currentUnit nor legacy ward/district was specified
-    if (!currentUnit && !ward && !district) {
-      addQuery([street, 'Tỉnh Khánh Hòa']);
-    }
-  } else if (currentUnit) {
-    addQuery([currentUnit, 'Tỉnh Khánh Hòa']);
-    addQuery([currentUnit, 'Khánh Hòa']);
-  } else if (ward) {
-    if (district) {
-      addQuery([ward, district, 'Khánh Hòa']);
     } else {
-      addQuery([ward, 'Khánh Hòa']);
+      addQuery([currentUnit, 'Tỉnh Khánh Hòa']);
+      addQuery([currentUnit, 'Khánh Hòa']);
     }
-  } else if (district) {
-    addQuery([district, 'Khánh Hòa']);
+    return queries;
+  }
+
+  // Mode 2: User entered legacy pre-01/07/2025 address (ward and/or district) — ONLY user-entered parts
+  if (ward || district) {
+    if (street) {
+      addQuery([street, ward, district, 'Tỉnh Khánh Hòa']);
+      addQuery([street, ward, district, 'Khánh Hòa']);
+    } else {
+      addQuery([ward, district, 'Tỉnh Khánh Hòa']);
+      addQuery([ward, district, 'Khánh Hòa']);
+    }
+    return queries;
+  }
+
+  // Mode 3: User entered only street name
+  if (street) {
+    addQuery([street, 'Tỉnh Khánh Hòa']);
+    addQuery([street, 'Khánh Hòa']);
   }
 
   return queries;
 }
 
 /**
- * Checks whether a local Admin-verified road segment anchor or spatial dataset record
- * belongs strictly to the requested administrative scope (Current post-01/07/2025 unit
- * and/or user-entered legacy district/ward).
- * NEVER matches a record by street name alone without administrative scope verification.
- */
-function doesRecordMatchRequestedAdminScope(params: {
-  currentUnit: string;
-  userDistrict: string;
-  userWard: string;
-  recDistrict: string;
-  recWard: string;
-}): boolean {
-  const { currentUnit, userDistrict, userWard, recDistrict, recWard } = params;
-
-  // Must have at least one administrative area specified to resolve locally without coordinates
-  if (!currentUnit && !userDistrict && !userWard) {
-    return false;
-  }
-
-  if (userDistrict) {
-    if (!recDistrict || !looseMatchLocation(recDistrict, userDistrict)) {
-      return false;
-    }
-  }
-
-  if (userWard) {
-    if (!recWard || !looseMatchLocation(recWard, userWard)) {
-      return false;
-    }
-  }
-
-  if (currentUnit) {
-    // Direct match against current unit name if the record uses post-01/07/2025 labels
-    const directWardMatch = Boolean(recWard && looseMatchLocation(recWard, currentUnit));
-    if (directWardMatch) {
-      return true;
-    }
-
-    const bridge = resolveCurrentUnitToLegacyBridge(currentUnit);
-    if (!bridge || !bridge.hasKhanhHoaLegacyMapping || !bridge.legacyDistrict) {
-      return false;
-    }
-
-    if (recDistrict && !looseMatchLocation(recDistrict, bridge.legacyDistrict)) {
-      return false;
-    }
-
-    if (!recWard) {
-      return false;
-    }
-
-    const matchesBridgeWard = bridge.legacyWards.some((w) => looseMatchLocation(recWard, w));
-    if (!matchesBridgeWard) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-/**
- * Checks whether a local Admin-verified road segment anchor or spatial dataset record
- * already grounds the requested manual address to verified Khánh Hòa coordinates.
- * Requires strict administrative scope consistency so a same-named street in another
- * locality is NEVER returned.
- */
-function tryResolveFromLocalGroundedData(
-  input: ManualAddressGeocodeInput,
-  verifiedAnchors: readonly VerifiedSegmentAnchor[],
-  datasetRecords: readonly SpatialDatasetHintRecord[]
-): ManualAddressGeocodeResult | null {
-  const street = cleanAddressPart(input.streetName);
-  const currentUnit = cleanAddressPart(input.currentAdminUnit);
-  const ward = cleanAddressPart(input.wardCommune);
-  const district = cleanAddressPart(input.districtCity);
-  const segment = cleanAddressPart(input.roadSegment);
-
-  if (!street) return null;
-  if (!currentUnit && !ward && !district) return null;
-
-  // 1. Admin-verified road segment anchors (`segmentKey = "${d}|${w}|${s}|${segPart}"`)
-  if (verifiedAnchors.length > 0) {
-    const matchedAnchors = verifiedAnchors.filter((anchor) => {
-      const [keyDistrict = '', keyWard = '', keyStreet = '', keySegment = ''] = (
-        anchor.segmentKey || ''
-      ).split('|');
-      if (!looseMatchLocation(keyStreet, street)) return false;
-      if (
-        !doesRecordMatchRequestedAdminScope({
-          currentUnit,
-          userDistrict: district,
-          userWard: ward,
-          recDistrict: keyDistrict,
-          recWard: keyWard,
-        })
-      ) {
-        return false;
-      }
-      if (segment && keySegment && !looseMatchLocation(keySegment.replace(/__/g, ' '), segment)) {
-        return false;
-      }
-      return (
-        isKhanhHoaCoordinate(anchor.startLat, anchor.startLng) &&
-        isKhanhHoaCoordinate(anchor.endLat, anchor.endLng)
-      );
-    });
-
-    if (matchedAnchors.length > 0) {
-      const picked = matchedAnchors[0];
-      const midLat = Number(((picked.startLat + picked.endLat) / 2).toFixed(6));
-      const midLng = Number(((picked.startLng + picked.endLng) / 2).toFixed(6));
-      if (isKhanhHoaCoordinate(midLat, midLng)) {
-        const displayName = [street, segment, currentUnit || ward, district, 'Tỉnh Khánh Hòa']
-          .filter(Boolean)
-          .join(', ');
-        return {
-          status: 'resolved',
-          latitude: midLat,
-          longitude: midLng,
-          displayName,
-          queryUsed: displayName,
-          provider: 'verified_anchor',
-          message: `Đã định vị theo đoạn đường đã xác minh (${street}).`,
-        };
-      }
-    }
-  }
-
-  // 2. Active dataset records that already carry verified coordinates
-  if (datasetRecords.length > 0) {
-    const matchedSpatial = datasetRecords.filter((rec) => {
-      if (!isKhanhHoaCoordinate(rec.latitude, rec.longitude)) return false;
-      if (!looseMatchLocation(rec.streetName, street)) return false;
-      if (
-        !doesRecordMatchRequestedAdminScope({
-          currentUnit,
-          userDistrict: district,
-          userWard: ward,
-          recDistrict: rec.districtCity,
-          recWard: rec.wardCommune,
-        })
-      ) {
-        return false;
-      }
-      if (segment && rec.roadSegment && !looseMatchLocation(rec.roadSegment, segment)) {
-        return false;
-      }
-      return true;
-    });
-
-    if (matchedSpatial.length > 0) {
-      const rec = matchedSpatial[0];
-      const lat = Number(rec.latitude!.toFixed(6));
-      const lng = Number(rec.longitude!.toFixed(6));
-      const displayName = [rec.streetName, currentUnit || rec.wardCommune, 'Tỉnh Khánh Hòa']
-        .filter(Boolean)
-        .join(', ');
-      return {
-        status: 'resolved',
-        latitude: lat,
-        longitude: lng,
-        displayName,
-        queryUsed: displayName,
-        provider: 'dataset_record',
-        message: `Đã định vị theo tọa độ bản ghi dữ liệu (${rec.streetName}).`,
-      };
-    }
-  }
-
-  return null;
-}
-
-
-/**
  * Forward-geocodes a manually entered Khánh Hòa address into coordinates for map display.
- * - Checks local verified anchors and spatial dataset records first.
- * - Falls back to the existing OpenStreetMap Nominatim endpoint (`searchNominatimKhanhHoaCandidatesDetailed`).
+ * - Queries OpenStreetMap Nominatim strictly using the exact address text entered by the user.
+ * - Does NOT infer coordinates from local anchors, dataset records, or current↔legacy mappings.
  * - Validates returned coordinates are inside Khánh Hòa; NEVER fabricates coordinates on failure.
  */
 export async function geocodeManualAddressInKhanhHoa(
@@ -389,16 +207,6 @@ export async function geocodeManualAddressInKhanhHoa(
     };
   }
 
-  // 1. Instant local grounded match (Admin-verified anchors / spatial dataset records)
-  const localHit = tryResolveFromLocalGroundedData(
-    input,
-    options?.verifiedAnchors ?? [],
-    options?.datasetRecords ?? []
-  );
-  if (localHit) {
-    return localHit;
-  }
-
   if (options?.signal?.aborted) {
     return {
       status: 'error',
@@ -411,7 +219,6 @@ export async function geocodeManualAddressInKhanhHoa(
     };
   }
 
-  // 2. Query existing free OpenStreetMap Nominatim provider (bounded to Khánh Hòa)
   const searchFn =
     options?.nominatimSearchFn ??
     ((q: string, opts?: { signal?: AbortSignal }) =>
@@ -436,7 +243,6 @@ export async function geocodeManualAddressInKhanhHoa(
     const res = await searchFn(queryText, { signal: options?.signal });
     if (!res.ok) {
       lastErrorMessage = res.errorMessage;
-      // Stop immediately on rate-limit or abort/timeout rather than hammering Nominatim
       if (res.errorType === 'rate_limited' || options?.signal?.aborted) {
         break;
       }

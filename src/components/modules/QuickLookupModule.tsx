@@ -514,6 +514,7 @@ export const QuickLookupModule: React.FC = () => {
   const [landType, setLandType] = useState('');
   const [radiusMeters, setRadiusMeters] = useState(1000);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [showLegacyAddressInputs, setShowLegacyAddressInputs] = useState(false);
   const [selectedRoadSegment, setSelectedRoadSegment] =
     useState<PriceTableSegmentSummary | null>(null);
   const [selectedLandPosition, setSelectedLandPosition] =
@@ -1192,9 +1193,8 @@ export const QuickLookupModule: React.FC = () => {
         districtCity,
         wardCommune,
         streetName,
-        roadSegment: selectedRoadSegment?.roadSegment || '',
       }),
-    [currentAdminUnit, districtCity, wardCommune, streetName, selectedRoadSegment]
+    [currentAdminUnit, districtCity, wardCommune, streetName]
   );
 
   const runManualAddressGeocode = useCallback(
@@ -1210,7 +1210,6 @@ export const QuickLookupModule: React.FC = () => {
         districtCity,
         wardCommune,
         streetName,
-        roadSegment: selectedRoadSegment?.roadSegment || '',
       };
       const key = buildManualAddressKey(addrInput);
 
@@ -1244,29 +1243,8 @@ export const QuickLookupModule: React.FC = () => {
         addressKey: key,
       }));
 
-      const spatialHints = [
-        ...effectiveStateRecords.map((r) => ({
-          districtCity: r.districtCity || '',
-          wardCommune: r.wardCommune || '',
-          streetName: r.streetName || '',
-          roadSegment: r.roadSegment || '',
-          latitude: r.latitude,
-          longitude: r.longitude,
-        })),
-        ...effectiveEcovisRecords.map((r) => ({
-          districtCity: r.districtCity || '',
-          wardCommune: r.wardCommune || '',
-          streetName: r.streetName || '',
-          roadSegment: r.roadSegment || '',
-          latitude: r.latitude,
-          longitude: r.longitude,
-        })),
-      ];
-
       const res = await geocodeManualAddressInKhanhHoa(addrInput, {
         signal: controller.signal,
-        verifiedAnchors: verifiedSegmentAnchors,
-        datasetRecords: spatialHints,
       });
 
       if (manualGeocodeReqIdRef.current !== reqId || controller.signal.aborted) {
@@ -1288,10 +1266,6 @@ export const QuickLookupModule: React.FC = () => {
       districtCity,
       wardCommune,
       streetName,
-      selectedRoadSegment,
-      verifiedSegmentAnchors,
-      effectiveStateRecords,
-      effectiveEcovisRecords,
     ]
   );
 
@@ -1616,6 +1590,7 @@ export const QuickLookupModule: React.FC = () => {
     setWardCommune('');
     setStreetName('');
     setLandType('');
+    setShowLegacyAddressInputs(false);
     setSelectedRoadSegment(null);
     setSelectedLandPosition(null);
     setShowAdvancedFilters(false);
@@ -2235,13 +2210,6 @@ export const QuickLookupModule: React.FC = () => {
                       Định danh lại từ GPS
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setShowAdvancedFilters(false)}
-                    className="text-xs font-medium text-[#4B5563] hover:text-[#1F2429] hover:underline cursor-pointer"
-                  >
-                    Đóng nhập thủ công
-                  </button>
                 </div>
               </div>
 
@@ -2304,30 +2272,57 @@ export const QuickLookupModule: React.FC = () => {
                 )
               )}
 
-              {/* Hàng 2: Địa chỉ cũ trước 01/07/2025 (hỗ trợ nhập địa chỉ cũ hoặc thu hẹp chi tiết) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <SearchableSelect
-                  id="lookup-district"
-                  label="Huyện / Thị xã / TP (địa chỉ cũ trước 01/07/2025)"
-                  value={districtCity}
-                  options={districtOptions}
-                  placeholder="Chọn hoặc tìm Huyện / TX / TP cũ..."
-                  onChange={handleDistrictChange}
-                />
+              {/* Nút xổ xuống mở rộng khung nhập địa chỉ cũ (mặc định ẩn) */}
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setShowLegacyAddressInputs((prev) => !prev)}
+                  aria-expanded={showLegacyAddressInputs}
+                  aria-controls="lookup-legacy-address-panel"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#374151] hover:text-[#0B5D3F] transition-colors cursor-pointer"
+                >
+                  {showLegacyAddressInputs ? (
+                    <ChevronUp className="h-4 w-4 text-[#0B5D3F]" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-[#6B7280]" />
+                  )}
+                  <span>Nhập địa chỉ cũ (trước 01/07/2025)</span>
+                  {(districtCity.trim() || wardCommune.trim()) && (
+                    <span className="text-[11px] text-[#0B5D3F] font-normal">
+                      ({[wardCommune.trim(), districtCity.trim()].filter(Boolean).join(', ')})
+                    </span>
+                  )}
+                </button>
 
-                <SearchableSelect
-                  id="lookup-ward"
-                  label="Xã / Phường / Thị trấn (địa chỉ cũ trước 01/07/2025)"
-                  value={wardCommune}
-                  options={wardOptions}
-                  placeholder="Chọn hoặc tìm Xã / Phường / TT cũ..."
-                  emptyOptionsHint={
-                    districtCity.trim()
-                      ? 'Không có danh sách Xã/Phường cho địa bàn này — bạn có thể nhập thủ công.'
-                      : 'Chưa có danh sách Xã/Phường — bạn có thể nhập thủ công.'
-                  }
-                  onChange={handleWardChange}
-                />
+                {showLegacyAddressInputs && (
+                  <div
+                    id="lookup-legacy-address-panel"
+                    className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+                  >
+                    <SearchableSelect
+                      id="lookup-district"
+                      label="Huyện / Thị xã / TP (địa chỉ cũ trước 01/07/2025)"
+                      value={districtCity}
+                      options={districtOptions}
+                      placeholder="Chọn hoặc tìm Huyện / TX / TP cũ..."
+                      onChange={handleDistrictChange}
+                    />
+
+                    <SearchableSelect
+                      id="lookup-ward"
+                      label="Xã / Phường / Thị trấn (địa chỉ cũ trước 01/07/2025)"
+                      value={wardCommune}
+                      options={wardOptions}
+                      placeholder="Chọn hoặc tìm Xã / Phường / TT cũ..."
+                      emptyOptionsHint={
+                        districtCity.trim()
+                          ? 'Không có danh sách Xã/Phường cho địa bàn này — bạn có thể nhập thủ công.'
+                          : 'Chưa có danh sách Xã/Phường — bạn có thể nhập thủ công.'
+                      }
+                      onChange={handleWardChange}
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
