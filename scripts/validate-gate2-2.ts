@@ -1769,11 +1769,11 @@ async function runGate22Verification(): Promise<void> {
     '2.2.5-B5 Đã xóa đoạn mô tả tài khoản và database dài dòng trên AdminPortalPage'
   );
 
-  // B6: Replaced "Quản trị Kho dữ liệu Giá đất Khánh Hòa" with "Dữ liệu giá đất"
+  // B6: Replaced "Quản trị Kho dữ liệu Giá đất Khánh Hòa" with "DỮ LIỆU GIÁ ĐẤT KHÁNH HÒA"
   assert(
-    adminPortalSource.includes('Dữ liệu giá đất') &&
+    adminPortalSource.includes('DỮ LIỆU GIÁ ĐẤT KHÁNH HÒA') &&
       !adminPortalSource.includes('Quản trị Kho dữ liệu Giá đất Khánh Hòa'),
-    '2.2.5-B6 Đã đổi tiêu đề kho dữ liệu thành "Dữ liệu giá đất"'
+    '2.2.5-B6 Đã đổi tiêu đề kho dữ liệu thành "DỮ LIỆU GIÁ ĐẤT KHÁNH HÒA"'
   );
 
   // B7: Replaced "Khu vực Quản trị (Admin Portal) · Cloud Firestore (giadat)" with "QUẢN TRỊ HỆ THỐNG"
@@ -1798,28 +1798,28 @@ async function runGate22Verification(): Promise<void> {
     '2.2.5-B9 Đã đổi tiêu đề khối nạp dữ liệu thành "Nhập dữ liệu" và bỏ đoạn mô tả dài phía dưới'
   );
 
-  // B10: Replaced "Lịch sử phiên bản, Khôi phục (Rollback) & Sao lưu JSON" + subtitle with "Phiên bản"
+  // B10: Replaced "Lịch sử phiên bản, Khôi phục (Rollback) & Sao lưu JSON" + subtitle with "Dữ liệu địa bàn"
   assert(
-    dataManagementSource.includes('Phiên bản') &&
+    dataManagementSource.includes('Dữ liệu địa bàn') &&
       !dataManagementSource.includes('Lịch sử phiên bản, Khôi phục (Rollback)') &&
       !dataManagementSource.includes('Các phiên bản đã xác nhận (committed) là bất biến'),
-    '2.2.5-B10 Đã đổi tiêu đề lịch sử phiên bản thành "Phiên bản" và bỏ đoạn mô tả dài phía dưới'
+    '2.2.5-B10 Đã đổi tiêu đề lịch sử phiên bản thành "Dữ liệu địa bàn" và bỏ đoạn mô tả dài phía dưới'
   );
 
-  // B11: Replaced "Nhật ký kích hoạt & khôi phục (/activation_history)" + subtitle with "Nhật ký cập nhật"
+  // B11: Replaced "Nhật ký kích hoạt & khôi phục (/activation_history)" + subtitle with "Nhật ký dữ liệu"
   assert(
-    dataManagementSource.includes('Nhật ký cập nhật') &&
+    dataManagementSource.includes('Nhật ký dữ liệu') &&
       !dataManagementSource.includes('Nhật ký kích hoạt') &&
       !dataManagementSource.includes('Ghi nhận nguyên tử mọi sự kiện chuyển phiên bản đang hoạt động'),
-    '2.2.5-B11 Đã đổi tiêu đề nhật ký thành "Nhật ký cập nhật" và bỏ đoạn mô tả dài phía dưới'
+    '2.2.5-B11 Đã đổi tiêu đề nhật ký thành "Nhật ký dữ liệu" và bỏ đoạn mô tả dài phía dưới'
   );
 
-  // B12: Replaced "Danh mục tài liệu PDF nguồn (/pdf_documents)" + subtitle with "Dữ liệu văn bản"
+  // B12: Replaced "Danh mục tài liệu PDF nguồn (/pdf_documents)" + subtitle with "Văn bản tham chiếu"
   assert(
-    dataManagementSource.includes('Dữ liệu văn bản') &&
+    dataManagementSource.includes('Văn bản tham chiếu') &&
       !dataManagementSource.includes('Danh mục tài liệu PDF nguồn') &&
       !dataManagementSource.includes('Chỉ lưu siêu dữ liệu văn bản pháp lý'),
-    '2.2.5-B12 Đã đổi tiêu đề danh mục PDF thành "Dữ liệu văn bản" và bỏ đoạn mô tả dài phía dưới'
+    '2.2.5-B12 Đã đổi tiêu đề danh mục PDF thành "Văn bản tham chiếu" và bỏ đoạn mô tả dài phía dưới'
   );
 
   // B13: Replaced "Tên tệp PDF" with "Tên file PDF"

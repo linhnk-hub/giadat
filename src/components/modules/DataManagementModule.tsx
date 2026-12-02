@@ -660,7 +660,7 @@ export const DataManagementModule: React.FC = () => {
 
       setActionBanner({
         type: 'success',
-        message: `Hoàn tất import dữ liệu ${regionCfg.displayLabel} từ tệp "${regionalParsed.fileName}". ${completedMessages.join(' | ')}.`,
+        message: `Hoàn tất import dữ liệu ${regionCfg.shortName} từ tệp "${regionalParsed.fileName}". ${completedMessages.join(' | ')}.`,
       });
       setRegionalParsed(null);
       setRegionalCustomNotes('');
@@ -1361,7 +1361,7 @@ export const DataManagementModule: React.FC = () => {
           <div>
             <h2 className="banking-section-title flex items-center gap-2">
               <Database className="h-4 w-4 text-[#09a463]" />
-              Thống kê dữ liệu ({firestoreDatabaseId})
+              Thống kê dữ liệu
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
               Dữ liệu đang kích hoạt tại collection <code className="font-mono">/active_versions</code> được hiển thị công khai trên trang tra cứu.
@@ -1382,6 +1382,7 @@ export const DataManagementModule: React.FC = () => {
           {ALL_DATASET_KINDS.map((kind) => {
             const ptr = overview?.activePointers[kind] ?? null;
             const totalVersions = overview?.versions[kind]?.length ?? 0;
+            const isRegionalDatasetKind = kind === 'state_price' || kind === 'ecovis';
             return (
               <div
                 key={kind}
@@ -1392,7 +1393,7 @@ export const DataManagementModule: React.FC = () => {
                     {getKindLabel(kind)}
                   </span>
                   <span className="text-[11px] font-mono text-[#6B7280]">
-                    {totalVersions} phiên bản
+                    {totalVersions} {isRegionalDatasetKind ? 'địa bàn' : 'phiên bản'}
                   </span>
                 </div>
                 {ptr ? (
@@ -1435,9 +1436,6 @@ export const DataManagementModule: React.FC = () => {
               <FileSpreadsheet className="h-4 w-4 text-[#09a463]" />
               Nhập dữ liệu
             </h2>
-            <p className="text-xs text-[#6B7280] mt-0.5">
-              Hỗ trợ tải lên trực tiếp file Excel giá đất theo từng địa bàn (tự nhận diện Giá Nhà nước &amp; ECOVIS, không ghi đè địa bàn khác).
-            </p>
           </div>
           <div className="inline-flex rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-1 gap-1 self-start">
             <button
@@ -1575,7 +1573,7 @@ export const DataManagementModule: React.FC = () => {
             <div className="rounded-md border border-dashed border-[#CBD2D9] bg-[#F8F9FA] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="text-xs text-[#4B5563] space-y-1">
                 <div className="font-semibold text-[#1F2429]">
-                  Bước 3. Chọn tệp Excel (.xlsx) của {selectedRegionConfig.displayLabel}
+                  Bước 3. Chọn tệp Excel (.xlsx) của {selectedRegionConfig.shortName}
                 </div>
                 <div>
                   File dự kiến:{' '}
@@ -2156,7 +2154,7 @@ export const DataManagementModule: React.FC = () => {
           <div>
             <h2 className="banking-section-title flex items-center gap-2">
               <History className="h-4 w-4 text-[#09a463]" />
-              Phiên bản
+              Dữ liệu địa bàn
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
               Dữ liệu Giá Nhà nước và ECOVIS được gom chung theo từng địa bàn. Cập nhật, khôi phục hoặc xóa một địa bàn không ảnh hưởng đến dữ liệu của các địa bàn khác.
@@ -2491,7 +2489,7 @@ export const DataManagementModule: React.FC = () => {
       <section className="banking-card p-5 space-y-3">
         <div>
           <h2 className="banking-section-title">
-            Nhật ký cập nhật
+            Nhật ký dữ liệu
           </h2>
         </div>
 
@@ -2534,7 +2532,7 @@ export const DataManagementModule: React.FC = () => {
         <div>
           <h2 className="banking-section-title flex items-center gap-2">
             <FileText className="h-4 w-4 text-[#09a463]" />
-            Dữ liệu văn bản
+            Văn bản tham chiếu
           </h2>
         </div>
 

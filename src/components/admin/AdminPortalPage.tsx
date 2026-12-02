@@ -84,7 +84,7 @@ export const AdminPortalPage: React.FC = () => {
                 Xin chào Admin!
               </div>
               <h1 className="mt-1.5 banking-page-title">
-                Dữ liệu giá đất
+                DỮ LIỆU GIÁ ĐẤT KHÁNH HÒA
               </h1>
             </div>
 
