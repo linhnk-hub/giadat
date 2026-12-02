@@ -9,7 +9,7 @@ export const AdminAccessDenied: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#F6F7F8] flex flex-col">
       <div className="h-[3px] w-full bg-[#09a463]" aria-hidden="true" />
-      <div className="flex flex-1 flex-col justify-center px-4 py-12 sm:px-6 lg:px-8">
+      <div className="flex flex-1 flex-col justify-start px-4 pt-4 pb-10 sm:px-6 sm:pt-6 lg:px-8">
         <div className="mx-auto w-full max-w-md banking-card p-6 sm:p-7">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[#ECFDF5] text-[#09a463] border border-[#A7F3D0]">

@@ -9,12 +9,12 @@ export const AdminLoginPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#F6F7F8] flex flex-col">
       <div className="h-[3px] w-full bg-[#09a463]" aria-hidden="true" />
-      <div className="flex flex-1 flex-col justify-center px-4 py-10 sm:px-6 lg:px-8">
+      <div className="flex flex-1 flex-col justify-start px-4 pt-4 pb-10 sm:px-6 sm:pt-6 lg:px-8">
         <div className="mx-auto w-full max-w-md">
           <button
             type="button"
             onClick={() => navigateToPath('/')}
-            className="mb-5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4B5563] hover:text-[#09a463] transition-colors cursor-pointer"
+            className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4B5563] hover:text-[#09a463] transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
             Quay lại Trang chủ
