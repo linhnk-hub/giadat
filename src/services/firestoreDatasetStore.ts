@@ -1962,44 +1962,59 @@ export async function importAndStageDatasetVersion(
   const payloadChecksum = await buildVersionPayloadChecksum(datasetKind, builtDocs);
   const chunks = chunkArray(builtDocs, FIRESTORE_WRITE_BATCH_CHUNK_SIZE);
 
-  // Ensure parent category doc exists
-  await ensureDatasetCategoriesSeeded();
+  // Ensure Firebase Auth ID token is fresh before multi-step Firestore writes
+  if (auth.currentUser) {
+    try {
+      await auth.currentUser.getIdToken(false);
+    } catch {
+      // Proceed; Firestore SDK will still attach active auth session if available
+    }
+  }
 
-  // 2. Create staging version ledger doc (NO committedAt field allowed on create)
   const versionRef = doc(db, FIRESTORE_COLLECTIONS.datasetVersions, versionId);
-  onProgress?.({
-    stage: 'creating_staging',
-    writtenRows: 0,
-    totalRows: builtDocs.length,
-    batchIndex: 0,
-    totalBatches: chunks.length,
-    message: `Đang khởi tạo phiên bản staging "${versionId}" trên Cloud Firestore...`,
-  });
-
-  await setDoc(versionRef, {
-    versionId,
-    datasetKind,
-    commitState: 'staging',
-    versionLabel,
-    sourceDocumentName,
-    sourceFileName,
-    effectiveDate,
-    importedAt,
-    expectedRowCount: builtDocs.length,
-    verifiedRowCount: 0,
-    spatialRecordsCount,
-    payloadChecksum,
-    notes,
-    importedByUid: admin.uid,
-    importedByEmail: admin.email,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  // 3. Write dataset_records in bounded sequential batches (<= 400 docs/batch)
+  let createdStagingDoc = false;
+  let currentStepLabel = 'khởi tạo danh mục dữ liệu (dataset_categories)';
   let writtenRows = 0;
+
   try {
+    // Ensure parent category doc exists
+    await ensureDatasetCategoriesSeeded();
+
+    // 2. Create staging version ledger doc (NO committedAt field allowed on create)
+    currentStepLabel = `tạo phiên bản staging (${versionId})`;
+    onProgress?.({
+      stage: 'creating_staging',
+      writtenRows: 0,
+      totalRows: builtDocs.length,
+      batchIndex: 0,
+      totalBatches: chunks.length,
+      message: `Đang khởi tạo phiên bản staging "${versionId}" trên Cloud Firestore...`,
+    });
+
+    await setDoc(versionRef, {
+      versionId,
+      datasetKind,
+      commitState: 'staging',
+      versionLabel,
+      sourceDocumentName,
+      sourceFileName,
+      effectiveDate,
+      importedAt,
+      expectedRowCount: builtDocs.length,
+      verifiedRowCount: 0,
+      spatialRecordsCount,
+      payloadChecksum,
+      notes,
+      importedByUid: admin.uid,
+      importedByEmail: admin.email,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    createdStagingDoc = true;
+
+    // 3. Write dataset_records in bounded sequential batches (<= 400 docs/batch)
     for (let i = 0; i < chunks.length; i++) {
+      currentStepLabel = `ghi lô bản ghi ${i + 1}/${chunks.length} (dataset_records)`;
       const chunk = chunks[i];
       const batch = writeBatch(db);
       for (const item of chunk) {
@@ -2022,6 +2037,7 @@ export async function importAndStageDatasetVersion(
     }
 
     // 4. Verify exact persisted count on Firestore server before committing
+    currentStepLabel = 'đối chiếu số lượng bản ghi trên máy chủ (getCountFromServer)';
     onProgress?.({
       stage: 'verifying_count',
       writtenRows,
@@ -2058,6 +2074,9 @@ export async function importAndStageDatasetVersion(
     }
 
     // 5. Commit version (and atomically activate if requested)
+    currentStepLabel = activate
+      ? 'kích hoạt nguyên tử phiên bản (dataset_versions + active_versions + activation_history)'
+      : 'xác nhận lưu phiên bản (dataset_versions)';
     onProgress?.({
       stage: 'committing',
       writtenRows: builtDocs.length,
@@ -2078,12 +2097,18 @@ export async function importAndStageDatasetVersion(
       });
     } else {
       const activeRef = doc(db, FIRESTORE_COLLECTIONS.activeVersions, datasetKind);
-      const existingActiveSnap = await getDoc(activeRef);
+      // Always read live server pointer so fromVersionId strictly matches existing().activeVersionId in firestore.rules
+      const existingActiveSnap = await getDocFromServer(activeRef);
       const fromVersionId = existingActiveSnap.exists()
         ? String(existingActiveSnap.data().activeVersionId ?? '')
         : '';
       const eventId = generateEventId('activate', datasetKind);
       const historyRef = doc(db, FIRESTORE_COLLECTIONS.activationHistory, eventId);
+      // firestore.rules enforces activation_history.reason <= 400 chars (while notes may be up to 600 chars)
+      const activationReason = buildActivationEventReason(
+        notes,
+        `Nạp và kích hoạt phiên bản ${versionLabel}`
+      );
 
       const finalBatch = writeBatch(db);
       // 5a. Commit staging -> committed
@@ -2134,7 +2159,7 @@ export async function importAndStageDatasetVersion(
         action: 'activate',
         fromVersionId,
         toVersionId: versionId,
-        reason: notes || `Nạp và kích hoạt phiên bản ${versionLabel}`,
+        reason: activationReason,
         actorUid: admin.uid,
         actorEmail: admin.email,
         createdAt: serverTimestamp(),
@@ -2162,19 +2187,30 @@ export async function importAndStageDatasetVersion(
       activated: activate,
     };
   } catch (error) {
-    // Best-effort abort staging doc if failure happened before commit
-    try {
-      const snap = await getDoc(versionRef);
-      if (snap.exists() && snap.data().commitState === 'staging') {
-        await updateDoc(versionRef, {
-          commitState: 'aborted',
-          updatedAt: serverTimestamp(),
-        });
+    console.error(`[Firestore Import] Failed at step "${currentStepLabel}":`, error);
+    // Best-effort abort staging doc if failure happened after staging doc was created
+    if (createdStagingDoc) {
+      try {
+        const snap = await getDocFromServer(versionRef);
+        if (snap.exists() && snap.data().commitState === 'staging') {
+          await updateDoc(versionRef, {
+            commitState: 'aborted',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Ignore secondary cleanup error so primary error surfaces cleanly
       }
-    } catch {
-      // Ignore secondary cleanup error so primary error surfaces cleanly
     }
-    throw new Error(mapFirestoreErrorMessage(error, 'Nạp dữ liệu vào Cloud Firestore thất bại'));
+    const baseMsg = mapFirestoreErrorMessage(
+      error,
+      `Nạp dữ liệu vào Cloud Firestore thất bại ở bước ${currentStepLabel}`
+    );
+    const lowerRaw = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
+    if (lowerRaw.includes('permission-denied') || lowerRaw.includes('missing or insufficient permissions')) {
+      throw new Error(`${baseMsg} (Bước lỗi: ${currentStepLabel}).`);
+    }
+    throw new Error(baseMsg);
   }
 }
 
@@ -2208,7 +2244,7 @@ export async function activateOrRollbackDatasetVersion(params: {
     }
 
     const activeRef = doc(db, FIRESTORE_COLLECTIONS.activeVersions, datasetKind);
-    const activeSnap = await getDoc(activeRef);
+    const activeSnap = await getDocFromServer(activeRef);
     const fromVersionId = activeSnap.exists()
       ? String(activeSnap.data().activeVersionId ?? '')
       : '';
@@ -2436,6 +2472,23 @@ export function parseActiveRegionMapFromNotes(
   return result;
 }
 
+/**
+ * Builds a clean, human-readable reason string for `/activation_history/{eventId}`
+ * that strips machine `[ActiveMap: ...]` metadata and strictly enforces the
+ * 400-character ceiling required by `firestore.rules` (`isValidActivationEvent`).
+ */
+export function buildActivationEventReason(
+  notes: string | null | undefined,
+  fallbackLabel: string
+): string {
+  const withoutActiveMap = (notes || '')
+    .replace(/\[ActiveMap:\s*[^\]]+\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = withoutActiveMap || (notes || '').trim() || fallbackLabel.trim();
+  return trimTo(base, 400);
+}
+
 export function formatRegionalImportNotes(
   summary: RegionalImportNoteSummary,
   customNotes?: string
@@ -2454,9 +2507,22 @@ export function formatRegionalImportNotes(
   const tag = `[${parts.join(' | ')}]`;
   const activeMapTag = encodeActiveRegionMapTag(summary.activeRegionVersionMap);
   const cleanCustom = (customNotes || '').replace(/\[ActiveMap:\s*[^\]]+\]/gi, '').trim();
+
+  // Preserve both the summary tag and [ActiveMap: ...] intact inside the 600-char firestore.rules ceiling
+  const maxTotal = 600;
+  if (activeMapTag) {
+    const reserved = tag.length + 1 + activeMapTag.length;
+    if (reserved <= maxTotal) {
+      const budgetForCustom = maxTotal - reserved - (cleanCustom ? 1 : 0);
+      const safeCustom =
+        cleanCustom && budgetForCustom > 0 ? cleanCustom.slice(0, budgetForCustom).trim() : '';
+      return safeCustom ? `${tag} ${safeCustom} ${activeMapTag}` : `${tag} ${activeMapTag}`;
+    }
+  }
+
   const suffixParts = [cleanCustom, activeMapTag].filter(Boolean);
   const combined = suffixParts.length > 0 ? `${tag} ${suffixParts.join(' ')}` : tag;
-  return trimTo(combined, 600);
+  return trimTo(combined, maxTotal);
 }
 
 export function parseVersionMetadataDetails(
@@ -2873,7 +2939,7 @@ export const defaultFirestoreScopedRestoreAdapter: FirestoreScopedRestoreAdapter
   async switchPointerWithNotes({ datasetKind, targetVersion, notes, action, reason }) {
     const admin = assertAuthenticatedAdmin();
     const activeRef = doc(db, FIRESTORE_COLLECTIONS.activeVersions, datasetKind);
-    const activeSnap = await getDoc(activeRef);
+    const activeSnap = await getDocFromServer(activeRef);
     const fromVersionId = activeSnap.exists()
       ? String(activeSnap.data().activeVersionId ?? '')
       : '';

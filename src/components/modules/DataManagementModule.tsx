@@ -343,6 +343,8 @@ export const DataManagementModule: React.FC = () => {
         const existingStateActiveMap = buildActiveRegionVersionMap(
           overview?.versions.state_price ?? []
         );
+        // Remove the region being newly uploaded so Priority 2 activates the new version for this region while preserving all other regions
+        delete existingStateActiveMap[regionCfg.id];
         const stateNotes = formatRegionalImportNotes(
           {
             regionLabel: regionCfg.displayLabel,
@@ -382,6 +384,7 @@ export const DataManagementModule: React.FC = () => {
         const existingEcovisActiveMap = buildActiveRegionVersionMap(
           overview?.versions.ecovis ?? []
         );
+        delete existingEcovisActiveMap[regionCfg.id];
         const ecovisNotes = formatRegionalImportNotes(
           {
             regionLabel: regionCfg.displayLabel,

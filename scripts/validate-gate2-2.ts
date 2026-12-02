@@ -89,6 +89,7 @@ import {
   type SupportedRegionId,
 } from '../src/utils/regionalExcelImport';
 import {
+  buildActivationEventReason,
   buildActiveRegionVersionMap,
   buildFirestoreRecordDoc,
   deleteDatasetVersionSafely,
@@ -4681,6 +4682,49 @@ async function runGate22Verification(): Promise<void> {
       mockedGoogleSearchResponse.directPortalLinks.length >= 4 &&
       parcelCardSrc229.includes('Tra cứu giá đất tự động trên Google'),
     '2.2.9-Test 13.4 Google Land Price Search: tự động lấy thông tin OCR-GPS hoặc nhập thủ công để tra cứu giá đất trên Google và trả về kết quả giá đất kèm link chi tiết'
+  );
+
+  // 13.5 Regional Excel import activation_history.reason <= 400 chars & live server pointer read (prevents permission-denied)
+  const eightRegionNotes = formatRegionalImportNotes(
+    {
+      regionLabel: 'Huyện Khánh Vĩnh',
+      modeLabel: 'Thay thế địa bàn',
+      newCount: 120,
+      updatedCount: 15,
+      unchangedCount: 0,
+      preservedOtherRegionsCount: 1527,
+      stateCount: 135,
+      ecovisCount: 150,
+      activeRegionVersionMap: {
+        dien_khanh: 'state_price_20261129120000_abcd',
+        nha_trang: 'state_price_20261129120500_efgh',
+        cam_lam: 'state_price_20261129121000_ijkl',
+        cam_ranh: 'state_price_20261129121500_mnop',
+        khanh_son: 'state_price_20261129122000_qrst',
+        van_ninh: 'state_price_20261129122500_uvwx',
+        ninh_hoa: 'state_price_20261129123000_yz12',
+      },
+    },
+    'Ghi chú bổ sung rất dài để kiểm tra không làm cắt cụt ActiveMap và không vượt giới hạn 400 ký tự của activation_history.reason trên Firestore Rules'
+  );
+  const activationReasonForEightRegions = buildActivationEventReason(
+    eightRegionNotes,
+    'Nạp và kích hoạt phiên bản'
+  );
+  const parsedBackActiveMap = parseActiveRegionMapFromNotes(eightRegionNotes);
+  const firestoreStoreSrc = fs.readFileSync(
+    new URL('../src/services/firestoreDatasetStore.ts', import.meta.url),
+    'utf8'
+  );
+  assert(
+    eightRegionNotes.length <= 600 &&
+      Object.keys(parsedBackActiveMap).length === 7 &&
+      activationReasonForEightRegions.length > 0 &&
+      activationReasonForEightRegions.length <= 400 &&
+      !activationReasonForEightRegions.includes('[ActiveMap:') &&
+      firestoreStoreSrc.includes('const existingActiveSnap = await getDocFromServer(activeRef);') &&
+      firestoreStoreSrc.includes('const activationReason = buildActivationEventReason('),
+    '2.2.9-Test 13.5 Regional Import Firestore Rules Compliance: notes <= 600 giữ nguyên ActiveMap, activation_history.reason <= 400 ký tự và đọc active_versions từ server để tránh lỗi permission-denied'
   );
 
   console.log('\n==================================================================');
