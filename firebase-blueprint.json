@@ -525,20 +525,18 @@
         },
         "action": {
           "type": "string",
-          "enum": ["activate", "rollback"],
+          "enum": ["activate", "rollback", "delete"],
           "description": "Operation type performed by Admin."
         },
         "fromVersionId": {
           "type": "string",
           "maxLength": 80,
-          "description": "Previous activeVersionId (empty string if initial activation)."
+          "description": "Previous activeVersionId (empty string if initial activation) or deleted versionId when action is delete."
         },
         "toVersionId": {
           "type": "string",
-          "minLength": 3,
           "maxLength": 80,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Newly activated committed versionId."
+          "description": "Newly activated committed versionId (or empty string / fallback versionId when action is delete)."
         },
         "reason": {
           "type": "string",

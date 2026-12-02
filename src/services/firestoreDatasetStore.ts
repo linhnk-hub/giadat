@@ -114,7 +114,7 @@ export interface FirestoreDatasetVersionSummary extends DatasetVersionMetadata {
 export interface ActivationHistoryRecord {
   eventId: string;
   datasetKind: DatasetKind;
-  action: 'activate' | 'rollback';
+  action: 'activate' | 'rollback' | 'delete';
   fromVersionId: string;
   toVersionId: string;
   reason: string;
@@ -323,7 +323,10 @@ export function generateVersionId(datasetKind: DatasetKind): string {
   return `${datasetKind}_${stamp}_${rand}`.slice(0, 80);
 }
 
-export function generateEventId(action: 'activate' | 'rollback', datasetKind: DatasetKind): string {
+export function generateEventId(
+  action: 'activate' | 'rollback' | 'delete',
+  datasetKind: DatasetKind
+): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `evt_${action}_${datasetKind}_${Date.now()}_${rand}`.slice(0, 128);
 }
@@ -1861,7 +1864,12 @@ export async function fetchAdminOverview(): Promise<AdminOverviewSnapshot> {
         return {
           eventId: String(d.eventId ?? docSnap.id),
           datasetKind: (d.datasetKind as DatasetKind) ?? 'state_price',
-          action: d.action === 'rollback' ? ('rollback' as const) : ('activate' as const),
+          action:
+            d.action === 'rollback'
+              ? ('rollback' as const)
+              : d.action === 'delete'
+              ? ('delete' as const)
+              : ('activate' as const),
           fromVersionId: String(d.fromVersionId ?? ''),
           toVersionId: String(d.toVersionId ?? ''),
           reason: String(d.reason ?? ''),
@@ -2920,7 +2928,12 @@ export const defaultFirestoreScopedRestoreAdapter: FirestoreScopedRestoreAdapter
       return {
         eventId: String(d.eventId ?? docSnap.id),
         datasetKind,
-        action: d.action === 'rollback' ? ('rollback' as const) : ('activate' as const),
+        action:
+          d.action === 'rollback'
+            ? ('rollback' as const)
+            : d.action === 'delete'
+            ? ('delete' as const)
+            : ('activate' as const),
         fromVersionId: String(d.fromVersionId ?? ''),
         toVersionId: String(d.toVersionId ?? ''),
         reason: String(d.reason ?? ''),
@@ -3287,6 +3300,12 @@ export interface FirestoreVersionDeleteAdapter {
   deleteRecordBatch: (recordIds: string[]) => Promise<void>;
   countRemainingRecordsForVersion: (datasetKind: DatasetKind, versionId: string) => Promise<number>;
   deleteVersionDoc: (versionId: string) => Promise<void>;
+  appendDeleteHistoryEvent?: (params: {
+    datasetKind: DatasetKind;
+    deletedVersionId: string;
+    toVersionId: string;
+    reason: string;
+  }) => Promise<string>;
 }
 
 export const defaultFirestoreVersionDeleteAdapter: FirestoreVersionDeleteAdapter = {
@@ -3354,6 +3373,23 @@ export const defaultFirestoreVersionDeleteAdapter: FirestoreVersionDeleteAdapter
   async deleteVersionDoc(versionId) {
     await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.datasetVersions, versionId));
   },
+  async appendDeleteHistoryEvent({ datasetKind, deletedVersionId, toVersionId, reason }) {
+    const admin = assertAuthenticatedAdmin();
+    const eventId = generateEventId('delete', datasetKind);
+    const historyRef = doc(db, FIRESTORE_COLLECTIONS.activationHistory, eventId);
+    await setDoc(historyRef, {
+      eventId,
+      datasetKind,
+      action: 'delete',
+      fromVersionId: trimTo(deletedVersionId, 80),
+      toVersionId: trimTo(toVersionId, 80),
+      reason: trimTo(reason, 400),
+      actorUid: admin.uid,
+      actorEmail: admin.email,
+      createdAt: serverTimestamp(),
+    });
+    return eventId;
+  },
 };
 
 export interface DeleteDatasetVersionParams {
@@ -3374,6 +3410,7 @@ export interface DeleteDatasetVersionResult {
   deletedRecordCount: number;
   switchedActiveToVersionId: string | null;
   activationEventId: string | null;
+  deleteEventId?: string | null;
   deactivatedActivePointer?: boolean;
 }
 
@@ -3512,7 +3549,35 @@ export async function deleteDatasetVersionSafely(
       );
     }
 
+    const versionLabel = String(versionSnap.data.versionLabel ?? trimmedId);
+    const versionDetails = parseVersionMetadataDetails({
+      datasetKind,
+      versionLabel,
+      sourceFileName: String(versionSnap.data.sourceFileName ?? ''),
+      sourceDocumentName: String(versionSnap.data.sourceDocumentName ?? ''),
+      notes: String(versionSnap.data.notes ?? ''),
+      rowCount: Number(versionSnap.data.verifiedRowCount ?? versionSnap.data.expectedRowCount ?? 0),
+    });
+
     await adapter.deleteVersionDoc(trimmedId);
+
+    let deleteEventId: string | null = null;
+    if (adapter.appendDeleteHistoryEvent) {
+      try {
+        const recordSummaryCount =
+          deletedRecordCount ||
+          Number(versionSnap.data.verifiedRowCount ?? versionSnap.data.expectedRowCount ?? 0);
+        const deleteReason = `Xóa dữ liệu địa bàn ${versionDetails.regionLabel} — ${versionLabel} (${trimmedId} · ${recordSummaryCount} dòng)`;
+        deleteEventId = await adapter.appendDeleteHistoryEvent({
+          datasetKind,
+          deletedVersionId: trimmedId,
+          toVersionId: switchedActiveToVersionId ?? '',
+          reason: deleteReason,
+        });
+      } catch {
+        // Non-fatal if audit history append fails after version deletion
+      }
+    }
 
     return {
       versionId: trimmedId,
@@ -3520,6 +3585,7 @@ export async function deleteDatasetVersionSafely(
       deletedRecordCount,
       switchedActiveToVersionId,
       activationEventId,
+      deleteEventId,
       deactivatedActivePointer,
     };
   } catch (error) {

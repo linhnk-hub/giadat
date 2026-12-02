@@ -4868,6 +4868,36 @@ async function runGate22Verification(): Promise<void> {
     '2.2.9-Test 13.7 Gom chung phiên bản Giá Nhà nước & ECOVIS theo từng địa bàn trong mục "Phiên bản" (không tách bảng Giá Nhà nước riêng, ECOVIS riêng)'
   );
 
+  // 13.8 Record data deletion events in "Nhật ký dữ liệu" (/activation_history with action: 'delete')
+  const hDeleteLog = makeMockDeleteHarness();
+  const capturedDeleteHistoryEvents: Array<{
+    datasetKind: string;
+    deletedVersionId: string;
+    toVersionId: string;
+    reason: string;
+  }> = [];
+  hDeleteLog.adapter.appendDeleteHistoryEvent = async (evt) => {
+    capturedDeleteHistoryEvents.push(evt);
+    return `evt_delete_${evt.datasetKind}_test`;
+  };
+  const delWithHistoryRes = await deleteDatasetVersionSafely(
+    {
+      datasetKind: 'state_price',
+      versionId: 'sp_v1',
+    },
+    { adapter: hDeleteLog.adapter }
+  );
+  assert(
+    delWithHistoryRes.deleteEventId === 'evt_delete_state_price_test' &&
+      capturedDeleteHistoryEvents.length === 1 &&
+      capturedDeleteHistoryEvents[0].datasetKind === 'state_price' &&
+      capturedDeleteHistoryEvents[0].deletedVersionId === 'sp_v1' &&
+      capturedDeleteHistoryEvents[0].reason.includes('Xóa dữ liệu địa bàn') &&
+      dataMgmtSource229.includes("'XÓA DỮ LIỆU'") &&
+      dataMgmtSource229.includes('Chưa có sự kiện kích hoạt, khôi phục hoặc xóa dữ liệu nào.'),
+    '2.2.9-Test 13.8 Ghi nhận và hiển thị lịch sử xóa dữ liệu ([XÓA DỮ LIỆU]) trong mục "Nhật ký dữ liệu"'
+  );
+
   console.log('\n==================================================================');
   console.log(`TOTAL PASSED: ${passedCount} | TOTAL FAILED: ${failedCount}`);
   console.log('==================================================================');

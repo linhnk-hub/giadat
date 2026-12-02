@@ -2495,7 +2495,7 @@ export const DataManagementModule: React.FC = () => {
 
         {(overview?.activationHistory.length ?? 0) === 0 ? (
           <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] px-3.5 py-3 text-xs text-[#6B7280]">
-            Chưa có sự kiện kích hoạt hoặc khôi phục nào.
+            Chưa có sự kiện kích hoạt, khôi phục hoặc xóa dữ liệu nào.
           </div>
         ) : (
           <div className="divide-y divide-[#E2E5E9] rounded-md border border-[#E2E5E9] max-h-64 overflow-y-auto">
@@ -2506,12 +2506,47 @@ export const DataManagementModule: React.FC = () => {
               >
                 <div className="space-y-0.5">
                   <div className="font-semibold text-[#1F2429]">
-                    [{evt.action === 'rollback' ? 'KHÔI PHỤC' : 'KÍCH HOẠT'}]{' '}
-                    {getKindLabel(evt.datasetKind)}:{' '}
-                    <span className="font-mono text-[#6B7280]">
-                      {evt.fromVersionId || '(chưa có)'}
+                    <span
+                      className={
+                        evt.action === 'delete'
+                          ? 'text-[#B91C1C]'
+                          : evt.action === 'rollback'
+                          ? 'text-[#B45309]'
+                          : 'text-[#0B5D3F]'
+                      }
+                    >
+                      [
+                      {evt.action === 'delete'
+                        ? 'XÓA DỮ LIỆU'
+                        : evt.action === 'rollback'
+                        ? 'KHÔI PHỤC'
+                        : 'KÍCH HOẠT'}
+                      ]
                     </span>{' '}
-                    → <span className="font-mono text-[#0B5D3F]">{evt.toVersionId}</span>
+                    {getKindLabel(evt.datasetKind)}:{' '}
+                    {evt.action === 'delete' ? (
+                      <>
+                        <span className="font-mono text-[#B91C1C] line-through">
+                          {evt.fromVersionId || '(đã xóa)'}
+                        </span>
+                        {evt.toVersionId ? (
+                          <>
+                            {' '}
+                            →{' '}
+                            <span className="font-mono text-[#0B5D3F]">
+                              chuyển sang {evt.toVersionId}
+                            </span>
+                          </>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-mono text-[#6B7280]">
+                          {evt.fromVersionId || '(chưa có)'}
+                        </span>{' '}
+                        → <span className="font-mono text-[#0B5D3F]">{evt.toVersionId}</span>
+                      </>
+                    )}
                   </div>
                   {evt.reason && (
                     <div className="text-[#4B5563]">{formatShortLocalityText(evt.reason)}</div>

@@ -375,12 +375,25 @@ service cloud.firestore {
         && data.eventId.size() >= 3
         && data.eventId == eventId
         && isValidDatasetKind(data.datasetKind)
-        && data.action in ['activate', 'rollback']
+        && data.action in ['activate', 'rollback', 'delete']
         && data.fromVersionId is string
         && data.fromVersionId.size() <= 80
         && (data.fromVersionId == '' || isValidVersionId(data.fromVersionId))
-        && isValidVersionId(data.toVersionId)
-        && (data.action != 'rollback' || (data.fromVersionId != '' && data.fromVersionId != data.toVersionId))
+        && data.toVersionId is string
+        && data.toVersionId.size() <= 80
+        && (
+          (
+            data.action in ['activate', 'rollback']
+            && isValidVersionId(data.toVersionId)
+            && (data.action != 'rollback' || (data.fromVersionId != '' && data.fromVersionId != data.toVersionId))
+          )
+          ||
+          (
+            data.action == 'delete'
+            && isValidVersionId(data.fromVersionId)
+            && (data.toVersionId == '' || isValidVersionId(data.toVersionId))
+          )
+        )
         && isValidOptionalString(data.reason, 400)
         && isValidId(data.actorUid)
         && data.actorUid == request.auth.uid
@@ -590,14 +603,19 @@ service cloud.firestore {
         && request.query.limit >= 1
         && request.query.limit <= 200;
 
-      // Atomicity Guarantee: must pair with active_versions/{datasetKind} in the same batch
+      // Atomicity Guarantee: activate/rollback must pair with active_versions/{datasetKind} in the same batch; delete logs deleted version audit event
       allow create: if isAdmin()
         && isValidId(eventId)
         && isValidActivationEvent(incoming(), eventId)
         && incoming().createdAt == request.time
-        && existsAfter(/databases/$(database)/documents/active_versions/$(incoming().datasetKind))
-        && getAfter(/databases/$(database)/documents/active_versions/$(incoming().datasetKind)).data.activeVersionId == incoming().toVersionId
-        && getAfter(/databases/$(database)/documents/active_versions/$(incoming().datasetKind)).data.lastEventId == eventId;
+        && (
+          incoming().action == 'delete'
+          || (
+            existsAfter(/databases/$(database)/documents/active_versions/$(incoming().datasetKind))
+            && getAfter(/databases/$(database)/documents/active_versions/$(incoming().datasetKind)).data.activeVersionId == incoming().toVersionId
+            && getAfter(/databases/$(database)/documents/active_versions/$(incoming().datasetKind)).data.lastEventId == eventId
+          )
+        );
 
       allow update: if false;
       allow delete: if false;
