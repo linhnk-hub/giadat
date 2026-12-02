@@ -779,8 +779,34 @@ export function validateAndPreviewImport(
       'ten duong',
     ]);
     const colSegment = findColumnIndex(headers, ['doan_duong', 'roadsegment', 'đoạn đường']);
-    const colStart = findColumnIndex(headers, ['diem_dau', 'startpoint', 'điểm đầu']);
-    const colEnd = findColumnIndex(headers, ['diem_cuoi', 'endpoint', 'điểm cuối']);
+    const colStart = findColumnIndex(headers, [
+      'diem_dau',
+      'startpoint',
+      'điểm đầu',
+      'doan_tu',
+      'đoạn từ',
+      'doan tu',
+      'doan_tuyen_tu',
+      'đoạn tuyến từ',
+      'doan_duong_tu',
+      'đoạn đường từ',
+      'tu_diem',
+      'từ điểm',
+    ]);
+    const colEnd = findColumnIndex(headers, [
+      'diem_cuoi',
+      'endpoint',
+      'điểm cuối',
+      'doan_den',
+      'đoạn đến',
+      'doan den',
+      'doan_tuyen_den',
+      'đoạn tuyến đến',
+      'doan_duong_den',
+      'đoạn đường đến',
+      'den_diem',
+      'đến điểm',
+    ]);
     const colLandType = findColumnIndex(headers, ['loai_dat', 'landtype', 'loại đất']);
     const colPos = findColumnIndex(headers, ['vi_tri', 'position', 'vị trí']);
     const colPrice = findColumnIndex(headers, ['don_gia', 'unitprice', 'đơn giá', 'gia dat']);
@@ -989,8 +1015,34 @@ export function validateAndPreviewImport(
     ]);
     const colStreet = findColumnIndex(headers, ['tuyen_duong', 'ten_duong', 'streetname', 'tuyến đường']);
     const colSegment = findColumnIndex(headers, ['doan_duong', 'roadsegment', 'đoạn đường']);
-    const colStart = findColumnIndex(headers, ['diem_dau', 'startpoint', 'điểm đầu']);
-    const colEnd = findColumnIndex(headers, ['diem_cuoi', 'endpoint', 'điểm cuối']);
+    const colStart = findColumnIndex(headers, [
+      'diem_dau',
+      'startpoint',
+      'điểm đầu',
+      'doan_tu',
+      'đoạn từ',
+      'doan tu',
+      'doan_tuyen_tu',
+      'đoạn tuyến từ',
+      'doan_duong_tu',
+      'đoạn đường từ',
+      'tu_diem',
+      'từ điểm',
+    ]);
+    const colEnd = findColumnIndex(headers, [
+      'diem_cuoi',
+      'endpoint',
+      'điểm cuối',
+      'doan_den',
+      'đoạn đến',
+      'doan den',
+      'doan_tuyen_den',
+      'đoạn tuyến đến',
+      'doan_duong_den',
+      'đoạn đường đến',
+      'den_diem',
+      'đến điểm',
+    ]);
     const colLandType = findColumnIndex(headers, ['loai_dat', 'landtype', 'loại đất']);
     const colPos = findColumnIndex(headers, ['vi_tri', 'position', 'vị trí']);
     const colPrice = findColumnIndex(headers, [

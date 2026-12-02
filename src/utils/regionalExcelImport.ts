@@ -320,6 +320,8 @@ function detectHeaderRowIndexInSheet(rows: string[][]): number {
     'dia ban',
     'doan tuyen',
     'doan duong',
+    'doan tu',
+    'doan den',
     'diem dau',
     'diem cuoi',
     'don gia',
@@ -1152,14 +1154,36 @@ function parseStatePriceSheet(
     (h) => h === 'tuyen duong' || h.includes('duong pho') || h === 'duong',
   ]);
   const colStart = findFlexibleColumn(headers, [
-    (h) => h.includes('diem dau') || (h.includes('doan tuyen tu') && !h.includes('den')),
+    (h) =>
+      h.includes('diem dau') ||
+      h === 'doan tu' ||
+      (h.includes('doan tu') && !h.includes('den')) ||
+      (h.includes('doan tuyen tu') && !h.includes('den')) ||
+      (h.includes('doan duong tu') && !h.includes('den')) ||
+      h === 'tu diem' ||
+      h === 'tu',
   ]);
   const colEnd = findFlexibleColumn(headers, [
-    (h) => h.includes('diem cuoi') || (h.includes('doan tuyen den') && !h.includes('tu')),
+    (h) =>
+      h.includes('diem cuoi') ||
+      h === 'doan den' ||
+      (h.includes('doan den') && !h.includes('tu')) ||
+      (h.includes('doan tuyen den') && !h.includes('tu')) ||
+      (h.includes('doan duong den') && !h.includes('tu')) ||
+      h === 'den diem' ||
+      h === 'den',
   ]);
   const colSegmentCombined = findFlexibleColumn(headers, [
-    (h) => h.includes('doan tuyen') && !h.includes('tu') && !h.includes('den'),
-    (h) => h.includes('doan tuyen tu den') || h.includes('doan tuyen') || h.includes('doan duong'),
+    (h) =>
+      (h.includes('doan tuyen') || h.includes('doan duong')) &&
+      !h.includes('tu') &&
+      !h.includes('den'),
+    (h) =>
+      h.includes('doan tuyen tu den') ||
+      h.includes('doan duong tu den') ||
+      ((h.includes('doan tuyen') || h.includes('doan duong')) &&
+        h.includes('tu') &&
+        h.includes('den')),
   ]);
   const colLandDetail = findFlexibleColumn(headers, [
     (h) => h === 'loai dat chi tiet' || h === 'loai dat',
@@ -1481,14 +1505,36 @@ function parseEcovisSheet(
     (h) => h === 'tuyen duong' || h.includes('duong pho') || h === 'duong',
   ]);
   const colStart = findFlexibleColumn(headers, [
-    (h) => h.includes('diem dau') || (h.includes('doan tuyen tu') && !h.includes('den')),
+    (h) =>
+      h.includes('diem dau') ||
+      h === 'doan tu' ||
+      (h.includes('doan tu') && !h.includes('den')) ||
+      (h.includes('doan tuyen tu') && !h.includes('den')) ||
+      (h.includes('doan duong tu') && !h.includes('den')) ||
+      h === 'tu diem' ||
+      h === 'tu',
   ]);
   const colEnd = findFlexibleColumn(headers, [
-    (h) => h.includes('diem cuoi') || (h.includes('doan tuyen den') && !h.includes('tu')),
+    (h) =>
+      h.includes('diem cuoi') ||
+      h === 'doan den' ||
+      (h.includes('doan den') && !h.includes('tu')) ||
+      (h.includes('doan tuyen den') && !h.includes('tu')) ||
+      (h.includes('doan duong den') && !h.includes('tu')) ||
+      h === 'den diem' ||
+      h === 'den',
   ]);
   const colSegmentCombined = findFlexibleColumn(headers, [
-    (h) => h.includes('doan tuyen') && !h.includes('tu') && !h.includes('den'),
-    (h) => h.includes('doan tuyen') || h.includes('doan duong'),
+    (h) =>
+      (h.includes('doan tuyen') || h.includes('doan duong')) &&
+      !h.includes('tu') &&
+      !h.includes('den'),
+    (h) =>
+      h.includes('doan tuyen tu den') ||
+      h.includes('doan duong tu den') ||
+      ((h.includes('doan tuyen') || h.includes('doan duong')) &&
+        h.includes('tu') &&
+        h.includes('den')),
   ]);
   const colLandType = findFlexibleColumn(headers, [
     (h) => h === 'loai dat' || h === 'loai dat chi tiet',
