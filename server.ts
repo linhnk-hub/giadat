@@ -903,6 +903,242 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  // Automated Google Land Price Lookup from OCR-GPS or Manual Address Input
+  app.post('/api/market-google-search', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const body = (req.body || {}) as {
+        sourceType?: string;
+        streetName?: string;
+        wardOrUnitName?: string;
+        districtCity?: string;
+        landType?: string;
+        queryUsed?: string;
+        locationSummary?: string;
+      };
+
+      const streetName = typeof body.streetName === 'string' ? body.streetName.trim().slice(0, 140) : '';
+      const wardOrUnitName =
+        typeof body.wardOrUnitName === 'string' ? body.wardOrUnitName.trim().slice(0, 140) : '';
+      const districtCity =
+        typeof body.districtCity === 'string' ? body.districtCity.trim().slice(0, 140) : '';
+      const landType = typeof body.landType === 'string' ? body.landType.trim().slice(0, 140) : '';
+      const locationSummary =
+        (typeof body.locationSummary === 'string' && body.locationSummary.trim().slice(0, 260)) ||
+        [streetName, wardOrUnitName, districtCity, 'Khánh Hòa'].filter(Boolean).join(', ');
+
+      if (!streetName && !wardOrUnitName && !districtCity) {
+        res.status(400).json({
+          ok: false,
+          items: [],
+          summaryNote: 'Cần có thông tin tên đường hoặc xã/phường để tra cứu giá đất trên Google.',
+        });
+        return;
+      }
+
+      const queryUsed =
+        (typeof body.queryUsed === 'string' && body.queryUsed.trim().slice(0, 280)) ||
+        `bán đất ${locationSummary} giá`;
+
+      interface RawGooglePriceItem {
+        id: string;
+        title: string;
+        priceText: string;
+        unitPriceText: string;
+        areaText: string;
+        locationText: string;
+        snippet: string;
+        url: string;
+      }
+
+      const collectedItems: RawGooglePriceItem[] = [];
+
+      // 1. Server-side Gemini with Google Search grounding when GEMINI_API_KEY is available
+      const ai = getGeminiClient();
+      if (ai) {
+        try {
+          const prompt = [
+            `Hãy tìm kiếm trên Google thông tin giá đất / tin rao bán đất thực tế tại khu vực: "${locationSummary}"${landType ? ` (loại đất: ${landType})` : ''}.`,
+            `Truy vấn ưu tiên: "${queryUsed}".`,
+            'Trả về mảng JSON (tối đa 6 kết quả thực tế từ Google Search). Mỗi phần tử trong mảng JSON có đúng các trường:',
+            '- "title": Tiêu đề tin rao hoặc bài viết giá đất',
+            '- "priceText": Giá rao bán ghi trong kết quả (ví dụ: "2,5 tỷ", "850 triệu", hoặc "" nếu không nêu rõ)',
+            '- "unitPriceText": Đơn giá / m² nếu có (ví dụ: "25 triệu/m²", hoặc "")',
+            '- "areaText": Diện tích nếu có (ví dụ: "100 m²", hoặc "")',
+            '- "locationText": Địa chỉ / khu vực ghi nhận',
+            '- "snippet": Tóm tắt ngắn gọn thông tin giá đất và vị trí từ kết quả tìm kiếm',
+            '- "url": Đường dẫn chi tiết (URL http/https) tới trang nguồn',
+            'Chỉ trả về JSON hợp lệ dạng mảng [...], không bịa giá nếu trang kết quả không có số liệu.',
+          ].join('\n');
+
+          const geminiRes = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+            },
+          });
+
+          const groundingChunks =
+            geminiRes.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+          const groundedWebLinks: Array<{ uri: string; title: string }> = [];
+          for (const chunk of groundingChunks) {
+            const uri = chunk?.web?.uri;
+            const title = chunk?.web?.title;
+            if (typeof uri === 'string' && /^https?:\/\//i.test(uri.trim())) {
+              groundedWebLinks.push({
+                uri: uri.trim(),
+                title: typeof title === 'string' ? title.trim() : '',
+              });
+            }
+          }
+
+          const rawText = (geminiRes.text || '').trim();
+          const jsonBracketMatch = rawText.match(/\[[\s\S]*\]/);
+          if (jsonBracketMatch) {
+            try {
+              const parsedArr = JSON.parse(jsonBracketMatch[0]) as Array<Record<string, unknown>>;
+              if (Array.isArray(parsedArr)) {
+                parsedArr.slice(0, 6).forEach((entry, idx) => {
+                  const candidateUrl =
+                    typeof entry.url === 'string' && /^https?:\/\//i.test(entry.url.trim())
+                      ? entry.url.trim()
+                      : groundedWebLinks[idx]?.uri ||
+                        `https://www.google.com/search?q=${encodeURIComponent(queryUsed)}&hl=vi&gl=vn`;
+                  const title =
+                    (typeof entry.title === 'string' && entry.title.trim()) ||
+                    groundedWebLinks[idx]?.title ||
+                    `Kết quả giá đất tại ${locationSummary}`;
+                  collectedItems.push({
+                    id: `gemini-ground-${idx + 1}`,
+                    title,
+                    priceText: typeof entry.priceText === 'string' ? entry.priceText.trim() : '',
+                    unitPriceText:
+                      typeof entry.unitPriceText === 'string' ? entry.unitPriceText.trim() : '',
+                    areaText: typeof entry.areaText === 'string' ? entry.areaText.trim() : '',
+                    locationText:
+                      (typeof entry.locationText === 'string' && entry.locationText.trim()) ||
+                      locationSummary,
+                    snippet: typeof entry.snippet === 'string' ? entry.snippet.trim() : '',
+                    url: candidateUrl,
+                  });
+                });
+              }
+            } catch {
+              // Fall back to grounded chunks below
+            }
+          }
+
+          if (collectedItems.length === 0 && groundedWebLinks.length > 0) {
+            groundedWebLinks.slice(0, 6).forEach((g, idx) => {
+              collectedItems.push({
+                id: `ground-chunk-${idx + 1}`,
+                title: g.title || `Kết quả tra cứu giá đất tại ${locationSummary}`,
+                priceText: '',
+                unitPriceText: '',
+                areaText: '',
+                locationText: locationSummary,
+                snippet: rawText.slice(0, 260) || `Kết quả từ Google Search cho "${queryUsed}".`,
+                url: g.uri,
+              });
+            });
+          }
+        } catch {
+          // Proceed to public HTML search fallback below
+        }
+      }
+
+      // 2. Public Search HTML parser fallback when Gemini key is absent or returned no items
+      if (collectedItems.length === 0) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5500);
+        try {
+          const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(queryUsed)}&kl=vn-vi`;
+          const resp = await fetch(searchUrl, {
+            method: 'GET',
+            signal: controller.signal,
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+              Accept: 'text/html,application/xhtml+xml',
+              'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+            },
+          });
+          clearTimeout(timeout);
+
+          if (resp.ok) {
+            const html = (await resp.text()).slice(0, 180_000);
+            const stripTags = (s: string) =>
+              s
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/&amp;/g, '&')
+                .replace(/&quot;/g, '"')
+                .replace(/&#39;/g, "'")
+                .replace(/&#x27;/g, "'")
+                .replace(/&lt;/g, '<')
+                .replace(/&gt;/g, '>')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+            const resultBlockRegex =
+              /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>|<div[^>]*class="[^"]*result__snippet[^"]*"[^>]*>)([\s\S]*?)(?:<\/a>|<\/div>)/gi;
+
+            let match: RegExpExecArray | null;
+            while (
+              (match = resultBlockRegex.exec(html)) !== null &&
+              collectedItems.length < 6
+            ) {
+              let rawHref = match[1].replace(/&amp;/g, '&').trim();
+              const uddgMatch = rawHref.match(/[?&]uddg=([^&]+)/i);
+              if (uddgMatch) {
+                try {
+                  rawHref = decodeURIComponent(uddgMatch[1]);
+                } catch {
+                  // Keep rawHref
+                }
+              }
+              if (!/^https?:\/\//i.test(rawHref)) continue;
+
+              const title = stripTags(match[2]).slice(0, 220);
+              const snippet = stripTags(match[3]).slice(0, 320);
+              if (!title) continue;
+
+              collectedItems.push({
+                id: `web-search-${collectedItems.length + 1}`,
+                title,
+                priceText: '',
+                unitPriceText: '',
+                areaText: '',
+                locationText: locationSummary,
+                snippet,
+                url: rawHref,
+              });
+            }
+          }
+        } catch {
+          clearTimeout(timeout);
+        }
+      }
+
+      res.status(200).json({
+        ok: true,
+        locationSummary,
+        queryUsed,
+        items: collectedItems,
+        summaryNote:
+          collectedItems.length > 0
+            ? `Đã tự động tra cứu giá đất trên Google cho "${locationSummary}" và trả về ${collectedItems.length} kết quả kèm đường dẫn chi tiết.`
+            : `Chưa trích xuất được tin rao trực tiếp cho "${locationSummary}". Bạn có thể mở đường dẫn tìm kiếm Google chi tiết bên dưới.`,
+      });
+    } catch {
+      res.status(200).json({
+        ok: false,
+        items: [],
+        summaryNote: 'Không thể kết nối tìm kiếm tự động. Vui lòng sử dụng đường dẫn Google chi tiết bên dưới.',
+      });
+    }
+  });
+
   if (appIsProduction) {
     const indexHtmlPath = path.join(distPath, 'index.html');
     const shouldServeStatic = serveStaticFlag && fs.existsSync(indexHtmlPath);

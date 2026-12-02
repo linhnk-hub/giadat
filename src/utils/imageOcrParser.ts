@@ -1275,6 +1275,16 @@ export function extractAddressFromOcrText(rawText: string): OcrParsedAddress {
   const combinedAddress = selectedLines.join(', ');
   const resolved = resolveKhanhHoaAddressFromText(combinedAddress);
 
+  const combinedNorm = normalizeVietnameseText(combinedAddress);
+  const hasExplicitStreetOrAdminKeyword =
+    /\b(duong|pho|dai lo|quoc lo|tinh lo|ql\s*\d|tl\s*\d|hem|ngo|phuong|xa|thi tran|dac khu|huyen|thi xa|thanh pho|khanh hoa)\b/.test(
+      combinedNorm
+    );
+
+  if (!resolved.matchedCatalog && !hasExplicitStreetOrAdminKeyword) {
+    return empty;
+  }
+
   const hasStructured = Boolean(
     resolved.streetName || resolved.wardCommune || resolved.districtCity || resolved.province
   );
@@ -1282,6 +1292,29 @@ export function extractAddressFromOcrText(rawText: string): OcrParsedAddress {
 
   return resolved;
 }
+
+/**
+ * Checks whether OCR text from an image contains any recognizable GPS coordinate,
+ * Khánh Hòa / Vietnamese address token, or camera overlay keyword.
+ * Returns false for meaningless random OCR characters hallucinated from natural scenery
+ * (photos taken with a default phone camera app without any text/address/GPS overlay).
+ */
+export function hasMeaningfulOcrOverlayText(
+  rawText: string,
+  parsed?: ParsedImageOcrResult | null
+): boolean {
+  const result = parsed ?? parseImageOcrText(rawText);
+  if (result.hasCoordinates || result.hasAddress) {
+    return true;
+  }
+  const norm = normalizeVietnameseText(rawText || '');
+  if (!norm || norm.length < 4) return false;
+
+  return /\b(lat|latitude|lon|long|longitude|lng|gps|vi do|kinh do|toa do|dia chi|duong|pho|quoc lo|tinh lo|phuong|xa|thi tran|dac khu|huyen|thi xa|thanh pho|khanh hoa|nha trang|cam ranh|ninh hoa|van ninh|dien khanh|cam lam|khanh vinh|khanh son|truong sa|phan rang|ninh thuan|viet nam|vietnam|geosnap|timestamp)\b/.test(
+    norm
+  );
+}
+
 
 /**
  * Reconcile OCR address + Reverse Geocoding address against the canonical

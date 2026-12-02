@@ -1,6 +1,7 @@
 import { createWorker, PSM, type LoggerMessage, type Worker } from 'tesseract.js';
 import {
   extractAddressFromOcrText,
+  hasMeaningfulOcrOverlayText,
   parseImageOcrText,
   type OcrCoordinateConfidence,
   type OcrCoordinateConsensus,
@@ -14,9 +15,17 @@ export interface BrowserOcrProgress {
   progress: number; // 0..100
 }
 
+export interface BrowserImageOcrOptions {
+  cameraModel?: string | null;
+  software?: string | null;
+  hasExifGps?: boolean;
+  fileName?: string | null;
+}
+
 export interface BrowserImageOcrOutcome {
   ok: boolean;
   parsed: ParsedImageOcrResult;
+  skippedNoOverlay?: boolean;
   errorMessage?: string;
 }
 
@@ -608,14 +617,207 @@ function hasHighConfidenceMultiPassConsensus(res: ParsedImageOcrResult): boolean
 }
 
 /**
+ * Inspect EXIF / filename metadata to determine whether the photo was explicitly
+ * produced by a GPS/address overlay app or by a default native phone camera.
+ */
+export function detectOverlayAppSignature(
+  options?: BrowserImageOcrOptions
+): 'overlay_app' | 'default_camera' | 'unknown' {
+  if (!options) return 'unknown';
+  const combinedMeta = [options.software, options.cameraModel, options.fileName]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ')
+    .toLowerCase();
+
+  if (
+    /\b(geosnap|geosnapcam|gps\s*map\s*camera|timestamp\s*camera|notecam|surveycam|timemark|map\s*camera|spotlens|gps\s*camera|watermark)\b/i.test(
+      combinedMeta
+    )
+  ) {
+    return 'overlay_app';
+  }
+
+  const cam = (options.cameraModel || '').trim();
+  if (
+    cam &&
+    /\b(apple|iphone|ipad|samsung|sm-[a-z0-9]+|xiaomi|redmi|poco|oppo|vivo|google|pixel|realme|huawei|honor|oneplus|nokia|sony|canon|nikon|fujifilm)\b/i.test(
+      cam
+    )
+  ) {
+    return 'default_camera';
+  }
+
+  return 'unknown';
+}
+
+/**
+ * Pure RGBA pixel analysis that checks whether an image contains a printed digital
+ * text/address/GPS overlay stamp (such as GeoSnapCamera, GPS Map Camera, Timestamp Camera)
+ * in the bottom 35% or top 25% of the frame.
+ *
+ * Printed overlay text produces multiple horizontal scanlines containing >= 8 narrow
+ * (1..8 px) high-contrast achromatic/digital-ink glyph stroke transitions
+ * (|L[x] - L[x±2]| >= 55). Standard photos taken with a phone's default camera app
+ * (natural scenery, roads, land parcels, houses) lack these structured digital glyph rows.
+ */
+export function detectVisualTextOverlayInRgba(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number
+): {
+  hasTextOverlay: boolean;
+  textScanlineCount: number;
+  maxRowStrokes: number;
+} {
+  if (width < 32 || height < 32 || data.length < width * height * 4) {
+    return { hasTextOverlay: false, textScanlineCount: 0, maxRowStrokes: 0 };
+  }
+
+  const lum = new Uint8Array(width * height);
+  const sat = new Uint8Array(width * height);
+
+  for (let p = 0, i = 0; p < width * height; p++, i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    lum[p] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+    const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+    sat[p] = maxC - minC;
+  }
+
+  const scanZones: Array<{ yStart: number; yEnd: number }> = [
+    { yStart: Math.floor(height * 0.65), yEnd: height - 1 },
+    { yStart: 0, yEnd: Math.floor(height * 0.25) },
+  ];
+
+  let totalTextScanlines = 0;
+  let maxRowStrokes = 0;
+
+  for (const zone of scanZones) {
+    let zoneTextRows = 0;
+    for (let y = zone.yStart; y <= zone.yEnd; y++) {
+      const rowOffset = y * width;
+      let brightStrokes = 0;
+      let inBrightStroke = false;
+      let brightStrokeWidth = 0;
+
+      let darkStrokes = 0;
+      let inDarkStroke = false;
+      let darkStrokeWidth = 0;
+
+      for (let x = 2; x < width - 2; x++) {
+        const idx = rowOffset + x;
+        const l = lum[idx];
+        const s = sat[idx];
+
+        // 1. Bright digital font ink (white/light-yellow/cyan) on darker background
+        const isBrightInk =
+          l >= 195 &&
+          s <= 80 &&
+          (l - lum[idx - 2] >= 55 || l - lum[idx + 2] >= 55);
+
+        if (isBrightInk) {
+          if (!inBrightStroke) {
+            inBrightStroke = true;
+            brightStrokeWidth = 1;
+          } else {
+            brightStrokeWidth += 1;
+          }
+        } else if (inBrightStroke) {
+          if (brightStrokeWidth >= 1 && brightStrokeWidth <= 9) {
+            brightStrokes += 1;
+          }
+          inBrightStroke = false;
+          brightStrokeWidth = 0;
+        }
+
+        // 2. Crisp dark digital font ink on lighter background banner
+        const isDarkInk =
+          l <= 55 &&
+          s <= 55 &&
+          (lum[idx - 2] - l >= 55 || lum[idx + 2] - l >= 55);
+
+        if (isDarkInk) {
+          if (!inDarkStroke) {
+            inDarkStroke = true;
+            darkStrokeWidth = 1;
+          } else {
+            darkStrokeWidth += 1;
+          }
+        } else if (inDarkStroke) {
+          if (darkStrokeWidth >= 1 && darkStrokeWidth <= 9) {
+            darkStrokes += 1;
+          }
+          inDarkStroke = false;
+          darkStrokeWidth = 0;
+        }
+      }
+
+      if (inBrightStroke && brightStrokeWidth >= 1 && brightStrokeWidth <= 9) {
+        brightStrokes += 1;
+      }
+      if (inDarkStroke && darkStrokeWidth >= 1 && darkStrokeWidth <= 9) {
+        darkStrokes += 1;
+      }
+
+      const rowStrokes = Math.max(brightStrokes, darkStrokes);
+      if (rowStrokes > maxRowStrokes) {
+        maxRowStrokes = rowStrokes;
+      }
+      if (rowStrokes >= 8) {
+        zoneTextRows += 1;
+      }
+    }
+    totalTextScanlines += zoneTextRows;
+  }
+
+  return {
+    hasTextOverlay: totalTextScanlines >= 4,
+    textScanlineCount: totalTextScanlines,
+    maxRowStrokes,
+  };
+}
+
+function probeImageForVisualTextOverlay(img: HTMLImageElement): {
+  hasTextOverlay: boolean;
+  textScanlineCount: number;
+  maxRowStrokes: number;
+} {
+  const natW = img.naturalWidth || img.width;
+  const natH = img.naturalHeight || img.height;
+  if (!natW || !natH) {
+    return { hasTextOverlay: false, textScanlineCount: 0, maxRowStrokes: 0 };
+  }
+  const maxProbeEdge = 480;
+  const scale = Math.min(1, maxProbeEdge / Math.max(natW, natH, 1));
+  const probeW = Math.max(32, Math.round(natW * scale));
+  const probeH = Math.max(32, Math.round(natH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = probeW;
+  canvas.height = probeH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return { hasTextOverlay: true, textScanlineCount: 0, maxRowStrokes: 0 };
+  }
+  ctx.drawImage(img, 0, 0, probeW, probeH);
+  const imgData = ctx.getImageData(0, 0, probeW, probeH);
+  return detectVisualTextOverlayInRgba(imgData.data, probeW, probeH);
+}
+
+/**
  * Run 100% browser-side Vietnamese + English OCR on an uploaded GeoSnapCam/field photo
- * using tesseract.js. Runs at least 2 independent OCR passes before confirming high-confidence
- * coordinates (never exiting early after Pass 1), while preserving cropping, mini-map
- * removal, upscaling, and dark/light overlay contrast handling.
+ * using tesseract.js.
+ *
+ * If the uploaded photo has no text/address/GPS overlay (e.g., taken by the phone's
+ * default camera app without an address/GPS watermark stamp), OCR is NOT activated
+ * and returns `skippedNoOverlay: true` immediately so no meaningless OCR output is produced.
  */
 export async function runBrowserImageOcr(
   file: File,
-  onProgress?: (progress: BrowserOcrProgress) => void
+  onProgress?: (progress: BrowserOcrProgress) => void,
+  options?: BrowserImageOcrOptions
 ): Promise<BrowserImageOcrOutcome> {
   const emptyParsed = parseImageOcrText('');
 
@@ -629,7 +831,6 @@ export async function runBrowserImageOcr(
 
   let objectUrl: string | null = null;
   try {
-    onProgress?.({ stage: 'Đang chuẩn bị hình ảnh để nhận diện chữ...', progress: 5 });
     const loaded = await loadImageElement(file);
     objectUrl = loaded.objectUrl;
     const { img } = loaded;
@@ -644,6 +845,22 @@ export async function runBrowserImageOcr(
       };
     }
 
+    // Gate 1: Fast pre-check before turning on OCR progress or creating Tesseract worker.
+    // Standard phone camera photos without any printed text/address/GPS overlay are skipped immediately.
+    const appSig = detectOverlayAppSignature({
+      ...options,
+      fileName: options?.fileName ?? file.name,
+    });
+    const visualProbe = probeImageForVisualTextOverlay(img);
+    if (appSig !== 'overlay_app' && !visualProbe.hasTextOverlay) {
+      return {
+        ok: true,
+        parsed: emptyParsed,
+        skippedNoOverlay: true,
+      };
+    }
+
+    onProgress?.({ stage: 'Đang chuẩn bị hình ảnh để nhận diện chữ...', progress: 5 });
     activeProgressHandler = onProgress || null;
     const worker = await getOrCreateOcrWorker();
 
@@ -672,6 +889,36 @@ export async function runBrowserImageOcr(
       );
       const pass1 = await recognizeCanvas(worker, bottomInvertedCanvas, PSM.SINGLE_BLOCK);
       recordPass('pass1_bottom30_invert', pass1);
+
+      let hasOverlayTextSignal = hasMeaningfulOcrOverlayText(pass1.rawText, pass1);
+
+      // If Pass 1 (dark background) found no meaningful address/GPS text, probe Pass 4 (light background)
+      // before running heavy multi-pass OCR on a plain default-camera photo.
+      let ranPass4Early = false;
+      if (!hasOverlayTextSignal) {
+        ranPass4Early = true;
+        const bottomLightCanvas = preprocessRegionToCanvas(
+          img,
+          { sx: 0, sy: stripY30, sw: w, sh: stripH30 },
+          {
+            maxEdge: MAX_CANVAS_EDGE,
+            minWidth: MIN_STRIP_WIDTH,
+            maxScale: 2.6,
+            mode: 'dark_text_contrast',
+          }
+        );
+        const pass4Early = await recognizeCanvas(worker, bottomLightCanvas, PSM.SINGLE_BLOCK);
+        recordPass('pass4_bottom30_light', pass4Early);
+        hasOverlayTextSignal = hasMeaningfulOcrOverlayText(pass4Early.rawText, pass4Early);
+      }
+
+      if (!hasOverlayTextSignal && appSig !== 'overlay_app') {
+        return {
+          ok: true,
+          parsed: emptyParsed,
+          skippedNoOverlay: true,
+        };
+      }
 
       // Pass 2: ALWAYS run independent verification pass on tighter bottom 24% strip with bright-text binarization
       // Excluding the left 18% mini-map thumbnail when w >= 360 so GeoSnapCam mini-map noise doesn't corrupt Lat/Lon lines
@@ -727,7 +974,7 @@ export async function runBrowserImageOcr(
       }
 
       // Pass 4: Non-inverted high-contrast bottom 30% strip (handles dark text on white/light bottom banners)
-      if (!hasHighConfidenceMultiPassConsensus(bestResult)) {
+      if (!ranPass4Early && !hasHighConfidenceMultiPassConsensus(bestResult)) {
         onProgress?.({
           stage: 'Đang kiểm tra nền sáng vùng thông tin cuối ảnh (lượt 4)...',
           progress: 80,
@@ -761,6 +1008,18 @@ export async function runBrowserImageOcr(
     );
     const fullParsed = await recognizeCanvas(worker, fullCanvas, PSM.AUTO);
     recordPass('pass5_full_auto', fullParsed);
+
+    if (
+      !bestResult.hasCoordinates &&
+      !bestResult.hasAddress &&
+      !hasMeaningfulOcrOverlayText(bestResult.rawText, bestResult)
+    ) {
+      return {
+        ok: true,
+        parsed: emptyParsed,
+        skippedNoOverlay: true,
+      };
+    }
 
     onProgress?.({ stage: 'Hoàn tất nhận diện chữ trên ảnh.', progress: 100 });
     return { ok: true, parsed: bestResult };

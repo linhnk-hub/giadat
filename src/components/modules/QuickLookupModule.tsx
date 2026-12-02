@@ -971,8 +971,8 @@ export const QuickLookupModule: React.FC = () => {
     setOcrErrorMessage(null);
     setOcrConfirmed(false);
     setActiveCoordSource(null);
-    setOcrRunning(true);
-    setOcrProgress({ stage: 'Đang chuẩn bị nhận diện chữ trên ảnh...', progress: 5 });
+    setOcrRunning(false);
+    setOcrProgress(null);
 
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
@@ -982,19 +982,13 @@ export const QuickLookupModule: React.FC = () => {
     const previewUrl = URL.createObjectURL(file);
     previewUrlRef.current = previewUrl;
 
-    // Launch browser-side OCR concurrently with EXIF parsing (runs in Web Worker, non-blocking)
-    const ocrPromise = runBrowserImageOcr(file, (prog) => {
-      if (photoRunIdRef.current === runId) {
-        setOcrProgress(prog);
-      }
-    });
-
     let exifLat: number | null = null;
     let exifLng: number | null = null;
+    let cameraModel: string | null = null;
+    let exifSoftware: string | null = null;
 
     try {
       let capturedAt: string | null = null;
-      let cameraModel: string | null = null;
 
       try {
         const [gps, meta] = await Promise.all([
@@ -1011,6 +1005,7 @@ export const QuickLookupModule: React.FC = () => {
               'ModifyDate',
               'Make',
               'Model',
+              'Software',
             ])
             .catch(() => null),
         ]);
@@ -1034,6 +1029,9 @@ export const QuickLookupModule: React.FC = () => {
             .map((v) => v.trim());
           if (camParts.length > 0) {
             cameraModel = Array.from(new Set(camParts)).join(' ');
+          }
+          if (typeof meta.Software === 'string' && meta.Software.trim()) {
+            exifSoftware = meta.Software.trim();
           }
         }
       } catch {
@@ -1077,12 +1075,31 @@ export const QuickLookupModule: React.FC = () => {
       }
     }
 
-    // Await browser OCR result asynchronously without blocking manual lookup controls
-    const ocrOutcome = await ocrPromise;
+    // Launch browser-side OCR only if the photo has a visual text/address/GPS overlay stamp.
+    // Standard phone camera photos without text overlay return skippedNoOverlay: true without turning on OCR.
+    const ocrOutcome = await runBrowserImageOcr(
+      file,
+      (prog) => {
+        if (photoRunIdRef.current === runId) {
+          setOcrRunning(true);
+          setOcrProgress(prog);
+        }
+      },
+      {
+        cameraModel,
+        software: exifSoftware,
+        hasExifGps: exifLat !== null && exifLng !== null,
+        fileName: file.name,
+      }
+    );
     if (photoRunIdRef.current !== runId) return;
 
     setOcrRunning(false);
     setOcrProgress(null);
+
+    if (ocrOutcome.skippedNoOverlay) {
+      return;
+    }
 
     if (!ocrOutcome.ok) {
       setOcrErrorMessage(
@@ -1093,6 +1110,9 @@ export const QuickLookupModule: React.FC = () => {
     }
 
     const parsed = ocrOutcome.parsed;
+    if (!parsed.hasCoordinates && !parsed.hasAddress) {
+      return;
+    }
     latestOcrRef.current = parsed;
     setOcrResult(parsed);
 
@@ -1110,7 +1130,7 @@ export const QuickLookupModule: React.FC = () => {
       void runReverseGeocode(parsed.latitude, parsed.longitude, { runId });
     }
 
-    // Auto-reconcile & fill validated Khánh Hòa pre-01/07/2025 address fields immediately
+    // Auto-reconcile & fill validated Khánh Hòa address fields immediately
     if (parsed.hasAddress || parsed.detectedLandType) {
       applyReconciledLocationToForm(parsed, latestReverseGeoRef.current, false);
       if (!parsed.hasCoordinates && exifLat === null) {
@@ -2427,6 +2447,9 @@ export const QuickLookupModule: React.FC = () => {
             wardCommune={wardCommune}
             streetName={streetName}
             ocrStreetName={ocrResult?.address.streetName ?? null}
+            ocrWardCommune={ocrResult?.address.wardCommune ?? null}
+            gpsStreetName={syncedReverseGeo?.streetName ?? null}
+            gpsWardCommune={syncedReverseGeo?.wardCommune ?? null}
             selectedLandType={landType}
             loadingOsm={loadingOsmRoads}
             osmResult={osmRoadsResult}

@@ -55,8 +55,14 @@ import {
   LAND_POSITION_EXPLANATION,
   LAND_POSITION_OPTIONS,
   matchesSelectedLandPosition,
+  resolveRecognizedOrManualRouteAndWard,
   resolveRoadSegmentSelectionState,
 } from '../src/components/modules/ParcelMapAndSegmentCard';
+import {
+  buildGoogleLandPriceSearchQuery,
+  normalizeGoogleLandPriceItem,
+  searchGoogleLandPricesByLocation,
+} from '../src/services/googleMarketPriceSearch';
 import readXlsxFile from 'read-excel-file/node';
 import {
   doesListingMatchSingleConfiguredUrl,
@@ -104,6 +110,7 @@ import {
 import { reverseGeocodeInBrowser } from '../src/utils/reverseGeocodeClient';
 import {
   extractCoordinatesFromOcrText,
+  hasMeaningfulOcrOverlayText,
   isHighConfidenceOcrCoordinateProposal,
   parseImageOcrText,
   repairCoordinateWhitespace,
@@ -111,6 +118,8 @@ import {
 } from '../src/utils/imageOcrParser';
 import {
   aggregateOcrPassResults,
+  detectOverlayAppSignature,
+  detectVisualTextOverlayInRgba,
   mergeOcrResults,
   prioritizeGeoSnapCoordinateLines,
 } from '../src/utils/browserImageOcr';
@@ -4523,6 +4532,155 @@ async function runGate22Verification(): Promise<void> {
       legacyOnlyWardQueries[0] === 'Lê Duẩn, Thị trấn Tô Hạp, Tỉnh Khánh Hòa' &&
       legacyOnlyDistrictQueries[0] === 'Huyện Diên Khánh, Tỉnh Khánh Hòa',
     '2.2.9-Test 12 UI & Strict Geocoding Refinements: bỏ nút Đóng nhập thủ công dư cạnh Định vị bản đồ, bỏ Tìm kiếm giá thị trường trên web, đổi thành Giải thích vị trí đất, ẩn mặc định khung địa chỉ cũ dưới nút mũi tên xổ xuống và chỉ geocode đúng nội dung người dùng nhập'
+  );
+
+  // TEST 13: 4 New Refinements (Skip OCR on no-overlay photos, UI text cleanups, strictly GPS/manual route & ward, automatic Google land price search with links)
+  // 13.1 Skip OCR when photo has no text overlay (default camera app photo)
+  const plainCameraSig = detectOverlayAppSignature({
+    cameraModel: 'Apple iPhone 15 Pro',
+    software: '17.4.1',
+    fileName: 'IMG_1234.JPG',
+  });
+  const overlayCameraSig = detectOverlayAppSignature({
+    software: 'GPS Map Camera',
+    fileName: 'GPSMapCamera_2026.jpg',
+  });
+  // Synthetic 240x180 natural gradient image without any text overlay
+  const naturalRgba = new Uint8ClampedArray(240 * 180 * 4);
+  for (let y = 0; y < 180; y += 1) {
+    for (let x = 0; x < 240; x += 1) {
+      const idx = (y * 240 + x) * 4;
+      const lum = Math.min(255, Math.floor((y / 180) * 140 + (x / 240) * 60));
+      naturalRgba[idx] = lum;
+      naturalRgba[idx + 1] = lum;
+      naturalRgba[idx + 2] = lum;
+      naturalRgba[idx + 3] = 255;
+    }
+  }
+  const naturalVisualCheck = detectVisualTextOverlayInRgba(naturalRgba, 240, 180);
+
+  // Synthetic 240x180 image with a dark bottom banner and white digital text glyph strokes
+  const overlayRgba = new Uint8ClampedArray(naturalRgba);
+  for (let y = 130; y < 175; y += 1) {
+    for (let x = 10; x < 230; x += 1) {
+      const idx = (y * 240 + x) * 4;
+      const isTextRow = (y >= 138 && y <= 146) || (y >= 154 && y <= 162);
+      const isGlyphStroke = isTextRow && x >= 24 && x <= 210 && x % 4 < 2;
+      const val = isGlyphStroke ? 250 : 20;
+      overlayRgba[idx] = val;
+      overlayRgba[idx + 1] = val;
+      overlayRgba[idx + 2] = val;
+      overlayRgba[idx + 3] = 255;
+    }
+  }
+  const overlayVisualCheck = detectVisualTextOverlayInRgba(overlayRgba, 240, 180);
+  const meaninglessNoiseOcr = parseImageOcrText('w m v x 1 9 .. // == ~~~');
+  assert(
+    plainCameraSig === 'default_camera' &&
+      overlayCameraSig === 'overlay_app' &&
+      naturalVisualCheck.hasTextOverlay === false &&
+      overlayVisualCheck.hasTextOverlay === true &&
+      hasMeaningfulOcrOverlayText('w m v x 1 9 .. // == ~~~', meaninglessNoiseOcr) === false &&
+      quickLookupSrc229.includes('setOcrRunning(false);') &&
+      quickLookupSrc229.includes('if (ocrOutcome.skippedNoOverlay)'),
+    '2.2.9-Test 13.1 Skip OCR on plain camera photos without text overlay: detects default camera & no visual text overlay, skips OCR and avoids meaningless OCR noise'
+  );
+
+  // 13.2 Exact 3 UI text cleanups in ParcelMapAndSegmentCard.tsx
+  assert(
+    !parcelCardSrc229.includes('Đang chọn "Tất cả loại đất"') &&
+      !parcelCardSrc229.includes('Đoạn đường người dùng đã chọn') &&
+      parcelCardSrc229.includes('Đoạn đường đã chọn: ') &&
+      !parcelCardSrc229.includes('Định vị từ địa chỉ nhập thủ công (OpenStreetMap)') &&
+      parcelCardSrc229.includes("return 'Định vị từ địa chỉ nhập thủ công';"),
+    '2.2.9-Test 13.2 UI Text Cleanups: bỏ dòng Đang chọn "Tất cả loại đất - ...", đổi thành "Đoạn đường đã chọn", và bỏ "(OpenStreetMap)" sau Định vị từ địa chỉ nhập thủ công'
+  );
+
+  // 13.3 "Tuyến đường & Địa bàn" only shows street & ward/commune from GPS or manual input
+  const gpsRecognizedRouteAndWard = resolveRecognizedOrManualRouteAndWard({
+    coordSource: 'exif',
+    streetName: '',
+    currentUnitName: '',
+    wardCommune: '',
+    ocrStreetName: null,
+    ocrWardCommune: null,
+    gpsStreetName: 'Đường Lê Duẩn',
+    gpsWardCommune: 'Xã Khánh Sơn',
+  });
+  const manualRouteAndWard = resolveRecognizedOrManualRouteAndWard({
+    coordSource: 'manual_address',
+    streetName: 'Đường Trần Phú',
+    currentUnitName: 'Phường Nha Trang',
+    wardCommune: 'Phường Lộc Thọ',
+    ocrStreetName: 'Đường Khác',
+    ocrWardCommune: 'Xã Khác',
+    gpsStreetName: 'Đường GPS Khác',
+    gpsWardCommune: 'Xã GPS Khác',
+  });
+  assert(
+    gpsRecognizedRouteAndWard.streetLabel === 'Đường Lê Duẩn' &&
+      gpsRecognizedRouteAndWard.wardLabel === 'Xã Khánh Sơn' &&
+      manualRouteAndWard.streetLabel === 'Đường Trần Phú' &&
+      manualRouteAndWard.wardLabel === 'Phường Nha Trang' &&
+      !parcelCardSrc229.includes('{segment.canonicalStreet} — {segment.canonicalWard}, {segment.canonicalDistrict}'),
+    '2.2.9-Test 13.3 Tuyến đường & Địa bàn: chỉ hiển thị tên đường, xã/phường ghi nhận từ GPS hoặc từ nhập thủ công, không hiển thị địa bàn cố định từ dataset'
+  );
+
+  // 13.4 Automatic Google land price search with extracted prices and detail links
+  const googleQueryOcrGps = buildGoogleLandPriceSearchQuery({
+    sourceType: 'ocr_gps',
+    streetName: 'Đường Lê Duẩn',
+    wardOrUnitName: 'Xã Khánh Sơn',
+    latitude: 12.00586,
+    longitude: 108.940467,
+  });
+  const mockedGoogleSearchResponse = await searchGoogleLandPricesByLocation(
+    {
+      sourceType: 'manual',
+      streetName: 'Đường Trần Phú',
+      wardOrUnitName: 'Phường Nha Trang',
+      latitude: 12.2388,
+      longitude: 109.1967,
+    },
+    {
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            query: 'giá bán đất "Đường Trần Phú" "Phường Nha Trang" Khánh Hòa',
+            searchMode: 'google_web_live',
+            items: [
+              normalizeGoogleLandPriceItem(
+                {
+                  id: 'g-test-1',
+                  title: 'Bán đất mặt tiền Đường Trần Phú, Phường Nha Trang - 100m2 giá 18,5 tỷ',
+                  url: 'https://batdongsan.com.vn/ban-dat-duong-tran-phu-nha-trang-pr123456',
+                  snippet:
+                    'Chính chủ bán lô đất Đường Trần Phú, Phường Nha Trang, diện tích 100 m2, giá bán 18,5 tỷ (185 triệu/m2).',
+                },
+                'Đường Trần Phú, Phường Nha Trang',
+                'https://www.google.com/search?q=test',
+                0
+              ),
+            ],
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch,
+    }
+  );
+  assert(
+    googleQueryOcrGps.queryUsed.includes('Đường Lê Duẩn') &&
+      googleQueryOcrGps.queryUsed.includes('Xã Khánh Sơn') &&
+      mockedGoogleSearchResponse.ok === true &&
+      mockedGoogleSearchResponse.sourceLabel === 'Thông tin địa chỉ nhập thủ công' &&
+      mockedGoogleSearchResponse.items.length === 1 &&
+      mockedGoogleSearchResponse.items[0].askingPriceVnd === 18_500_000_000 &&
+      mockedGoogleSearchResponse.items[0].unitPricePerSqm === 185_000_000 &&
+      mockedGoogleSearchResponse.items[0].url ===
+        'https://batdongsan.com.vn/ban-dat-duong-tran-phu-nha-trang-pr123456' &&
+      mockedGoogleSearchResponse.directPortalLinks.length >= 4 &&
+      parcelCardSrc229.includes('Tra cứu giá đất tự động trên Google'),
+    '2.2.9-Test 13.4 Google Land Price Search: tự động lấy thông tin OCR-GPS hoặc nhập thủ công để tra cứu giá đất trên Google và trả về kết quả giá đất kèm link chi tiết'
   );
 
   console.log('\n==================================================================');

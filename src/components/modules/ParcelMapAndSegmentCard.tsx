@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -7,15 +7,23 @@ import {
   ChevronUp,
   Compass,
   ExternalLink,
+  Globe,
   Info,
   Landmark,
   Loader2,
   MapPin,
+  RefreshCw,
   Route,
+  Search,
   ShieldCheck,
   Store,
 } from 'lucide-react';
 import type { EcovisRecord, StateLandPriceRecord } from '../../types/valuation';
+import {
+  searchGoogleLandPricesByLocation,
+  type GoogleLandPriceSearchInput,
+  type GoogleLandPriceSearchResponse,
+} from '../../services/googleMarketPriceSearch';
 import {
   buildGoogleMapsLocationCheckUrl,
   formatCurrencyVnd,
@@ -148,6 +156,9 @@ interface ParcelMapAndSegmentCardProps {
   wardCommune: string;
   streetName?: string;
   ocrStreetName?: string | null;
+  ocrWardCommune?: string | null;
+  gpsStreetName?: string | null;
+  gpsWardCommune?: string | null;
   selectedLandType?: string;
   loadingOsm: boolean;
   osmResult: OsmRoadsAroundResult | null;
@@ -165,6 +176,47 @@ interface ParcelMapAndSegmentCardProps {
   manualGeocodeDisplayName?: string | null;
   onRetryManualGeocode?: () => void;
   onEditManualAddress?: () => void;
+}
+
+export interface RecognizedOrManualRouteAndWard {
+  streetLabel: string;
+  wardLabel: string;
+}
+
+/**
+ * Resolves the street name (`tên đường`) and ward/commune (`xã phường`) strictly from
+ * GPS recognition (reverse geocode / OCR / GPS OSM road) or manual user input,
+ * never pulling internal dataset `canonicalWard` or `canonicalDistrict` into "Tuyến đường & Địa bàn".
+ */
+export function resolveRecognizedOrManualRouteAndWard(params: {
+  coordSource: 'exif' | 'ocr' | 'manual' | 'manual_address';
+  streetName?: string | null;
+  currentUnitName?: string | null;
+  wardCommune?: string | null;
+  gpsStreetName?: string | null;
+  gpsWardCommune?: string | null;
+  ocrStreetName?: string | null;
+  ocrWardCommune?: string | null;
+}): RecognizedOrManualRouteAndWard {
+  const manualStreet = (params.streetName || '').trim();
+  const manualWard =
+    (params.currentUnitName || '').trim() || (params.wardCommune || '').trim();
+  const gpsStreet =
+    (params.gpsStreetName || '').trim() || (params.ocrStreetName || '').trim();
+  const gpsWard =
+    (params.gpsWardCommune || '').trim() || (params.ocrWardCommune || '').trim();
+
+  if (params.coordSource === 'manual_address') {
+    return {
+      streetLabel: manualStreet,
+      wardLabel: manualWard,
+    };
+  }
+
+  return {
+    streetLabel: manualStreet || gpsStreet,
+    wardLabel: manualWard || gpsWard,
+  };
 }
 
 function filterRecordByLandType(recordLandType: string, selectedLandType?: string): boolean {
@@ -330,7 +382,7 @@ function getCoordSourceLabel(
 ): string {
   if (source === 'exif') return 'GPS EXIF từ ảnh gốc';
   if (source === 'ocr') return 'Tọa độ OCR đọc từ chữ trên ảnh';
-  if (source === 'manual_address') return 'Định vị từ địa chỉ nhập thủ công (OpenStreetMap)';
+  if (source === 'manual_address') return 'Định vị từ địa chỉ nhập thủ công';
   return 'Tọa độ nhập thủ công';
 }
 
@@ -343,6 +395,9 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   wardCommune,
   streetName = '',
   ocrStreetName,
+  ocrWardCommune,
+  gpsStreetName,
+  gpsWardCommune,
   selectedLandType = '',
   loadingOsm,
   osmResult,
@@ -523,6 +578,122 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
   const adminAreaLabel = currentUnitName?.trim()
     ? `${currentUnitName.trim()}, Tỉnh Khánh Hòa`
     : legacyAdminLabel;
+
+  const recognizedOrManualRouteAndWard = useMemo(
+    () =>
+      resolveRecognizedOrManualRouteAndWard({
+        coordSource,
+        streetName,
+        currentUnitName,
+        wardCommune,
+        gpsStreetName: gpsStreetName || nearestRoad?.roadName || null,
+        gpsWardCommune: gpsWardCommune || null,
+        ocrStreetName: ocrStreetName || null,
+        ocrWardCommune: ocrWardCommune || null,
+      }),
+    [
+      coordSource,
+      streetName,
+      currentUnitName,
+      wardCommune,
+      gpsStreetName,
+      nearestRoad?.roadName,
+      gpsWardCommune,
+      ocrStreetName,
+      ocrWardCommune,
+    ]
+  );
+
+  const googleSearchInput = useMemo<GoogleLandPriceSearchInput>(
+    () => ({
+      sourceType: coordSource === 'exif' || coordSource === 'ocr' ? 'ocr_gps' : 'manual',
+      latitude,
+      longitude,
+      streetName: recognizedOrManualRouteAndWard.streetLabel,
+      wardOrUnitName: recognizedOrManualRouteAndWard.wardLabel,
+      districtCity: currentUnitName?.trim() ? '' : districtCity.trim(),
+      landType: selectedLandType,
+    }),
+    [
+      coordSource,
+      latitude,
+      longitude,
+      recognizedOrManualRouteAndWard.streetLabel,
+      recognizedOrManualRouteAndWard.wardLabel,
+      currentUnitName,
+      districtCity,
+      selectedLandType,
+    ]
+  );
+
+  const [googlePriceSearchState, setGooglePriceSearchState] = useState<{
+    loading: boolean;
+    response: GoogleLandPriceSearchResponse | null;
+  }>({
+    loading: false,
+    response: null,
+  });
+
+  const googleAbortRef = useRef<AbortController | null>(null);
+  const comparableItemsRef = useRef(marketSearchResult?.items);
+  comparableItemsRef.current = marketSearchResult?.items;
+
+  const triggerGooglePriceSearch = useCallback(
+    async (input: GoogleLandPriceSearchInput) => {
+      googleAbortRef.current?.abort();
+      const hasAnyLoc = Boolean(
+        input.streetName?.trim() ||
+          input.wardOrUnitName?.trim() ||
+          input.districtCity?.trim()
+      );
+      if (!hasAnyLoc) {
+        setGooglePriceSearchState({ loading: false, response: null });
+        return;
+      }
+
+      const controller = new AbortController();
+      googleAbortRef.current = controller;
+      setGooglePriceSearchState((prev) => ({ ...prev, loading: true }));
+
+      try {
+        const res = await searchGoogleLandPricesByLocation(input, {
+          signal: controller.signal,
+          comparableItems: comparableItemsRef.current,
+        });
+        if (!controller.signal.aborted) {
+          setGooglePriceSearchState({ loading: false, response: res });
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setGooglePriceSearchState((prev) => ({ ...prev, loading: false }));
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const hasAnyLoc = Boolean(
+      googleSearchInput.streetName?.trim() ||
+        googleSearchInput.wardOrUnitName?.trim() ||
+        googleSearchInput.districtCity?.trim()
+    );
+    if (!hasAnyLoc) {
+      googleAbortRef.current?.abort();
+      setGooglePriceSearchState({ loading: false, response: null });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void triggerGooglePriceSearch(googleSearchInput);
+    }, 380);
+
+    return () => {
+      clearTimeout(timer);
+      googleAbortRef.current?.abort();
+    };
+  }, [googleSearchInput, triggerGooglePriceSearch]);
 
   const fallbackMatchedLandTypes = useMemo(
     () =>
@@ -861,6 +1032,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
               {activeDisplayCandidate && (
                 <VerifiedSegmentDetails
                   candidate={activeDisplayCandidate}
+                  routeAndWard={recognizedOrManualRouteAndWard}
                   showingAllLandTypes={Boolean(segmentMatch?.showingAllLandTypes)}
                   userConfirmedFromAmbiguous={
                     segmentMatch?.status === 'ambiguous_multiple_segments'
@@ -869,6 +1041,8 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                   onSelectLandPosition={handleChooseLandPosition}
                   marketSearchResult={marketSearchResult}
                   loadingMarketSources={loadingMarketSources}
+                  googlePriceSearchState={googlePriceSearchState}
+                  onRefreshGooglePriceSearch={() => void triggerGooglePriceSearch(googleSearchInput)}
                 />
               )}
 
@@ -960,6 +1134,7 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                     {activeSuggestedSegment ? (
                       <SuggestedSegmentDetails
                         segment={activeSuggestedSegment}
+                        routeAndWard={recognizedOrManualRouteAndWard}
                         matchedStateRecords={selectionState.matchedStateRecords}
                         matchedEcovisRecords={selectionState.matchedEcovisRecords}
                         matchedLandTypes={selectionState.matchedLandTypes}
@@ -968,6 +1143,8 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                         onSelectLandPosition={handleChooseLandPosition}
                         marketSearchResult={marketSearchResult}
                         loadingMarketSources={loadingMarketSources}
+                        googlePriceSearchState={googlePriceSearchState}
+                        onRefreshGooglePriceSearch={() => void triggerGooglePriceSearch(googleSearchInput)}
                       />
                     ) : (
                       /* Unified 3-group result layout even before a specific segment is clicked or during manual lookup */
@@ -980,6 +1157,8 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                         onSelectLandPosition={handleChooseLandPosition}
                         marketSearchResult={marketSearchResult}
                         loadingMarketSources={loadingMarketSources}
+                        googlePriceSearchState={googlePriceSearchState}
+                        onRefreshGooglePriceSearch={() => void triggerGooglePriceSearch(googleSearchInput)}
                       />
                     )}
                   </div>
@@ -997,6 +1176,8 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
                     onSelectLandPosition={handleChooseLandPosition}
                     marketSearchResult={marketSearchResult}
                     loadingMarketSources={loadingMarketSources}
+                    googlePriceSearchState={googlePriceSearchState}
+                    onRefreshGooglePriceSearch={() => void triggerGooglePriceSearch(googleSearchInput)}
                   />
                 )}
             </>
@@ -1009,20 +1190,29 @@ export const ParcelMapAndSegmentCard: React.FC<ParcelMapAndSegmentCardProps> = (
 
 const VerifiedSegmentDetails: React.FC<{
   candidate: MatchedSegmentCandidate;
+  routeAndWard: RecognizedOrManualRouteAndWard;
   showingAllLandTypes: boolean;
   userConfirmedFromAmbiguous: boolean;
   selectedLandPosition: LandPositionOption | null;
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
   loadingMarketSources?: boolean;
+  googlePriceSearchState: {
+    loading: boolean;
+    response: GoogleLandPriceSearchResponse | null;
+  };
+  onRefreshGooglePriceSearch: () => void;
 }> = ({
   candidate,
+  routeAndWard,
   showingAllLandTypes,
   userConfirmedFromAmbiguous,
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
   loadingMarketSources = false,
+  googlePriceSearchState,
+  onRefreshGooglePriceSearch,
 }) => {
   const { segment } = candidate;
 
@@ -1034,7 +1224,7 @@ const VerifiedSegmentDetails: React.FC<{
           <div>
             <span className="font-semibold">
               {userConfirmedFromAmbiguous
-                ? 'Đoạn đường người dùng đã chọn: '
+                ? 'Đoạn đường đã chọn: '
                 : 'Đã xác định đoạn đường khớp tọa độ GPS: '}
             </span>
             <span>
@@ -1047,12 +1237,15 @@ const VerifiedSegmentDetails: React.FC<{
         <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs pt-1">
           <div>
             <dt className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</dt>
-            <dd className="mt-0.5 font-semibold text-[#1F2429]">{segment.streetName}</dd>
-            <dd className="text-[11px] text-[#4B5563]">
-              {[segment.canonicalWard || segment.wardCommune, segment.canonicalDistrict || segment.districtCity]
-                .filter(Boolean)
-                .join(', ')}
-            </dd>
+            {routeAndWard.streetLabel && (
+              <dd className="mt-0.5 font-semibold text-[#1F2429]">{routeAndWard.streetLabel}</dd>
+            )}
+            {routeAndWard.wardLabel && (
+              <dd className="text-[11px] text-[#4B5563]">{routeAndWard.wardLabel}</dd>
+            )}
+            {!routeAndWard.streetLabel && !routeAndWard.wardLabel && (
+              <dd className="mt-0.5 text-[11px] text-[#6B7280]">Chưa ghi nhận tên đường / xã phường</dd>
+            )}
           </div>
 
           <div>
@@ -1087,6 +1280,8 @@ const VerifiedSegmentDetails: React.FC<{
         onSelectLandPosition={onSelectLandPosition}
         marketSearchResult={marketSearchResult}
         loadingMarketSources={loadingMarketSources}
+        googlePriceSearchState={googlePriceSearchState}
+        onRefreshGooglePriceSearch={onRefreshGooglePriceSearch}
       />
     </div>
   );
@@ -1094,6 +1289,7 @@ const VerifiedSegmentDetails: React.FC<{
 
 const SuggestedSegmentDetails: React.FC<{
   segment: PriceTableSegmentSummary;
+  routeAndWard: RecognizedOrManualRouteAndWard;
   matchedStateRecords: StateLandPriceRecord[];
   matchedEcovisRecords: EcovisRecord[];
   matchedLandTypes: string[];
@@ -1102,8 +1298,14 @@ const SuggestedSegmentDetails: React.FC<{
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
   loadingMarketSources?: boolean;
+  googlePriceSearchState: {
+    loading: boolean;
+    response: GoogleLandPriceSearchResponse | null;
+  };
+  onRefreshGooglePriceSearch: () => void;
 }> = ({
   segment,
+  routeAndWard,
   matchedStateRecords,
   matchedEcovisRecords,
   matchedLandTypes,
@@ -1112,6 +1314,8 @@ const SuggestedSegmentDetails: React.FC<{
   onSelectLandPosition,
   marketSearchResult,
   loadingMarketSources = false,
+  googlePriceSearchState,
+  onRefreshGooglePriceSearch,
 }) => {
   return (
     <div className="space-y-4">
@@ -1119,7 +1323,7 @@ const SuggestedSegmentDetails: React.FC<{
         <div className="text-xs text-[#174632] flex items-start gap-2">
           <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#0B5D3F]" />
           <div>
-            <span className="font-semibold">Đoạn đường người dùng đã chọn: </span>
+            <span className="font-semibold">Đoạn đường đã chọn: </span>
             <span>
               {segment.streetName} ({segment.roadSegment || 'Toàn tuyến'})
             </span>
@@ -1130,12 +1334,15 @@ const SuggestedSegmentDetails: React.FC<{
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
           <div>
             <dt className="text-[11px] text-[#6B7280]">Tuyến đường &amp; Địa bàn</dt>
-            <dd className="mt-0.5 font-semibold text-[#1F2429]">{segment.streetName}</dd>
-            <dd className="text-[11px] text-[#4B5563]">
-              {[segment.canonicalWard || segment.wardCommune, segment.canonicalDistrict || segment.districtCity]
-                .filter(Boolean)
-                .join(', ')}
-            </dd>
+            {routeAndWard.streetLabel && (
+              <dd className="mt-0.5 font-semibold text-[#1F2429]">{routeAndWard.streetLabel}</dd>
+            )}
+            {routeAndWard.wardLabel && (
+              <dd className="text-[11px] text-[#4B5563]">{routeAndWard.wardLabel}</dd>
+            )}
+            {!routeAndWard.streetLabel && !routeAndWard.wardLabel && (
+              <dd className="mt-0.5 text-[11px] text-[#6B7280]">Chưa ghi nhận tên đường / xã phường</dd>
+            )}
           </div>
 
           <div>
@@ -1159,6 +1366,8 @@ const SuggestedSegmentDetails: React.FC<{
         onSelectLandPosition={onSelectLandPosition}
         marketSearchResult={marketSearchResult}
         loadingMarketSources={loadingMarketSources}
+        googlePriceSearchState={googlePriceSearchState}
+        onRefreshGooglePriceSearch={onRefreshGooglePriceSearch}
       />
     </div>
   );
@@ -1173,15 +1382,20 @@ const SegmentPriceTables: React.FC<{
   onSelectLandPosition: (pos: LandPositionOption | null) => void;
   marketSearchResult: MarketSurveySearchResult | null;
   loadingMarketSources?: boolean;
+  googlePriceSearchState?: {
+    loading: boolean;
+    response: GoogleLandPriceSearchResponse | null;
+  };
+  onRefreshGooglePriceSearch?: () => void;
 }> = ({
   matchedStateRecords,
   matchedEcovisRecords,
-  matchedLandTypes,
-  showingAllLandTypes,
   selectedLandPosition,
   onSelectLandPosition,
   marketSearchResult,
   loadingMarketSources = false,
+  googlePriceSearchState,
+  onRefreshGooglePriceSearch,
 }) => {
   const [showPositionExplanation, setShowPositionExplanation] = useState(false);
 
@@ -1196,10 +1410,12 @@ const SegmentPriceTables: React.FC<{
   );
 
   const configuredSources = marketSearchResult?.configuredSourceStatuses ?? [];
+  const googleRes = googlePriceSearchState?.response ?? null;
+  const googleLoading = Boolean(googlePriceSearchState?.loading);
 
   return (
     <div className="divide-y divide-[#E2E5E9]">
-      {/* 2. LỰA CHỌN VỊ TRÍ ĐẤT (Vị trí 1, Vị trí 2, Vị trí 3) + THUYẾT MINH NGUYÊN TẮC XÁC ĐỊNH */}
+      {/* 2. LỰA CHỌN VỊ TRÍ ĐẤT (Vị trí 1, Vị trí 2, Vị trí 3) + GIẢI THÍCH VỊ TRÍ ĐẤT */}
       <div className="pb-4 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -1286,12 +1502,6 @@ const SegmentPriceTables: React.FC<{
             <div className="text-[11px] text-[#6B7280] pt-1">
               {LAND_POSITION_EXPLANATION.legalVerificationNote}
             </div>
-          </div>
-        )}
-
-        {showingAllLandTypes && matchedLandTypes.length > 0 && (
-          <div className="text-[11px] text-[#4B5563]">
-            Đang chọn <strong>"Tất cả loại đất"</strong> — hiển thị đầy đủ các loại đất khớp trên đoạn đường này ({matchedLandTypes.join('; ')}), không tự động chọn một loại đất duy nhất.
           </div>
         )}
       </div>
@@ -1404,7 +1614,7 @@ const SegmentPriceTables: React.FC<{
         )}
       </div>
 
-      {/* 5. GIÁ THỊ TRƯỜNG (THAM KHẢO) — Ngay phía dưới KHẢO SÁT ECOVIS */}
+      {/* 5. GIÁ THỊ TRƯỜNG (THAM KHẢO) & TRA CỨU TỰ ĐỘNG TRÊN GOOGLE — Ngay phía dưới KHẢO SÁT ECOVIS */}
       <div className="pt-4 space-y-3.5">
         {/* 5.1 Tiêu đề GIÁ THỊ TRƯỜNG (THAM KHẢO) */}
         <div className="text-xs font-semibold text-[#374151] flex flex-wrap items-center justify-between gap-2">
@@ -1417,6 +1627,169 @@ const SegmentPriceTables: React.FC<{
               'Đây là giá rao bán tham khảo, không phải giá giao dịch thành công.'}
           </span>
         </div>
+
+        {/* 5.1b Khối Tự động tra cứu giá đất trên Google theo vị trí OCR-GPS hoặc Nhập thủ công */}
+        {(googleLoading || (googleRes && googleRes.locationSummary)) && (
+          <div className="rounded-md border border-[#D4E4DC] bg-[#F8FBF9] p-3 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#0B5D3F]">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span>Tra cứu giá đất tự động trên Google</span>
+                </span>
+                {googleRes?.sourceLabel && (
+                  <span className="inline-flex items-center rounded border border-[#A7F3D0] bg-white px-2 py-0.5 text-[10px] font-medium text-[#05633B]">
+                    Nguồn: {googleRes.sourceLabel}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {onRefreshGooglePriceSearch && (
+                  <button
+                    type="button"
+                    onClick={onRefreshGooglePriceSearch}
+                    disabled={googleLoading}
+                    className="inline-flex items-center gap-1 rounded border border-[#CBD2D9] bg-white px-2 py-1 text-[11px] font-medium text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${googleLoading ? 'animate-spin' : ''}`} />
+                    <span>Tra cứu lại</span>
+                  </button>
+                )}
+                {googleRes?.googleSearchUrl && (
+                  <a
+                    href={googleRes.googleSearchUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-[#0B5D3F] bg-[#0B5D3F] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#094C33]"
+                  >
+                    <span>Mở toàn bộ kết quả Google</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {googleRes?.locationSummary && (
+              <div className="text-[11px] text-[#4B5563] flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  Vị trí tra cứu: <strong className="text-[#1F2429]">{googleRes.locationSummary}</strong>
+                </span>
+                {googleRes.queryUsed && (
+                  <span className="text-[#6B7280]">
+                    (Từ khóa: &ldquo;{googleRes.queryUsed}&rdquo;)
+                  </span>
+                )}
+              </div>
+            )}
+
+            {googleLoading ? (
+              <div className="py-2 flex items-center gap-2 text-xs text-[#0B5D3F]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>Đang tự động tra cứu giá đất trên Google theo vị trí...</span>
+              </div>
+            ) : googleRes ? (
+              <div className="space-y-2.5">
+                {googleRes.items.length > 0 && (
+                  <div className="divide-y divide-[#E2E5E9] rounded border border-[#E2E5E9] bg-white">
+                    {googleRes.items.map((gItem) => (
+                      <div
+                        key={gItem.id}
+                        className="p-2.5 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="font-semibold text-[#1F2429] flex flex-wrap items-center gap-1.5">
+                            <a
+                              href={gItem.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="hover:text-[#09a463] hover:underline"
+                            >
+                              {gItem.title}
+                            </a>
+                            <span className="inline-flex items-center rounded border border-[#E5E7EB] bg-[#F8F9FA] px-1.5 py-0.5 text-[10px] font-medium text-[#4B5563]">
+                              {gItem.sourceDomain}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                            <span className="text-[#1F2429]">
+                              Giá đất: <strong className="text-[#0B5D3F] font-mono">{gItem.priceText}</strong>
+                            </span>
+                            {gItem.unitPriceText && (
+                              <span className="text-[#1F2429]">
+                                Đơn giá: <strong className="text-[#09a463] font-mono">{gItem.unitPriceText}</strong>
+                              </span>
+                            )}
+                            {gItem.areaText && (
+                              <span className="text-[#4B5563]">
+                                Diện tích: <strong>{gItem.areaText}</strong>
+                              </span>
+                            )}
+                          </div>
+
+                          {gItem.snippet && (
+                            <p className="text-[11px] text-[#4B5563] leading-relaxed">
+                              {gItem.snippet}
+                            </p>
+                          )}
+
+                          <div className="text-[11px] flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <span className="text-[#6B7280]">Link chi tiết:</span>
+                            <a
+                              href={gItem.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-medium text-[#09a463] hover:underline break-all inline-flex items-center gap-1"
+                            >
+                              <span>{gItem.url}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 flex sm:flex-col items-end justify-between gap-1">
+                          <a
+                            href={gItem.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-[#0B5D3F] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B5D3F] hover:bg-[#F2F8F5] whitespace-nowrap"
+                          >
+                            <span>Xem chi tiết</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {googleRes.directPortalLinks.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[11px] font-medium text-[#374151] flex items-center gap-1">
+                      <Globe className="h-3 w-3 text-[#0B5D3F]" />
+                      <span>Đường dẫn tra cứu chi tiết trên Google theo vị trí này:</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {googleRes.directPortalLinks.map((portal) => (
+                        <a
+                          key={portal.id}
+                          href={portal.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded border border-[#D4E4DC] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0B5D3F] hover:bg-[#E3F2EA] hover:border-[#0B5D3F]"
+                        >
+                          <span>{portal.label}</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
 
         {/* 5.2 Danh sách nguồn khảo sát thị trường & trạng thái (không hiển thị dòng đếm tiêu đề cấu hình Admin theo Gate 2.2.8 Task 4) */}
         {(loadingMarketSources || configuredSources.length > 0) && (
