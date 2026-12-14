@@ -345,7 +345,7 @@ export function mapFirestoreErrorMessage(error: unknown, fallbackContext?: strin
   const lower = raw.toLowerCase();
 
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'Firestore từ chối quyền truy cập (permission-denied). Kiểm tra tài khoản quản trị (linhnk2013@gmail.com) hoặc xác nhận Firestore Rules đã được phát hành trên database "giadat".';
+    return `Firestore từ chối quyền truy cập (permission-denied). Kiểm tra tài khoản quản trị (linhnk2013@gmail.com) hoặc xác nhận Firestore Rules đã được phát hành trên database "${firestoreDatabaseId}".`;
   }
   if (lower.includes('failed-precondition') && lower.includes('index')) {
     return 'Truy vấn Firestore yêu cầu composite index chưa được triển khai từ firestore.indexes.json.';
@@ -359,7 +359,7 @@ export function mapFirestoreErrorMessage(error: unknown, fallbackContext?: strin
     lower.includes('failed to get document because the client is offline') ||
     lower.includes('network')
   ) {
-    return 'Không thể kết nối máy chủ Cloud Firestore (database "giadat"). Vui lòng kiểm tra kết nối mạng hoặc thử lại.';
+    return `Không thể kết nối máy chủ Cloud Firestore (database "${firestoreDatabaseId}"). Vui lòng kiểm tra kết nối mạng hoặc thử lại.`;
   }
   if (lower.includes('not-found') && lower.includes('database')) {
     return `Không tìm thấy Cloud Firestore database "${firestoreDatabaseId}". Vui lòng kiểm tra cấu hình Firebase.`;

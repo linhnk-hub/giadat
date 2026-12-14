@@ -1,0 +1,23 @@
+BẢNG GIÁ ĐẤT HUYỆN KHÁNH SƠN - TỈNH KHÁNH HÒA,
+HỆ THỐNG DỮ LIỆU ĐỐI CHIẾU GIÁ NHÀ NƯỚC (NQ 15/2025/NQ-HĐND) & GIÁ THỊ TRƯỜNG ECOVIS 2025,
+,
+1. Thông tin chung,
+Địa bàn áp dụng,"Huyện Khánh Sơn, tỉnh Khánh Hòa"
+Cơ cấu đơn vị hành chính,"01 Thị trấn (Tô Hạp) và 07 Xã (Ba Cụm Bắc, Ba Cụm Nam, Sơn Bình, Sơn Hiệp, Sơn Lâm, Sơn Trung, Thành Sơn)"
+Căn cứ Giá Nhà nước,"Nghị quyết số 15/2025/NQ-HĐND ngày 18/12/2025 (Bảng giá đất áp dụng từ 01/01/2026, Phụ lục trang 235 - 240)"
+Căn cứ Giá Thị trường Tư vấn,Báo cáo tư vấn số 187/2025/39/BC-E.AFA ngày 01/04/2025 và Phụ lục 8 của ECOVIS AFA Việt Nam
+Bảng giá đất cũ đối chiếu,Quyết định số 04/2020/QĐ-UBND và các quyết định sửa đổi bổ sung của UBND tỉnh Khánh Hòa
+Đơn vị tính,đồng/m²
+,
+2. Danh mục các bảng tính,
+Sheet 1: Tong Quan,"Tổng quan tài liệu pháp lý, cơ cấu dữ liệu và quy ước màu sắc chuẩn"
+Sheet 2: NQ 15-2025 Khanh Son,"Toàn bộ giá đất nông nghiệp, đất ở đô thị, ven trục chính, nông thôn theo NQ 15/2025 kèm công thức TMDV & SXKD"
+Sheet 3: ECOVIS 2025 Khanh Son,"Toàn bộ giá thị trường khảo sát độc lập của ECOVIS (Phụ lục 8.1, 8.2, 8.3, 8.4)"
+Sheet 4: Doi Chieu Hai Nguon,"Bảng so sánh chéo trực tiếp từng vị trí, tính chênh lệch và tỷ lệ (ECOVIS / NQ 15) bằng công thức tự động"
+Sheet 5: Web Tra Cuu Flat Table,Bảng dữ liệu phẳng 24 trường thông tin chuẩn hóa để nạp vào cơ sở dữ liệu website tra cứu
+,
+3. Quy ước màu sắc nghiệp vụ,
+Màu xanh đậm (#2F5496),Tiêu đề cột chính (Header)
+Màu xanh nhạt (#DCE6F1),Dữ liệu gốc trích xuất từ văn bản nguồn
+Màu xanh lá nhạt (#E2EFDA),"Dữ liệu tính toán tự động bằng công thức Excel (TMDV 80%, SXKD 60%, Chênh lệch, Tỷ lệ)"
+Màu cam nhạt (#FCE4D6),"Dòng cảnh báo (Tuyến đường đặc thù, đoạn gộp hoặc chỉ xuất hiện trong 1 nguồn)"

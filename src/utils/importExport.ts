@@ -511,11 +511,12 @@ function composeProvenanceDetail(
 }
 
 function composeRoadSegment(segment: string, startPoint: string, endPoint: string): string {
-  if (!isPlaceholderDash(segment)) return segment.trim();
   const s = isPlaceholderDash(startPoint) ? '' : startPoint.trim();
   const e = isPlaceholderDash(endPoint) ? '' : endPoint.trim();
   if (s && e) return `${s} – ${e}`;
-  return s || e;
+  if (s || e) return s || e;
+  if (!isPlaceholderDash(segment)) return segment.trim();
+  return '';
 }
 
 function isValidMarketPostedDate(raw: string): boolean {
