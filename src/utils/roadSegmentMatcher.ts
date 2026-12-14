@@ -250,10 +250,10 @@ export function parseRoadSegmentEndpoints(record: {
   // Case 2: Split `roadSegment` cleanly by priority delimiters while preserving internal hyphens
   // Priority 1: en-dash or em-dash (e.g. "Từ Nghĩa trang Liệt sỹ – Ngã tư đường Lạc Long Quân-Âu Cơ")
   const dashSplit = rawSeg.split(/\s*[–—]\s*/);
-  if (dashSplit.length === 2 && dashSplit[0].trim() && dashSplit[1].trim()) {
+  if (dashSplit.length >= 2 && dashSplit[0].trim() && dashSplit[dashSplit.length - 1].trim()) {
     return {
-      startPoint: cleanEndpointText(dashSplit[0]),
-      endPoint: cleanEndpointText(dashSplit[1]),
+      startPoint: cleanEndpointText(dashSplit[0].replace(/^từ\s+/i, '')),
+      endPoint: cleanEndpointText(dashSplit[dashSplit.length - 1]),
       rawRoadSegment: rawSeg,
       hasClearEndpoints: true,
       needsDataReason: null,
@@ -262,10 +262,10 @@ export function parseRoadSegmentEndpoints(record: {
 
   // Priority 2: arrow "->" or "→"
   const arrowSplit = rawSeg.split(/\s*(?:->|→)\s*/);
-  if (arrowSplit.length === 2 && arrowSplit[0].trim() && arrowSplit[1].trim()) {
+  if (arrowSplit.length >= 2 && arrowSplit[0].trim() && arrowSplit[arrowSplit.length - 1].trim()) {
     return {
-      startPoint: cleanEndpointText(arrowSplit[0]),
-      endPoint: cleanEndpointText(arrowSplit[1]),
+      startPoint: cleanEndpointText(arrowSplit[0].replace(/^từ\s+/i, '')),
+      endPoint: cleanEndpointText(arrowSplit[arrowSplit.length - 1]),
       rawRoadSegment: rawSeg,
       hasClearEndpoints: true,
       needsDataReason: null,
@@ -274,22 +274,22 @@ export function parseRoadSegmentEndpoints(record: {
 
   // Priority 3: Vietnamese connector " đến " / " tới "
   const toSplit = rawSeg.split(/\s+(?:đến|tới)\s+/i);
-  if (toSplit.length === 2 && toSplit[0].trim() && toSplit[1].trim()) {
+  if (toSplit.length >= 2 && toSplit[0].trim() && toSplit[toSplit.length - 1].trim()) {
     return {
-      startPoint: cleanEndpointText(toSplit[0]),
-      endPoint: cleanEndpointText(toSplit[1]),
+      startPoint: cleanEndpointText(toSplit[0].replace(/^từ\s+/i, '')),
+      endPoint: cleanEndpointText(toSplit[toSplit.length - 1]),
       rawRoadSegment: rawSeg,
       hasClearEndpoints: true,
       needsDataReason: null,
     };
   }
 
-  // Priority 4: Spaced ASCII hyphen " - " ONLY when there is a single top-level separator
+  // Priority 4: Spaced ASCII hyphen " - "
   const spacedHyphen = rawSeg.split(/\s+-\s+/);
-  if (spacedHyphen.length === 2 && spacedHyphen[0].trim() && spacedHyphen[1].trim()) {
+  if (spacedHyphen.length >= 2 && spacedHyphen[0].trim() && spacedHyphen[spacedHyphen.length - 1].trim()) {
     return {
-      startPoint: cleanEndpointText(spacedHyphen[0]),
-      endPoint: cleanEndpointText(spacedHyphen[1]),
+      startPoint: cleanEndpointText(spacedHyphen[0].replace(/^từ\s+/i, '')),
+      endPoint: cleanEndpointText(spacedHyphen[spacedHyphen.length - 1]),
       rawRoadSegment: rawSeg,
       hasClearEndpoints: true,
       needsDataReason: null,
