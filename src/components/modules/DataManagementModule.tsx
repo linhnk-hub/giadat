@@ -1499,7 +1499,7 @@ export const DataManagementModule: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               <div className="rounded-md border border-[#E2E5E9] bg-[#F8F9FA] p-3.5 space-y-2">
                 <div className="text-xs font-semibold text-[#1F2429]">
-                  Bước 2. Chế độ cập nhật cho {selectedRegionConfig.displayLabel}
+                  Bước 2. Chế độ cập nhật
                 </div>
                 <div className="space-y-2 text-xs">
                   <label className="flex items-start gap-2 cursor-pointer">
